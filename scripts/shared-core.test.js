@@ -35064,3 +35064,114 @@ test('special edition: what is not one stays two events', () => {
   assert.equal(SharedCore.toEpochMillis(merged.endDate), Date.parse('2027-01-18T02:00:00.000Z'));
   assert.deepEqual(merged._specialEditionOf, { title: 'SUNDAY BEER BUST', cadence: 'FREQ=WEEKLY;BYDAY=SU', tookClock: false });
 });
+
+// ── A flyer that prints this night's date (owner notes 2026-11) ───────────
+// Run 20261127-070004: a recurring night saved with the venue's standing
+// artwork kept it against the month's own flyer on eight merges, because no
+// rung could tell the two apart and the saved picture is sticky.
+const datedFlyerMerge = async (texts, overrides = {}) => {
+  const { readFlyerOcrDates } = require('./parsers/ai-web-parser');
+  const core = createCore();
+  core.setOcrImageTextLookup(async (url) => texts[url] || '');
+  core.setFlyerDateReader(readFlyerOcrDates);
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const scraped = {
+    title: 'NORTHERN BEAR BASH',
+    bar: 'Black Eagle',
+    startDate: new Date('2026-11-29T02:00:00.000Z'),
+    endDate: new Date('2026-11-29T07:00:00.000Z'),
+    timezone: 'America/Toronto',
+    image: fresh,
+    city: 'toronto',
+    source: 'ai-web',
+    _fieldPriorities: core.getResolvedFieldPriorities({}),
+    _parserConfig: { ai: { provider: 'ollama', endpoint: 'http://ai.example/api/generate', model: 'test-model' } },
+    ...(overrides.scraped || {})
+  };
+  const existing = {
+    title: 'NORTHERN BEAR BASH',
+    startDate: new Date('2026-11-29T02:00:00.000Z'),
+    endDate: new Date('2026-11-29T07:00:00.000Z'),
+    url: '',
+    notes: [`image: ${saved}`, 'bar: Black Eagle', 'timezone: America/Toronto'].join('\n'),
+    ...(overrides.existing || {})
+  };
+  const adapter = buildArbitrationAdapter({ image: { pick: 'scraped', value: fresh } });
+  const finalEvent = await core.createFinalEventObject(existing, scraped, { httpAdapter: adapter });
+  return { image: finalEvent.image, saved, fresh, aiCalls: adapter.calls.length };
+};
+const GENERIC_FLYER = 'Last Saturday of Every Month 9pm - Close northern BEAR BASH BLACK EAGLE';
+const NIGHT_FLYER = 'Saturday NOV 28 457 Church St. Starts at 9pm northern BEAR BASH DJ Mark Falco BLACK EAGLE';
+
+test("dated flyer: the month's own flyer replaces the saved standing artwork", async () => {
+  const merged = await datedFlyerMerge({
+    'https://bar.example/uploads/night-generic.jpg': GENERIC_FLYER,
+    'https://bar.example/uploads/night-11-28.jpg': NIGHT_FLYER
+  });
+  assert.equal(merged.image, merged.fresh, "the flyer that prints the night's date wins");
+  assert.equal(merged.aiCalls, 0, 'decided by the printed date, never by the AI');
+});
+
+test('dated flyer: the saved picture stays when the evidence is missing or mixed', async () => {
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const cases = [
+    ['the scraped picture was never read', { [saved]: GENERIC_FLYER }],
+    ['neither flyer prints a day', { [saved]: GENERIC_FLYER, [fresh]: 'northern BEAR BASH every month BLACK EAGLE' }],
+    ['both flyers print the night', { [saved]: `${GENERIC_FLYER} NOV 28`, [fresh]: NIGHT_FLYER }],
+    ["the scraped flyer prints another night", { [saved]: GENERIC_FLYER, [fresh]: 'Saturday OCT 31 northern BEAR BASH BLACK EAGLE' }],
+    ["the scraped flyer is last year's (same day, older year)", { [saved]: GENERIC_FLYER, [fresh]: 'Saturday NOV 28 2020 northern BEAR BASH BLACK EAGLE' }],
+    ['the scraped flyer is a programme of several nights', { [saved]: GENERIC_FLYER, [fresh]: 'northern BEAR BASH OCT 31 NOV 28 DEC 26 BLACK EAGLE' }],
+    ["the scraped flyer is another party's for the same night", { [saved]: GENERIC_FLYER, [fresh]: 'OPEN STAGE GOGO COMPETITION Saturday NOV 28 BLACK EAGLE 457 Church St' }]
+  ];
+  for (const [label, texts] of cases) {
+    const merged = await datedFlyerMerge(texts);
+    assert.equal(merged.image, merged.saved, label);
+  }
+});
+
+test('dated flyer: an after-midnight start belongs to the night before, and a title year is not the flyer year', async () => {
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  // 1 AM on the 29th local: the flyer for the night of the 28th is its own.
+  const late = await datedFlyerMerge({ [saved]: GENERIC_FLYER, [fresh]: NIGHT_FLYER }, {
+    scraped: { startDate: new Date('2026-11-29T06:00:00.000Z'), endDate: new Date('2026-11-29T09:00:00.000Z') },
+    existing: { startDate: new Date('2026-11-29T06:00:00.000Z'), endDate: new Date('2026-11-29T09:00:00.000Z') }
+  });
+  assert.equal(late.image, late.fresh, 'a 1 AM start reads the previous night\'s flyer as its own');
+  // "BEAR BASH 2027" held in November 2026: the weekday settles the year.
+  const titled = await datedFlyerMerge({
+    [saved]: 'northern BEAR BASH 2027',
+    [fresh]: 'northern BEAR BASH 2027 SATURDAY NOVEMBER 28TH Doors Open 9PM'
+  });
+  assert.equal(titled.image, titled.fresh, 'a later year beside the matching weekday is a title year');
+  const wrongDay = await datedFlyerMerge({
+    [saved]: 'northern BEAR BASH 2027',
+    [fresh]: 'northern BEAR BASH 2027 SUNDAY NOVEMBER 28TH Doors Open 9PM'
+  });
+  assert.equal(wrongDay.image, wrongDay.saved, 'a later year whose weekday is not this night\'s is next year\'s flyer');
+});
+
+test('dated flyer: the rung is the last picture rung, and silent without the reader', async () => {
+  const core = createCore();
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const record = { title: 'NORTHERN BEAR BASH', bar: 'Black Eagle', startDate: '2026-11-29T02:00:00.000Z', timezone: 'America/Toronto' };
+  const context = {
+    eventTitle: 'NORTHERN BEAR BASH', barNames: ['Black Eagle'], sideLabels: { a: 'calendar', b: 'scraped' },
+    records: { a: { ...record, image: saved }, b: { ...record, image: fresh } },
+    ocrTextByImageUrl: new Map([[saved, GENERIC_FLYER], [fresh, NIGHT_FLYER]])
+  };
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, context), null, 'no reader, no rung');
+  core.setFlyerDateReader(require('./parsers/ai-web-parser').readFlyerOcrDates);
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, context).winner, 'b');
+  assert.equal(core.resolveConflictDeterministically('image', fresh, saved, {
+    ...context, records: { a: context.records.b, b: context.records.a }
+  }).winner, 'a', 'a saved dated flyer is kept against scraped standing artwork');
+  assert.equal(core.resolveConflictDeterministically('imageVertical', saved, fresh, context), null, 'the primary picture only');
+  // Two records that disagree about the night: no witness.
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, {
+    ...context, records: { a: { ...context.records.a, startDate: '2026-11-22T02:00:00.000Z' }, b: context.records.b }
+  }), null);
+});

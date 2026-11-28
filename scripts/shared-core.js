@@ -348,6 +348,12 @@ function urlPathCarriesAnyDateToken(parts, dateTokens) {
 }
 
 const IMAGE_MERGE_FIELDS = new Set(['image', 'imageVertical', 'imageHorizontal']);
+// A start before this local hour belongs to the previous night's flyer
+// (getFlyerNightCandidates; the deck's shape report uses the same hour).
+const FLYER_NIGHT_AFTER_MIDNIGHT_HOUR = 6;
+// Full weekday names as a flyer prints them, indexed like Date#getUTCDay.
+const FLYER_NIGHT_WEEKDAY_PATTERNS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+    .map(name => new RegExp(`\\b${name}\\b`, 'i'));
 // Fields that hold a link to a PAGE (not an asset): two spellings of one page
 // are one value — see isSameLinkTarget.
 const LINK_IDENTITY_MERGE_FIELDS = new Set(['website', 'url', 'ticketUrl', 'instagram', 'facebook', 'gmaps']);
@@ -7742,6 +7748,123 @@ class SharedCore {
         this.ocrImageTextLookup = typeof lookup === 'function' ? lookup : null;
     }
 
+    // ── A flyer that prints this night's date ─────────────────────────────
+    // Owner notes, 2026-11 ("Is there a better image?" on Northern Bear
+    // Bash; the same on Camp Out): a recurring night is saved with the
+    // venue's standing artwork ("Last Saturday of Every Month"), and the
+    // month's own flyer ("Saturday NOV 28") is published later on the same
+    // page. No rung could tell the two apart, so the saved picture stuck
+    // (run 20261127-070004: CubScout, Meat Rack twice, Northern Bear Bash
+    // twice, SF Eagle Beer Bust twice, Booze Cruise).
+    //
+    // The printed date is the evidence: of two read flyers, the one whose
+    // every printed day is this event's own night is this night's flyer;
+    // the one that prints no such day is standing artwork or another
+    // night's. Fails closed on everything else: an unread side, both sides
+    // printing the night, a flyer that also prints other days (a programme,
+    // a festival pass), a printed year that is not the event's, two records
+    // that disagree about the night, or a dated flyer that names no word
+    // of the title, or fewer than the other (another party's flyer for the
+    // same night at the same bar).
+    //
+    // reader(text) → { years, months, monthDays } (the ai-web parser's
+    // readFlyerOcrDates). Injected like the lookup above; without one the
+    // rung never runs.
+    setFlyerDateReader(reader) {
+        this.flyerDateReader = typeof reader === 'function' ? reader : null;
+    }
+
+    // The local days a flyer for this record could print: the start's own
+    // day, and the day before when the start is after midnight (a 1 AM
+    // start belongs to the previous night's flyer). [] when undatable.
+    getFlyerNightCandidates(record) {
+        if (!record || typeof record !== 'object' || !record.startDate) return [];
+        const timezone = record.timezone || this.getCityTimezone(record.city) || null;
+        const millis = this.toEpochMillis(record.startDate);
+        if (millis === null) return [];
+        const read = (instant) => {
+            const key = this.normalizeEventDateLocal(new Date(instant).toISOString(), timezone) || '';
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+            if (!match) return null;
+            const year = parseInt(match[1], 10);
+            const month = parseInt(match[2], 10);
+            const day = parseInt(match[3], 10);
+            return { key, year, month, day, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
+        };
+        const first = read(millis);
+        if (!first) return [];
+        const out = [first];
+        const clock = record.isAllDay === true ? null : this.getLocalClockParts(record.startDate, timezone);
+        if (clock && clock.hour < FLYER_NIGHT_AFTER_MIDNIGHT_HOUR) {
+            const previous = read(millis - (24 * 60 * 60 * 1000));
+            if (previous) out.push(previous);
+        }
+        return out;
+    }
+
+    // TRUE when every day the flyer prints is one of `nights` and its year,
+    // if it prints one, is the night's. A later year beside a matching
+    // weekday is a title year ("PRECINCT LEATHER 2027 … SATURDAY NOVEMBER
+    // 28TH", held in 2026); an earlier year is an old flyer and never is.
+    flyerPrintsOnlyThisNight(stated, text, nights) {
+        if (!stated || !Array.isArray(stated.monthDays) || stated.monthDays.length === 0) return false;
+        const nightOf = (pair) => nights.find(night => night.month === pair.month && night.day === pair.day) || null;
+        if (!stated.monthDays.every(pair => nightOf(pair))) return false;
+        const years = Array.isArray(stated.years) ? stated.years : [];
+        if (years.length === 0 || nights.some(night => years.includes(night.year))) return true;
+        if (!years.every(year => nights.every(night => year > night.year))) return false;
+        return stated.monthDays.every(pair => FLYER_NIGHT_WEEKDAY_PATTERNS[nightOf(pair).weekday].test(text));
+    }
+
+    // { winner: 'a'|'b', reason } when exactly one of two read flyers is
+    // this night's own (see above); null otherwise.
+    resolveDatedFlyerOverUndated(valueA, valueB, context) {
+        if (typeof this.flyerDateReader !== 'function' || !context || !context.records
+            || !context.ocrTextByImageUrl || typeof context.ocrTextByImageUrl.get !== 'function') return null;
+        const textA = context.ocrTextByImageUrl.get(String(valueA).trim());
+        const textB = context.ocrTextByImageUrl.get(String(valueB).trim());
+        if (typeof textA !== 'string' || !textA.trim() || typeof textB !== 'string' || !textB.trim()) return null;
+        const nightsA = this.getFlyerNightCandidates(context.records.a);
+        const nightsB = this.getFlyerNightCandidates(context.records.b);
+        if (nightsA.length === 0 || nightsB.length === 0 || nightsA[0].key !== nightsB[0].key) return null;
+        let statedA;
+        let statedB;
+        try {
+            statedA = this.flyerDateReader(textA);
+            statedB = this.flyerDateReader(textB);
+        } catch (_) {
+            return null;
+        }
+        const printsNight = (stated) => Boolean(stated && Array.isArray(stated.monthDays)
+            && stated.monthDays.some(pair => nightsA.some(night => night.month === pair.month && night.day === pair.day)));
+        const onlyA = this.flyerPrintsOnlyThisNight(statedA, textA, nightsA);
+        const onlyB = this.flyerPrintsOnlyThisNight(statedB, textB, nightsA);
+        let winner = '';
+        if (onlyA && !printsNight(statedB)) winner = 'a';
+        else if (onlyB && !printsNight(statedA)) winner = 'b';
+        if (!winner) return null;
+        if (this.isAggregatorRecord(winner === 'a' ? context.records.a : context.records.b)) return null;
+        // The dated flyer has to be this party's: it names a word of the
+        // title that is not the venue's, and no fewer of them than the
+        // other flyer. Another party's flyer for the same night at the same
+        // bar names the bar and the date and nothing else of the title.
+        const venueKeys = (Array.isArray(context.barNames) ? context.barNames : [])
+            .concat([context.records.a && context.records.a.bar, context.records.b && context.records.b.bar])
+            .map(name => this.normalizeBarNameKey(name)).filter(Boolean);
+        const titleTokens = this.getCrossSourceTitleTokens(String(context.eventTitle || ''), venueKeys);
+        const named = (text) => {
+            const flyerWords = new Set(this.foldDiacritics(String(text || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+            return (Array.isArray(titleTokens) ? titleTokens : []).filter(token => flyerWords.has(token)).length;
+        };
+        const namedByWinner = named(winner === 'a' ? textA : textB);
+        if (namedByWinner === 0 || namedByWinner < named(winner === 'a' ? textB : textA)) return null;
+        const night = nightsA[0];
+        return {
+            winner,
+            reason: `this flyer prints the night's own date (${night.key}); the other prints no day of this night — standing artwork or another night's flyer`
+        };
+    }
+
     // ── The flyer look (owner 2026-11-09: "does the image have a fat man on
     // it?"; 2026-11-10: "keep some type of ... fat picture notices") ───────
     // One question to the vision model per dropped event's flyer: who is
@@ -9291,6 +9414,14 @@ Rules:
                 if (winnerScore >= 500 && loserScore >= 0 && winnerScore > loserScore
                     && (winnerScore >= 2 * loserScore || winnerScore - loserScore >= 500)) {
                     return { winner: scoreA > scoreB ? 'a' : 'b', reason: 'clearly higher-resolution image URL' };
+                }
+                // Last picture rung: of two read flyers, the one that prints
+                // this night's own date (resolveDatedFlyerOverUndated). Every
+                // rung above keeps its answer; this only speaks where the
+                // ladder had none and the saved picture stuck.
+                if (fieldName === 'image') {
+                    const datedFlyer = this.resolveDatedFlyerOverUndated(valueA, valueB, context);
+                    if (datedFlyer) return datedFlyer;
                 }
             }
         }

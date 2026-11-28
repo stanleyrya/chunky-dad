@@ -31635,6 +31635,12 @@ TEXT:
         return { text, cached: false };
     }
 
+    // What a flyer's text says about its date, for shared-core's
+    // dated-flyer picture rung (setFlyerDateReader).
+    readFlyerOcrDates(ocrText) {
+        return readFlyerOcrDates(ocrText);
+    }
+
     async getCachedOcrTextForImage(imageUrl, httpAdapter = null) {
         const verdict = this.getOcrImageVerdict(imageUrl);
         if (verdict && typeof verdict.text === 'string' && verdict.text.trim()) {

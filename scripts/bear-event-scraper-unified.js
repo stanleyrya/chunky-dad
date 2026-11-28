@@ -344,6 +344,11 @@ class BearEventScraperOrchestrator {
                         sharedCore.setOcrImageTextLookup(
                             (imageUrl, httpAdapter) => aiParser.getCachedOcrTextForImage(imageUrl, httpAdapter)
                         );
+                        // The dated-flyer picture rung reads what day each
+                        // flyer prints: the parser's own date reader.
+                        if (typeof aiParser.readFlyerOcrDates === 'function') {
+                            sharedCore.setFlyerDateReader(text => aiParser.readFlyerOcrDates(text));
+                        }
                         // The bear, tag and audience checks read each event's
                         // own poster beside its description: same injection.
                         sharedCore.setFlyerEvidenceLookup(
