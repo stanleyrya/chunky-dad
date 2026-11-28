@@ -2321,7 +2321,7 @@ class AiWebParser {
         this.applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl);
 
         // Another event's poster on a card states nothing about that card.
-        this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, html);
+        this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, htmlData);
 
         // Fused-listing split (run 20260820, South Seattle Bear Social): with
         // pairings corrected, a window still holding 2+ distinct text-bearing
@@ -20622,23 +20622,44 @@ class AiWebParser {
     // address and 7 PM off the poster. The record then beat the site's own
     // feed row (4 PM, the brewery) in the merge.
     //
-    // A poster is another event's when BOTH are true:
-    //   • it prints dates, and the one date the card states (or the night
-    //     before: a start after midnight) is not among them nor between
-    //     the first and the last of them;
+    // A poster is another event's when ALL are true:
+    //   • the card states one date, and that night is still ahead;
+    //   • every date the poster prints has passed (the year is the one
+    //     printed beside the date — "2027 CONTEST" is a title — else the
+    //     card's), and the card's date, or the night before it for a
+    //     start after midnight, is not among them;
     //   • it prints none of the card's title words, once the words of the
     //     site's own name are set aside.
-    // Either alone proves nothing: a party's old poster still names the
-    // party (its bar and door time are likely still true), and a poster
-    // that prints no date may simply be artwork. Its WORDS are withheld
-    // from the card; the picture stays where the site put it. Fails closed:
-    // a card that states no date or two, a title that is only the site's
-    // name, a poster without a month and day — nothing happens.
-    applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', html = '') {
+    // No one of them proves it: a party's old poster still names the
+    // party (its bar and door time are likely still true), a poster that
+    // prints no date may simply be artwork, and a poster for a night still
+    // ahead that is a day or two off the card is as likely a misread digit
+    // (dandyclub.uk: one rendition of the Leeds poster read "16TH", the
+    // other "18TH"). Its WORDS are withheld from the card; the picture
+    // stays where the site put it. Fails closed: a card that states no
+    // date or two, a title that is only the site's name, a poster without
+    // a month and day — nothing happens.
+    applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', htmlData = null) {
         const sourceSegments = Array.isArray(segments) ? segments : [];
         const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
         if (sourceSegments.length === 0 || ocrList.length === 0) return 0;
         if (!this.core || typeof this.core.getCrossSourceTitleTokens !== 'function') return 0;
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const reference = this.resolvePageReferenceDate(htmlData);
+        if (!(reference instanceof Date)) return 0;
+        const todayMs = Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), reference.getUTCDate());
+        // The year printed right beside a month and day, when there is one.
+        const yearBesideDate = (text) => {
+            const years = [];
+            for (const [, pattern] of FLYER_OCR_MONTH_TOKEN_PATTERNS) {
+                pattern.lastIndex = 0;
+                while (pattern.exec(text) !== null) {
+                    const beside = text.slice(pattern.lastIndex, pattern.lastIndex + 16).match(/^[^\n]*?\b(20\d{2})\b/);
+                    if (beside) years.push(Number(beside[1]));
+                }
+            }
+            return years.length > 0 ? Math.max(...years) : null;
+        };
         const pageDateContext = this.derivePageDateContext(html);
         const siteTokens = new Set();
         for (const name of this.collectPageSiteNameKeys(html)) {
@@ -20650,6 +20671,7 @@ class AiWebParser {
             if (!segment || typeof segment !== 'object' || segment._flyerOnlySegment) continue;
             const card = this.readCardOwnStatedDate(segment.lines, pageDateContext);
             if (!card) continue;
+            if (Date.UTC(card.year, card.month - 1, card.day) < todayMs) continue;
             const title = this.deriveSegmentListingTitle(segment);
             const ownTokens = this.core.getCrossSourceTitleTokens(title).filter(token => !siteTokens.has(token));
             if (ownTokens.length === 0) continue;
@@ -20669,6 +20691,8 @@ class AiWebParser {
                 const last = Math.max(...printed.map(ordinal));
                 if (cardDates.some(date => ordinal(date) >= first && ordinal(date) <= last)) continue;
                 if (readFlyerDayLookalike(ocr.text, cardDates)) continue;
+                const posterYear = yearBesideDate(ocr.text) || card.year;
+                if (!printed.every(pair => Date.UTC(posterYear, pair.month - 1, pair.day) < todayMs)) continue;
                 const posterTokens = new Set(this.core.getCrossSourceTitleTokens(
                     `${String(ocr.text || '')} ${String(ocr.eventSummary || '')}`));
                 if (ownTokens.some(token => posterTokens.has(token))) continue;
@@ -20677,7 +20701,7 @@ class AiWebParser {
                 withheld++;
                 const pad = (value) => String(value).padStart(2, '0');
                 const printedText = Array.from(new Set(printed.map(pair => `${pad(pair.month)}-${pad(pair.day)}`))).slice(0, 4).join(', ');
-                console.log(`🖼️ POSTER: ${ocr.url} on "${title}" is another event's poster — it prints ${printedText}, the card says ${pad(card.month)}-${pad(card.day)}, and it names none of the card's own title words — its words are not read for this card`);
+                console.log(`🖼️ POSTER: ${ocr.url} on "${title}" is another event's poster — it prints ${printedText}, all passed, the card says ${pad(card.month)}-${pad(card.day)}, and it names none of the card's own title words — its words are not read for this card`);
             }
         }
         return withheld;

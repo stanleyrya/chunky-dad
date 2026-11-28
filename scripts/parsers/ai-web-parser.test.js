@@ -14066,37 +14066,42 @@ test('another event\'s poster on a card: its words are not read for that card (m
   const contest = 'MASS BEARS AND CUBS\nMASSACHUSETTS BEAR 2027 CONTEST\nOCTOBER 9-10, 2026\n8PM MEET & GREET OCTOBER 9, 2026\n7PM CONTEST OCTOBER 10, 2026\nTHE ALLEY BAR | 14 PI ALLEY, BOSTON, MA';
   const page = '<html><head><meta property="og:site_name" content="Mass Bears and Cubs"/><title>Mass Bears and Cubs</title></head><body></body></html>';
   const card = (lines, image = poster) => ({ lines, html: `<article><img src="${image}?format=500w"></article>`, imageHintUrls: [`${image}?format=500w`] });
-  const run = (segment, text = contest, html = page) => {
+  const run = (segment, text = contest, html = page, fetchedAt = '2026-11-28T12:00:00Z') => {
     const lines = [];
     const original = console.log; console.log = (...args) => lines.push(args.join(' '));
     let count;
-    try { count = parser.applyOtherEventPosterGate([segment], [{ url: `${poster}?format=500w`, text }], 'https://www.massbearsandcubs.example/', html); } finally { console.log = original; }
+    try { count = parser.applyOtherEventPosterGate([segment], [{ url: `${poster}?format=500w`, text }], 'https://www.massbearsandcubs.example/', { html, fetchedAt }); } finally { console.log = original; }
     return { count, excluded: segment.ocrExcludedUrlKeys instanceof Set ? segment.ocrExcludedUrlKeys.size : 0, lines: lines.filter(line => line.includes('🖼️ POSTER')) };
   };
   const blurb = 'Bears, Brews & Boys is a fun, inclusive monthly social event hosted by Mass Bears and Cubs in partnership with Dorchester Brewing Company.';
+  const brews = ['November 29, 2026', 'Bears, Brews &amp; Boys', blurb];
 
-  const real = run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]));
-  assert.equal(real.count, 1, 'October\'s contest poster names neither the card\'s date nor its party');
+  const real = run(card(brews));
+  assert.equal(real.count, 1, 'October\'s contest poster names neither the card\'s date nor its party; "2027" is its title, not its year');
   assert.equal(real.excluded, 1);
   assert.equal(real.lines.length, 1);
 
-  // The poster's own event keeps it.
-  assert.equal(run(card(['October 10, 2026', 'Massachusetts Bear 2027 Contest', 'The contest.'])).count, 0, 'the card\'s date is on the poster');
   // A party's OLD poster still names the party: its bar and door time stand.
-  assert.equal(run(card(['November 13, 2026', 'Massachusetts Bear Contest Meet & Greet', 'Meet the contestants.'])).count, 0, 'title words on the poster');
-  // The card's date inside the span the poster prints (a programme, a series).
-  assert.equal(run(card(['November 14, 2026', 'Brews & Boys', blurb]), 'BEAR SEASON\nOCT 3 · NOV 7 · DEC 5\nTHE ALLEY BAR').count, 0);
+  assert.equal(run(card(['December 11, 2026', 'Massachusetts Bear Contest Meet & Greet', 'Meet the contestants.'])).count, 0, 'title words on the poster');
+  // A poster for a night still ahead: a day or two off is as likely a misread digit (dandyclub.uk, 16TH read as 18TH).
+  const dandy = '<html><head><meta property="og:site_name" content="Dandy"/></head></html>';
+  assert.equal(run(card(['January 16, 2027', 'Dandy Does Leeds', 'Our Leeds party.']), 'DANDY\nAN ALTERNATIVE QUEER INDIE DISCO AT\nWHARF CHAMBERS\nSATURDAY 18TH JANUARY 2027. 12AM TO 4AM', dandy).count, 0);
+  // One of the poster's dates still ahead (a series): not a passed poster.
+  assert.equal(run(card(['December 1, 2026', 'Brews & Boys', blurb]), 'BEAR SEASON\nOCT 3 · NOV 7 · DEC 5\nTHE ALLEY BAR').count, 0);
   // A start after midnight belongs to the night before.
-  assert.equal(run(card(['October 11, 2026', 'Brews & Boys', blurb])).count, 0);
+  assert.equal(run(card(brews), 'THE BIG NIGHT\nNOVEMBER 28\nTHE ALLEY BAR', page, '2026-11-29T12:00:00Z').count, 0);
+  assert.equal(run(card(brews), 'THE BIG NIGHT\nNOVEMBER 27\nTHE ALLEY BAR', page, '2026-11-29T12:00:00Z').count, 1, 'two nights before is another night');
+  // A card whose own night has passed is left alone.
+  assert.equal(run(card(['October 25, 2026', 'Bears, Brews &amp; Boys', blurb])).count, 0);
   // Fails closed: a poster with no month and day, a card with no date or two, a title that is only the site's name.
-  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]), 'MASSACHUSETTS BEAR CONTEST\n7PM\nTHE ALLEY BAR').count, 0);
+  assert.equal(run(card(brews), 'MASSACHUSETTS BEAR CONTEST\n7PM\nTHE ALLEY BAR').count, 0);
   assert.equal(run(card(['Bears, Brews &amp; Boys', blurb])).count, 0);
   assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', 'Back again December 27, 2026.'])).count, 0);
   assert.equal(run(card(['November 29, 2026', 'Mass Bears', blurb])).count, 0);
   // Without the site's name set aside, "bears" on the poster would count as the party's own word.
-  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]), contest, '<html><head><title>Home</title></head></html>').count, 0, 'no stated site name: the shared word stands (fail closed)');
+  assert.equal(run(card(brews), contest, '<html><head><title>Home</title></head></html>').count, 0, 'no stated site name: the shared word stands (fail closed)');
   // A picture the card does not own is not its business.
-  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb], 'https://images.example/content/other.jpg')).count, 0);
+  assert.equal(run(card(brews, 'https://images.example/content/other.jpg')).count, 0);
 });
 
 test('JSON-LD: a bare end day beside a clocked start is the day it ends, and the hour comes from the page\'s own data (eventbrite.de "UNSHAVED Winter Edition 2026", run 20261128-053520)', () => {
