@@ -25729,6 +25729,58 @@ test('mentions: a record dated by a poster line that names another record of its
   assert.equal(run([ball, mention({ title: 'Talent', startDate: at(27, 4), _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALL @ C.C. SLAUGHTERS' })]).titles.length, 1);
 });
 
+test('mentions: a poster line under its own wording is the party already in that slot (Welcome T-Dance, replay 2026-11-28)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  // As the rule meets them: the party is an instant in its zone, the card's
+  // city was never read, so its 3 PM is still the digits as written.
+  const party = (extra = {}) => Object.assign({ title: 'WELCOME PARTY', bar: 'Blue Chairs Rooftop', timezone: 'America/Mexico_City', startDate: at(24, 21), _startDateEvidence: 'Sunday, January 24 • 3 PM – Midnight' }, extra);
+  const card = (extra = {}) => Object.assign({
+    title: 'Welcome T-Dance', bar: 'Blue Chairs Rooftop', startDate: at(24, 15), _timezoneUnresolved: true, _dateReadOffCard: true,
+    _startDateEvidence: 'SUN JAN 24 / 3 PM WELCOME T-DANCE @ BLUE CHAIRS ROOFTOP'
+  }, extra);
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run([party(), card()]);
+  assert.deepEqual(dropped.titles, ['WELCOME PARTY']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "Welcome T-Dance" dropped') && line.includes('is the door and the start of "WELCOME PARTY"')), dropped.logs.join('\n'));
+
+  assert.equal(run([party({ startDate: at(24, 22) }), card()]).titles.length, 2, 'another hour: two parties');
+  assert.equal(run([party({ bar: 'Mantamar' }), card()]).titles.length, 2, 'another door');
+  assert.equal(run([party({ _dateReadOffCard: true }), card()]).titles.length, 2, 'the slot holder has no date of its own either');
+  assert.equal(run([party(), card({ _dateReadOffCard: undefined })]).titles.length, 2, 'the card states its own date');
+  assert.equal(run([party(), card({ _startDateEvidence: 'SUN JAN 24 / 3 PM WELCOME T-DANCE' })]).titles.length, 2, 'the line states no door: the door was not read off it');
+  assert.equal(run([party({ bar: '' }), card({ bar: '' })]).titles.length, 2, 'no door on either');
+  assert.equal(run([party(), card({ startDate: at(24, 21), _timezoneUnresolved: undefined, timezone: 'America/Mexico_City' })]).titles.length, 1, 'both anchored: the same instant');
+  assert.equal(run([party({ timezone: '' }), card()]).titles.length, 2, 'a party with no zone states no wall clock to compare');
+});
+
+test('mentions: the untimed card left on a page of mentions is that page\'s furniture (THE BEEFDIP DANCERS)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  const talent = 'https://festival.example/talent/';
+  const programme = 'https://festival.example/planned-events/';
+  const build = () => [
+    { title: 'RED BALL', startDate: at(27, 4), _sourcePageUrl: programme },
+    { title: 'FURBALL GEAR NIGHT', startDate: at(30, 4), _sourcePageUrl: programme },
+    { title: 'Talent', startDate: at(27, 4), _dateReadOffCard: true, _sourcePageUrl: talent, _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALL @ C.C. SLAUGHTERS' },
+    { title: 'DJS', startDate: at(30, 4), _dateReadOffCard: true, _sourcePageUrl: talent, _startDateEvidence: 'FRI JAN 29 / 10 PM FURBALL GEAR NIGHT @ C.C. SLAUGHTERS' },
+    { title: 'THE DANCERS', startDate: at(24, 6), endDate: at(31, 6), _dateReadOffCard: true, _noTimeStated: true, _sourcePageUrl: talent, _startDateEvidence: 'JAN 24-31' }
+  ];
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run(build());
+  assert.deepEqual(dropped.titles, ['RED BALL', 'FURBALL GEAR NIGHT']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "THE DANCERS" dropped') && line.includes('2 of its 3 cards')), dropped.logs.join('\n'));
+
+  const keeps = (mutate, why) => { const events = build(); mutate(events); assert.ok(run(events).titles.includes('THE DANCERS'), why); };
+  keeps((events) => { delete events[4]._noTimeStated; }, 'a card with an hour may be a party nobody else lists');
+  keeps((events) => { events[4]._sourcePageUrl = programme; }, 'another page\'s card');
+  keeps((events) => { events.splice(3, 1); }, 'one mention is not a page of them');
+  keeps((events) => { events.push({ title: 'CLOSING', startDate: at(31, 20), _sourcePageUrl: talent, _startDateEvidence: 'Sunday, January 31 • 2 PM' }); }, 'a card of the page states a date: it is a list');
+  keeps((events) => { events.push({ title: 'A', startDate: at(25, 6), _dateReadOffCard: true, _noTimeStated: true, _sourcePageUrl: talent, _startDateEvidence: 'JAN 25' }); }, 'mentions are not the larger part');
+});
+
 test('resized renditions: a "-WxH" suffix before a doubled extension is still the same picture', () => {
   const parser = createParser();
   assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster-300x200.jpg.webp?v=2'), 'https://x.example/u/poster.jpg.webp?v=2');

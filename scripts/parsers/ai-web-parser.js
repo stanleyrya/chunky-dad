@@ -13685,6 +13685,20 @@ class AiWebParser {
     // mention of that party and is dropped — the party itself stays, so
     // nothing is lost. Judged here because "another record of this
     // source" needs every page's records in view. Mutates the list.
+    //
+    // The same card under the poster's own wording (replay 2026-11-28):
+    // "SUN JAN 24 / 3 PM WELCOME T-DANCE @ BLUE CHAIRS ROOFTOP" became a
+    // record titled "Welcome T-Dance", so the line names the record
+    // itself and names no sibling — the programme page calls that party
+    // "WELCOME PARTY". What is read instead is the slot: the line states
+    // the door, and this source lists a party, dated by its own card, at
+    // that door at that very start. One slot, one party.
+    //
+    // And the rest of such a page: when no card of a page states a date,
+    // most of its cards are mentions (two or more), and a remaining card
+    // has no hour either ("THE BEEFDIP DANCERS", dated "JAN 24-31" off a
+    // poster — the festival's week), that card is the page's furniture.
+    // A page about the parties is not a list of them.
     dropMentionsOfSiblingEvents(events) {
         const list = Array.isArray(events) ? events : [];
         const core = this.core;
@@ -13706,7 +13720,23 @@ class AiWebParser {
                 .filter((value, index, all) => value.replace(/ /g, '').length >= minLetters && all.indexOf(value) === index);
         };
         const padded = (value) => ` ${value} `;
+        const barKey = (value) => (typeof core.normalizeBarNameKey === 'function' ? core.normalizeBarNameKey(value) : '');
+        // The start as the page stated it: a card whose city nobody could
+        // read yet still carries its digits as written (_timezoneUnresolved),
+        // the party it points at is already an instant in its zone.
+        const wallClock = (event) => {
+            const ms = core.toEpochMillis(event.startDate);
+            if (ms === null) return '';
+            if (event._timezoneUnresolved === true) return new Date(ms).toISOString().slice(0, 16);
+            const zone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+            const wall = zone && core.constructor && typeof core.constructor.zonedWallParts === 'function'
+                ? core.constructor.zonedWallParts(event.startDate, zone) : null;
+            if (!wall) return '';
+            const two = (value) => String(value).padStart(2, '0');
+            return `${wall.year}-${two(wall.month)}-${two(wall.day)}T${two(wall.hour)}:${two(wall.minute)}`;
+        };
         const mentions = new Map();
+        const sameSlot = new Set();
         for (const event of list) {
             if (!event || typeof event !== 'object' || event._dateReadOffCard !== true) continue;
             const line = typeof event._startDateEvidence === 'string' ? event._startDateEvidence : '';
@@ -13715,7 +13745,21 @@ class AiWebParser {
             if (startMs === null) continue;
             const lineText = padded(words(line));
             const ownNames = names(event, 1);
-            if (ownNames.length === 0 || ownNames.some(name => lineText.includes(padded(name)))) continue;
+            if (ownNames.length === 0) continue;
+            if (ownNames.some(name => lineText.includes(padded(name)))) {
+                // The line is this record's own name: read the slot.
+                const door = barKey(event.bar);
+                const doorWords = words(event.bar);
+                if (!door || !doorWords || !lineText.includes(padded(doorWords))) continue;
+                const holder = list.find(other => other !== event && other && typeof other === 'object'
+                    && other._dateReadOffCard !== true && !mentions.has(other)
+                    && wallClock(other) !== '' && wallClock(other) === wallClock(event) && barKey(other.bar) === door);
+                if (holder) {
+                    mentions.set(event, holder);
+                    sameSlot.add(event);
+                }
+                continue;
+            }
             const named = list.find(other => {
                 if (other === event || !other || typeof other !== 'object' || mentions.has(other)) return false;
                 const otherStart = core.toEpochMillis(other.startDate);
@@ -13725,11 +13769,32 @@ class AiWebParser {
             if (named) mentions.set(event, named);
         }
         if (mentions.size === 0) return events;
+        // The rest of a page of mentions (see above).
+        const furniture = new Map();
+        const pageOf = (event) => (event && typeof event._sourcePageUrl === 'string' ? event._sourcePageUrl.trim() : '');
+        const pages = new Set([...mentions.keys()].map(pageOf).filter(Boolean));
+        for (const page of pages) {
+            const cards = list.filter(event => event && typeof event === 'object' && pageOf(event) === page);
+            if (!cards.every(event => event._dateReadOffCard === true)) continue;
+            const pointing = cards.filter(event => mentions.has(event));
+            const rest = cards.filter(event => !mentions.has(event));
+            if (pointing.length < 2 || pointing.length <= rest.length) continue;
+            for (const event of rest) {
+                if (event._noTimeStated === true) furniture.set(event, { page, pointing: pointing.length, cards: cards.length });
+            }
+        }
         for (const [event, named] of mentions) {
+            if (sameSlot.has(event)) {
+                console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, and the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 120)}") is the door and the start of "${this.pageStatedTitle(named)}", which this source lists itself${named.url ? ` (${named.url})` : ''}; one slot, one party`);
+                continue;
+            }
             console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, and the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 120)}") names "${this.pageStatedTitle(named)}", which this source lists itself${named.url ? ` (${named.url})` : ''}; a card that points at a party is not a second party`);
         }
+        for (const [event, why] of furniture) {
+            console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — no card of ${why.page} states a date, ${why.pointing} of its ${why.cards} cards point at parties this source lists itself, and this one states no hour; a page about the parties is not a list of them`);
+        }
         for (let i = list.length - 1; i >= 0; i--) {
-            if (mentions.has(list[i])) list.splice(i, 1);
+            if (mentions.has(list[i]) || furniture.has(list[i])) list.splice(i, 1);
         }
         return events;
     }
