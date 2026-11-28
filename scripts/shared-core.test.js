@@ -35218,3 +35218,53 @@ test('tags: a word that sits only in an anything-goes clothing list is not a can
     assert.deepEqual(core.getDescriptionWithoutOpenWearLists(description).lists, [], description);
   }
 });
+
+test('programme umbrella: a clocked week row whose nights its own source lists one by one is withheld and never matched; the nights are proposed (thebearcalendar.com\'s "Bearadise IBFF Bear Week 2027", 247 hours at one beach club)', async () => {
+  const core = createFestivalCore();
+  const feed = { _venueSitePageHost: 'thebearcalendar.com', _sourcePageUrl: 'https://thebearcalendar.com/', source: 'ai-web', isBearEvent: true, city: 'pv', timezone: 'America/Mexico_City' };
+  const week = () => ({ ...feed, title: 'Bearadise IBFF Bear Week 2037', startDate: '2037-01-22T22:00:00.000Z', endDate: '2037-02-01T05:30:00.000Z', bar: 'Majahuitas', cover: '$225' });
+  const night = (title, day, bar = 'Cheeky Pool Club') => ({ ...feed, title, startDate: `${day}T19:00:00.000Z`, endDate: `${day}T23:00:00.000Z`, bar });
+  const nights = () => [
+    night('Bearadise Welcome Pool Party: IBFF Bear Week 2037', '2037-01-22'),
+    night('Bearadise Pool Party: IBFF Bear Week 2037', '2037-01-23'),
+    night('Bearadise Love Boat: IBFF Bear Week 2037', '2037-01-25', 'Majahuitas Beach Club'),
+    night('Bear Party Bus: IBFF Bear Week 2037', '2037-01-27', 'Zona Romantica')
+  ];
+  const saved = { title: 'Bearadise IBFF Bear Week 2037', startDate: '2037-01-22T22:00:00.000Z', endDate: '2037-02-01T05:30:00.000Z', bar: 'Majahuitas', city: 'pv', timezone: 'America/Mexico_City', identifier: 'cal:WEEK', notes: '' };
+  const adapter = buildFestivalPrepAdapter([saved]);
+  const row = week();
+  const batch = [row, ...nights()];
+  const found = core.findProgrammeUmbrellaNights(row, batch);
+  assert.deepEqual(found && found.days, ['2037-01-22', '2037-01-23', '2037-01-25', '2037-01-27']);
+  const { result: analyzed, logs } = await withLogsAsync(() => core.prepareEventsForCalendar(batch, adapter, {}));
+  assert.equal(analyzed.length, 5);
+  const umbrella = analyzed.find(entry => entry.title === 'Bearadise IBFF Bear Week 2037');
+  assert.equal(umbrella._action, 'new', 'never a merge into the saved copy');
+  assert.equal(umbrella._programmeUmbrella.nights, 4);
+  assert.equal(SharedCore.isProgrammeUmbrella(umbrella), true);
+  assert.equal(SharedCore.describeExecutionDisposition(umbrella), 'WITHHELD (the umbrella row of a run — thebearcalendar.com lists 4 of its nights one by one)');
+  assert.equal(adapter.calls.filter(call => call.title === 'Bearadise IBFF Bear Week 2037').length, 0, 'the calendar is not asked about the row');
+  const writable = SharedCore.filterEventsForExecution(analyzed);
+  assert.equal(writable.length, 4, 'the four nights');
+  assert.ok(!writable.includes(umbrella), 'the row is withheld');
+  assert.deepEqual(SharedCore.filterEventsForExecution([umbrella], { offeringToOwner: true }), [], 'and is no deck card');
+  assert.ok(logs.some(line => line.includes('🎪 PROGRAMME: "Bearadise IBFF Bear Week 2037" is the umbrella row of a run — thebearcalendar.com lists 4 of its nights one by one')), logs.join('\n'));
+
+  // What the rule leaves alone.
+  const two = [week(), ...nights().slice(0, 2)];
+  assert.equal(core.findProgrammeUmbrellaNights(two[0], two), null, 'two named nights are a weekend with a pre-party');
+  const elsewhere = [week(), ...nights().map(entry => ({ ...entry, _venueSitePageHost: 'bearadisemx.com', _sourcePageUrl: 'https://bearadisemx.com/' }))];
+  assert.equal(core.findProgrammeUmbrellaNights(elsewhere[0], elsewhere), null, 'another site\'s nights say nothing about this site\'s row');
+  const sameDay = [week(), ...nights().map(entry => ({ ...entry, startDate: '2037-01-23T19:00:00.000Z', endDate: '2037-01-23T23:00:00.000Z' }))];
+  assert.equal(core.findProgrammeUmbrellaNights(sameDay[0], sameDay), null, 'four rows on one day are one day');
+  const years = [{ ...week(), title: 'Beer Bust', startDate: '2031-11-22T22:00:00.000Z', endDate: '2037-11-23T02:00:00.000Z' }, night('Sunday Beer Bust', '2037-01-22'), night('Bear Beer Bust', '2037-01-23'), night('Beer Bust Finale', '2037-01-25')];
+  assert.equal(core.findProgrammeUmbrellaNights(years[0], years), null, 'a row years long is a slip, not a week');
+  const weekend = [{ ...week(), endDate: '2037-01-24T05:30:00.000Z' }, ...nights()];
+  assert.equal(core.findProgrammeUmbrellaNights(weekend[0], weekend), null, 'under two days is a long night');
+  const banner = [{ ...week(), startDate: '2037-01-22', endDate: '2037-02-01', isAllDay: true, _wholeDay: true }, ...nights()];
+  if (SharedCore.isWholeDayEvent(banner[0])) assert.equal(core.findProgrammeUmbrellaNights(banner[0], banner), null, 'a whole-day banner is a calendar shape of its own');
+  const copies = [week(), week(), week(), week()].map((entry, index) => (index === 0 ? entry : { ...entry, startDate: `2037-01-2${index + 2}T19:00:00.000Z`, endDate: `2037-01-2${index + 2}T23:00:00.000Z` }));
+  assert.equal(core.findProgrammeUmbrellaNights(copies[0], copies), null, 'rows with no word of their own are copies of the row, not its nights');
+  const others = [week(), night('Furball Pool Party', '2037-01-23'), night('Bear Week Brunch', '2037-01-24'), night('Daddy Issues', '2037-01-25')];
+  assert.equal(core.findProgrammeUmbrellaNights(others[0], others), null, 'other parties that week do not carry its name');
+});

@@ -581,6 +581,16 @@ const SANITY_START_LONG_PAST_DAYS = 370;
 // 2026-10-18) flags; note the 9-day WHITE PARTY club night sits UNDER this
 // bound — a deterministic span rule cannot tell it from Bears Sitges Week.
 const SANITY_MAX_EVENT_DURATION_DAYS = 10;
+// PROGRAMME UMBRELLA (findProgrammeUmbrellaNights): a clocked row is the
+// umbrella of a run when it spans at least this many hours, no more than
+// this many days, and its own source lists at least this many of its
+// nights, on different days, under its name. Two nights under one name is
+// a weekend with a pre-party ("Bearsgiving 2026", run 20261128-053520);
+// a row years long is a slip the sanity flag reports ("Beer Bust",
+// 2020-11-22 → 2026-11-23, with four Beer Bust nights inside it).
+const PROGRAMME_UMBRELLA_MIN_HOURS = 48;
+const PROGRAMME_UMBRELLA_MAX_DAYS = 21;
+const PROGRAMME_UMBRELLA_MIN_NIGHTS = 3;
 // span-fully-past: how long after a span's END the review flag and the write
 // withhold engage. A recently-ended span is normal scrape churn — last
 // weekend's party still sitting on the venue page — and behaves like any
@@ -27311,6 +27321,10 @@ Rules:
             // also suppress the website's curated banner via its name-collision
             // guard.
             !SharedCore.isCuratedFestivalUmbrella(event) &&
+            // A run's own umbrella row whose nights the same source lists
+            // one by one (findProgrammeUmbrellaNights): the nights are the
+            // events, the row is a week-long block across them.
+            !SharedCore.isProgrammeUmbrella(event) &&
             !SharedCore.hasJunkTitleSanityFlag(event));
     }
 
@@ -27379,6 +27393,7 @@ Rules:
             '_sanityFlags',
             '_original',
             '_festivalMatch',
+            '_programmeUmbrella',
             '_festivalContext',
             '_pastSpanWithheld',
             '_pastCreateWithheld',
@@ -27471,6 +27486,7 @@ Rules:
         if (event._slotYield) return `WITHHELD (${event._slotYield.cadence} night yields the slot to "${event._slotYield.to}")`;
         if (SharedCore.isSeriesCoveredOccurrence(event)) return 'WITHHELD (occurrence covered by saved series — SERIES MATCH)';
         if (SharedCore.isCuratedFestivalUmbrella(event)) return 'WITHHELD (matches curated festival — curated dataset renders it)';
+        if (SharedCore.isProgrammeUmbrella(event)) return `WITHHELD (${event._programmeUmbrella.reason || 'the umbrella row of a run whose nights are listed one by one'})`;
         if (SharedCore.hasJunkTitleSanityFlag(event)) return 'WITHHELD (junk title)';
         if (event._mergeNoOp === true) {
             return SharedCore.isOverrideCreate(event)
@@ -27943,6 +27959,72 @@ Rules:
     // gate, the disposition label, and the adapters' labeling never disagree.
     static isCuratedFestivalUmbrella(event) {
         return Boolean(event && typeof event === 'object' && event._festivalMatch);
+    }
+
+    // A record stamped as the umbrella row of a run whose nights the same
+    // source lists one by one (_programmeUmbrella, set in
+    // prepareEventsForCalendar).
+    static isProgrammeUmbrella(event) {
+        return Boolean(event && typeof event === 'object' && event._programmeUmbrella && typeof event._programmeUmbrella === 'object');
+    }
+
+    // PROGRAMME UMBRELLA: the nights a source lists one by one under the
+    // name of its own multi-day row, or null. thebearcalendar.com's feed
+    // (run 20261128-053520) carries "Bearadise IBFF Bear Week 2027" as one
+    // clocked row, 2027-01-22 16:00 → 2027-01-31 23:30 at Majahuitas for
+    // $225 — the clock, place and price of the week's one beach day — and,
+    // beside it, nine rows of the week's own nights ("Bearadise Pool Party:
+    // IBFF Bear Week 2027", "Bearadise Love Boat: …"). Saved, the row is a
+    // 247-hour party lying across every one of them. The same doctrine as
+    // the curated-festival umbrella: the scraper contributes parties,
+    // never umbrellas — here the source itself, not the curated dataset,
+    // says which is which.
+    //
+    // A night belongs to the row when it comes from the same site and
+    // city, starts inside the row's span, lasts under a day, and carries
+    // the row's name: at least two of the row's words, all of them but
+    // one, and a word of its own ("Pool Party", "Love Boat") — a copy of
+    // the row is a duplicate, not a night. Years are no part of a name.
+    // Whole-day rows are banners, a calendar shape of their own, and are
+    // never judged; so is any row the curated dataset already answers for.
+    findProgrammeUmbrellaNights(event, events) {
+        if (!event || typeof event !== 'object' || !Array.isArray(events)) return null;
+        if (SharedCore.isWholeDayEvent(event)) return null;
+        const startMs = this.toEpochMillis(event.startDate);
+        const endMs = this.toEpochMillis(event.endDate);
+        if (startMs === null || endMs === null) return null;
+        const span = endMs - startMs;
+        const hour = 60 * 60 * 1000;
+        if (span < PROGRAMME_UMBRELLA_MIN_HOURS * hour || span > PROGRAMME_UMBRELLA_MAX_DAYS * 24 * hour) return null;
+        const host = this.getFestivalSourceHost(event);
+        if (!host) return null;
+        const city = String(event.city || '').trim().toLowerCase();
+        const words = (title) => new Set(this.decodeBasicHtmlEntities(String(title || '')).toLowerCase()
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .split(' ')
+            .filter(word => word.length >= 3));
+        const own = words(event.title);
+        if (own.size < 2) return null;
+        const nights = new Map();
+        for (const other of events) {
+            if (!other || other === event || typeof other !== 'object') continue;
+            if (this.getFestivalSourceHost(other) !== host) continue;
+            if (String(other.city || '').trim().toLowerCase() !== city) continue;
+            const otherStart = this.toEpochMillis(other.startDate);
+            if (otherStart === null || otherStart < startMs - 6 * hour || otherStart > endMs) continue;
+            const otherEnd = this.toEpochMillis(other.endDate);
+            if (otherEnd !== null && otherEnd - otherStart >= 24 * hour) continue;
+            const theirs = words(other.title);
+            let shared = 0;
+            for (const word of own) if (theirs.has(word)) shared += 1;
+            if (shared < 2 || shared < own.size - 1 || theirs.size <= shared) continue;
+            const day = this.getEventLocalDayKey(other) || new Date(otherStart).toISOString().slice(0, 10);
+            if (!nights.has(day)) nights.set(day, String(other.title || ''));
+        }
+        if (nights.size < PROGRAMME_UMBRELLA_MIN_NIGHTS) return null;
+        const days = Array.from(nights.keys()).sort();
+        return { host, days, titles: days.map(day => nights.get(day)) };
     }
 
     // Scriptable identifiers look like `<calendarUUID>:<icsUid>` — the suffix
@@ -29125,6 +29207,36 @@ Rules:
                 console.log(`🎪 FESTIVAL: "${event.title || 'Unknown'}" is the curated festival "${umbrellaFestival.name}" itself — never matched against the calendar (an umbrella anchors no saved party); write withheld (curated dataset renders it)`);
                 this.reportCuratedFestivalDrift(umbrellaEntry, umbrellaFestival);
                 analyzedEvents.push(umbrellaEntry);
+                continue;
+            }
+
+            // PROGRAMME UMBRELLA, BEFORE THE MATCH: a clocked multi-day row
+            // whose own source lists its nights one by one
+            // (findProgrammeUmbrellaNights). Like the curated umbrella it
+            // anchors no saved party: analyzed as a stand-alone NEW record
+            // the execution gate withholds, out of slot precedence and
+            // overlap findings. A saved copy of the row is left exactly as
+            // it is — removing it is the owner's call.
+            const programmeNights = this.findProgrammeUmbrellaNights(event, events);
+            if (programmeNights) {
+                const count = programmeNights.days.length;
+                const sample = programmeNights.titles.slice(0, 2).map(title => `"${title}"`).join(', ');
+                const programmeEntry = await this.buildAnalyzedCalendarEvent(event, {
+                    action: 'new',
+                    reason: `the umbrella row of a run whose ${count} nights ${programmeNights.host} lists one by one — never matched against the calendar, write withheld`
+                }, calendarAdapter, config);
+                if (event._festivalContext && !programmeEntry._festivalContext) {
+                    programmeEntry._festivalContext = event._festivalContext;
+                }
+                programmeEntry._programmeUmbrella = {
+                    host: programmeNights.host,
+                    nights: count,
+                    days: programmeNights.days,
+                    titles: programmeNights.titles.slice(0, 5),
+                    reason: `the umbrella row of a run — ${programmeNights.host} lists ${count} of its nights one by one`
+                };
+                console.log(`🎪 PROGRAMME: "${event.title || 'Unknown'}" is the umbrella row of a run — ${programmeNights.host} lists ${count} of its nights one by one (${sample}${count > 2 ? ', …' : ''}), ${programmeNights.days[0]} to ${programmeNights.days[count - 1]}; never matched against the calendar, write withheld (the nights are the events)`);
+                analyzedEvents.push(programmeEntry);
                 continue;
             }
 
