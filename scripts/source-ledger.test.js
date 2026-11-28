@@ -398,7 +398,10 @@ test('backfill rebuilds the ledger from runs/ and archive/runs/, oldest first, l
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('WebAdapter.appendSourceLedger writes the ledger + snapshot under the shared root and is idempotent per run id', async () => {
+test('WebAdapter.appendSourceLedger writes the ledger + snapshot under the shared root and is idempotent per run id', async (t) => {
+  // The adapter stamps the ledger with the wall clock; the sample nights are
+  // fixed October 2026 dates, so the clock is pinned to the sample run's day.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-06T12:00:00.000Z') });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-ledger-web-'));
   const adapter = new WebAdapter({});
   adapter.isNode = true;
