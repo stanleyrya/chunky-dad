@@ -35175,3 +35175,46 @@ test('dated flyer: the rung is the last picture rung, and silent without the rea
     ...context, records: { a: { ...context.records.a, startDate: '2026-11-22T02:00:00.000Z' }, b: context.records.b }
   }), null);
 });
+
+// ── An anything-goes clothing list names no theme (owner, 2026-11-20: "Why is this leather and not bear?") ──
+
+test('tags: a word that sits only in an anything-goes clothing list is not a candidate; a dress code that asks for it still is', async () => {
+  const core = createCore();
+  const trail = { title: 'Treasure Trail Seattle - Deep Woods', bar: 'Massive', city: 'seattle', description: 'Venture into the Deep Woods with Bearracuda. No Clothing Restrictions: Strip down to your jock, leather, harness, or nothing at all. Clothes check is available.' };
+  const machine = core.collectMachineEventTags(trail);
+  assert.deepEqual(machine.candidates, []);
+  assert.deepEqual(machine.openListHits.leather.keywords, ['leather', 'harness']);
+
+  // The model would say yes; it is never asked, and the log names the line.
+  const adapter = buildTagAwareAdapter({ verdict: 'bear', reason: 'a Bearracuda party' }, { leather: { applies: true, eventEvidence: ['leather'], reason: 'leather is listed' } });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let decision;
+  try {
+    decision = await core.attachEventTagsToBearDecision({ result: 'bear', provenance: 'ai: a Bearracuda party' }, trail, bearCheckConfig('enforce'), adapter);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.deepEqual(decision.tags || [], []);
+  assert.equal(adapter.calls.some(call => /^Tag: leather$/m.test(String(call.prompt || ''))), false);
+  assert.ok(logs.some(text => text.includes('leather (leather, harness) is named only in "No Clothing Restrictions: Strip down to your jock, leather, harness, or nothing at all."') && text.includes('anything goes')), logs.join('\n'));
+
+  // A list that closes on "or whatever" is the same list.
+  const grunt = core.collectMachineEventTags({ title: 'GRUNT', description: 'We like em BIG. Suggested Dress: Sportswear, Classic Leather, Rubber, Boots, Jockstrap, Sneakers, Pile of rocks, or whatever. Free coat check.' });
+  assert.deepEqual(grunt.candidates, []);
+
+  // The word is also said outside the list, or in the title: still a question.
+  assert.deepEqual(core.collectMachineEventTags({ title: 'Deep Woods', description: 'A leather night in the woods. No dress code: jock, leather, harness, or nothing at all.' }).candidates, ['leather']);
+  assert.deepEqual(core.collectMachineEventTags({ title: 'Leather Woods', description: 'No dress code: jock, leather, harness, or nothing at all.' }).candidates, ['leather']);
+
+  // A dress code that asks for something is not an anything-goes list.
+  for (const description of [
+    'Leather and fetish gear encouraged, but not required.',
+    'Dress code: leather, rubber or uniform.',
+    'Wear leather or nothing.',
+    'Jockstraps encouraged!'
+  ]) {
+    assert.deepEqual(core.getDescriptionWithoutOpenWearLists(description).lists, [], description);
+  }
+});

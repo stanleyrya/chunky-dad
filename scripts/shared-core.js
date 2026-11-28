@@ -348,6 +348,12 @@ function urlPathCarriesAnyDateToken(parts, dateTokens) {
 }
 
 const IMAGE_MERGE_FIELDS = new Set(['image', 'imageVertical', 'imageHorizontal']);
+// An anything-goes clothing list (getDescriptionWithoutOpenWearLists): the
+// sentence opens by saying there is no dress rule, or it is a list that
+// closes on an open alternative. HINT is the cheap pre-test for both.
+const OPEN_WEAR_LIST_HINT = /\bno\s+(?:dress|clothing)\b|\bor\s+(?:nothing|whatever|anything)\b/i;
+const OPEN_WEAR_LIST_OPENER = /^\W*no\s+(?:dress\s*code|(?:dress|clothing)\s+(?:restrictions?|rules?|requirements?))\b/i;
+const OPEN_WEAR_LIST_CLOSER = /[,/]\s*(?:or\s+)?[^,/]*,?\s+or\s+(?:nothing|whatever|anything)(?:\s+(?:at\s+all|else|you\s+(?:like|want|feel|fancy)))?\W*$/i;
 // A start before this local hour belongs to the previous night's flyer
 // (getFlyerNightCandidates; the deck's shape report uses the same hour).
 const FLYER_NIGHT_AFTER_MIDNIGHT_HOUR = 6;
@@ -16997,6 +17003,13 @@ Rules:
             const hit = siteLineHits[siteTag];
             console.log(`🏷️ TAGS: "${title}" — ${siteTag} (${hit.keywords.join(', ')}) is named only in "${hit.line.slice(0, 120)}", a line this venue prints under ${TITLE_TOKEN_CORPUS_GENERIC_MIN_TITLES}+ different parties — the venue's line, not this event's; not a candidate`);
         }
+        // … and a tag word that sits only in an anything-goes clothing list.
+        const openListHits = machine.openListHits || {};
+        for (const openTag of Object.keys(openListHits)) {
+            if (machine.candidates.includes(openTag)) continue;
+            const hit = openListHits[openTag];
+            console.log(`🏷️ TAGS: "${title}" — ${openTag} (${hit.keywords.join(', ')}) is named only in "${hit.line.slice(0, 120)}", a clothing list that ends on anything goes — one option among any, not the night's theme`);
+        }
         let tags = [];
         if (machine.candidates.length > 0) {
             const describe = tag => {
@@ -17527,7 +17540,21 @@ Rules:
             // under many different parties (applyDescriptionChromeFlags): a
             // standing dress code is not this event's theme.
             const own = this.getDescriptionWithoutSiteLines(event);
-            const description = this.matchTagKeywords(own.text, tag);
+            // … and without an anything-goes clothing list ("your jock,
+            // leather, harness, or nothing at all"): see
+            // getDescriptionWithoutOpenWearLists.
+            const worn = this.getDescriptionWithoutOpenWearLists(own.text);
+            const description = this.matchTagKeywords(worn.text, tag);
+            if (worn.lists.length > 0) {
+                const inOpenLists = this.matchTagKeywords(worn.lists.join(' '), tag)
+                    .filter(keyword => !description.includes(keyword) && !title.includes(keyword));
+                if (inOpenLists.length > 0) {
+                    const line = worn.lists.find(list => this.matchTagKeywords(list, tag).length > 0) || '';
+                    // Only present when a clothing list was set aside.
+                    if (!result.openListHits) result.openListHits = {};
+                    result.openListHits[tag] = { keywords: inOpenLists, line };
+                }
+            }
             if (own.siteLines.length > 0) {
                 const inSiteLines = this.matchTagKeywords(own.siteLines.join(' '), tag)
                     .filter(keyword => !description.includes(keyword) && !title.includes(keyword));
@@ -17574,6 +17601,34 @@ Rules:
         result.candidates.sort();
         result.fromTitle.sort();
         return result;
+    }
+
+    // AN ANYTHING-GOES CLOTHING LIST NAMES NO THEME (owner, 2026-11-20, on
+    // Treasure Trail: "Why is this leather and not bear?"). "No Clothing
+    // Restrictions: Strip down to your jock, leather, harness, or nothing at
+    // all" confirmed leather, and "Suggested Dress: Sportswear, Classic
+    // Leather, Rubber, … Sneakers, Pile of rocks, or whatever" confirmed
+    // leather, kink and underwear for one party: the model quotes the word,
+    // the word is in the text, and every gate passes. The sentence itself
+    // says the word is one option among any: it opens by saying there is no
+    // dress rule, or its list closes on "or nothing", "or whatever", "or
+    // anything". Such a sentence is read out of the tag scan, exactly like a
+    // venue's standing line; a dress code that asks for something ("leather
+    // encouraged") is not this and still reaches the AI.
+    //
+    // { text, lists }: the description without those sentences, and the
+    // sentences. A sentence the scan cannot split is left alone.
+    getDescriptionWithoutOpenWearLists(description) {
+        const source = String(description || '');
+        if (!source || !OPEN_WEAR_LIST_HINT.test(source)) return { text: source, lists: [] };
+        const kept = [];
+        const lists = [];
+        for (const sentence of this.splitDescriptionSentences(source)) {
+            if (OPEN_WEAR_LIST_OPENER.test(sentence.text) || OPEN_WEAR_LIST_CLOSER.test(sentence.text)) lists.push(sentence.text);
+            else kept.push(sentence.text);
+        }
+        if (lists.length === 0) return { text: source, lists: [] };
+        return { text: kept.join(' '), lists };
     }
 
     // The phrase in the event's title that states a tag outright (the
