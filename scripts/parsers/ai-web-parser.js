@@ -2320,6 +2320,9 @@ class AiWebParser {
         // BEFORE any per-segment prompt content is built below.
         this.applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl);
 
+        // Another event's poster on a card states nothing about that card.
+        this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, html);
+
         // Fused-listing split (run 20260820, South Seattle Bear Social): with
         // pairings corrected, a window still holding 2+ distinct text-bearing
         // flyers releases the extras into flyer-only segments of their own —
@@ -15453,7 +15456,7 @@ class AiWebParser {
         const events = [];
         const seen = new Set();
         for (const node of nodes) {
-            const event = this.buildEventFromJsonLdNode(node, sourceUrl, cityConfig, nodesById);
+            const event = this.buildEventFromJsonLdNode(node, sourceUrl, cityConfig, nodesById, html);
             if (!event) continue;
             const key = `${event.title.toLowerCase()}|${event.startDate.toISOString()}`;
             if (seen.has(key)) continue;
@@ -15509,7 +15512,7 @@ class AiWebParser {
         }
     }
 
-    buildEventFromJsonLdNode(node, sourceUrl, cityConfig = null, nodesById = null) {
+    buildEventFromJsonLdNode(node, sourceUrl, cityConfig = null, nodesById = null, html = '') {
         if (!node || typeof node !== 'object') return null;
         const clean = (value) => this.normalizeWhitespace(
             this.decodeEntitiesFully(this.stripTags(String(value || '')))
@@ -15536,6 +15539,34 @@ class AiWebParser {
                     : (Number(offsetMatch[1].slice(1)) * 60 + Number(offsetMatch[2] || 0)) * (offsetMatch[1][0] === '-' ? -1 : 1);
                 end.date = new Date(end.date.getTime() - offsetMinutes * 60 * 1000);
                 end.timezoneUnresolved = false;
+            }
+        }
+        // A BARE DAY BESIDE A CLOCKED START NAMES THE DAY THE EVENT ENDS, NOT
+        // AN HOUR. Eventbrite's JSON-LD for "UNSHAVED Winter Edition 2026"
+        // (run 20261128-053520) reads "startDate":"2026-12-12T22:00:00+01:00",
+        // "endDate":"2026-12-13": read as that day's midnight, the party
+        // ended two hours after it began. The same page's embedded data
+        // states the hour (04:00), and it is used when it is provably this
+        // event's: same start instant, an end on the named day. With no
+        // hour stated anywhere, a day that is the start's own or the next
+        // one says nothing a calendar can hold — no end stated is no end.
+        // A later day is a span of days and is left as it was read.
+        const endDayOnly = typeof node.endDate === 'string' ? node.endDate.trim() : '';
+        const startOffset = startDateRawText.match(/[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}):?(\d{2})?$/i);
+        if (end.date && !start.timezoneUnresolved && startOffset && /^\d{4}-\d{2}-\d{2}$/.test(endDayOnly)) {
+            const offsetMinutes = /^z$/i.test(startOffset[1]) ? 0
+                : (Number(startOffset[1].slice(1)) * 60 + Number(startOffset[2] || 0)) * (startOffset[1][0] === '-' ? -1 : 1);
+            const localDay = (millis) => new Date(millis + offsetMinutes * 60 * 1000).toISOString().slice(0, 10);
+            const startDay = localDay(start.date.getTime());
+            const stated = this.findEmbeddedEndForStart(html, start.date.getTime())
+                .filter(millis => localDay(millis) === endDayOnly);
+            const dayAfterStart = localDay(start.date.getTime() + this.extractionLimits.millisPerDay);
+            if (stated.length === 1) {
+                end.date = new Date(stated[0]);
+                console.log(`🕓 END: "${title}" — its JSON-LD names only the day it ends (${endDayOnly}) beside a clocked start; the page's own data states the hour, ${end.date.toISOString()} — used`);
+            } else if (endDayOnly === startDay || endDayOnly === dayAfterStart) {
+                end.date = null;
+                console.log(`🕓 END: "${title}" — its JSON-LD names only the day it ends (${endDayOnly}) beside a clocked start and the page states no end hour — no end kept`);
             }
         }
 
@@ -15667,6 +15698,57 @@ class AiWebParser {
             event._timezoneUnresolved = true;
         }
         return event;
+    }
+
+    // The end instants a page's embedded data (<script type="application/json">,
+    // __NEXT_DATA__) pairs with THIS start instant: an object holding a
+    // start key and an end key, the start the same moment, the end after
+    // it. A value is an instant only when it says so itself — a string
+    // with an offset, or an object carrying one under `utc`
+    // ({"timezone","local","utc"}, the ticket platforms' shape). Distinct
+    // ends, so two copies of one record are one answer.
+    findEmbeddedEndForStart(html, startMillis) {
+        const source = String(html || '');
+        if (!source || !Number.isFinite(startMillis)) return [];
+        const instantOf = (value) => {
+            const raw = value && typeof value === 'object' && !Array.isArray(value) ? value.utc : value;
+            if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw.trim())) return null;
+            const parsed = this.parseJsonLdDateValue(raw.trim());
+            return parsed.date && !parsed.timezoneUnresolved ? parsed.date.getTime() : null;
+        };
+        const isStartKey = (key) => /(^|_)starts?(_(at|date|time|datetime))?$/.test(this.normalizeJsonApiKey(key));
+        const isEndKey = (key) => /(^|_)ends?(_(at|date|time|datetime))?$/.test(this.normalizeJsonApiKey(key));
+        const ends = new Set();
+        const visit = (value, depth) => {
+            if (!value || typeof value !== 'object' || depth > 40) return;
+            if (Array.isArray(value)) {
+                for (const item of value) visit(item, depth + 1);
+                return;
+            }
+            const keys = Object.keys(value);
+            if (keys.some(key => isStartKey(key) && instantOf(value[key]) === startMillis)) {
+                for (const key of keys) {
+                    if (!isEndKey(key)) continue;
+                    const endMillis = instantOf(value[key]);
+                    if (endMillis !== null && endMillis > startMillis) ends.add(endMillis);
+                }
+            }
+            for (const key of keys) visit(value[key], depth + 1);
+        };
+        const opening = /<script\b[^>]*(?:type=["']application\/json["']|id=["']__NEXT_DATA__["'])[^>]*>/gi;
+        let match;
+        while ((match = opening.exec(source)) !== null) {
+            const bodyStart = match.index + match[0].length;
+            const close = source.slice(bodyStart).search(/<\/script\b/i);
+            const body = (close === -1 ? source.slice(bodyStart) : source.slice(bodyStart, bodyStart + close)).trim();
+            if (!body || !/end/i.test(body)) continue;
+            try {
+                visit(JSON.parse(body), 0);
+            } catch (_) {
+                // Not JSON after all: it states nothing.
+            }
+        }
+        return Array.from(ends);
     }
 
     // A raw ISO datetime whose explicit NUMERIC offset does not match
@@ -20528,6 +20610,77 @@ class AiWebParser {
             }
         }
         return sourceSegments;
+    }
+
+    // ANOTHER EVENT'S POSTER ON A CARD STATES NOTHING ABOUT THAT CARD.
+    // massbearsandcubs.org (run 20261128-053520) shows "Bears, Brews & Boys"
+    // — November 29, at a brewery — under the picture it also puts on its
+    // membership meeting: last month's contest poster, "OCTOBER 9-10, 2026
+    // … 7PM CONTEST … THE ALLEY BAR | 14 PI ALLEY". The one title word the
+    // poster shares with the card is "bears", the site's own name, so the
+    // pairing counted as corroborated, and the model took the bar, the
+    // address and 7 PM off the poster. The record then beat the site's own
+    // feed row (4 PM, the brewery) in the merge.
+    //
+    // A poster is another event's when BOTH are true:
+    //   • it prints dates, and the one date the card states (or the night
+    //     before: a start after midnight) is not among them nor between
+    //     the first and the last of them;
+    //   • it prints none of the card's title words, once the words of the
+    //     site's own name are set aside.
+    // Either alone proves nothing: a party's old poster still names the
+    // party (its bar and door time are likely still true), and a poster
+    // that prints no date may simply be artwork. Its WORDS are withheld
+    // from the card; the picture stays where the site put it. Fails closed:
+    // a card that states no date or two, a title that is only the site's
+    // name, a poster without a month and day — nothing happens.
+    applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', html = '') {
+        const sourceSegments = Array.isArray(segments) ? segments : [];
+        const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
+        if (sourceSegments.length === 0 || ocrList.length === 0) return 0;
+        if (!this.core || typeof this.core.getCrossSourceTitleTokens !== 'function') return 0;
+        const pageDateContext = this.derivePageDateContext(html);
+        const siteTokens = new Set();
+        for (const name of this.collectPageSiteNameKeys(html)) {
+            for (const token of this.core.getCrossSourceTitleTokens(name)) siteTokens.add(token);
+        }
+        const ordinal = (date) => (date.month * 100) + date.day;
+        let withheld = 0;
+        for (const segment of sourceSegments) {
+            if (!segment || typeof segment !== 'object' || segment._flyerOnlySegment) continue;
+            const card = this.readCardOwnStatedDate(segment.lines, pageDateContext);
+            if (!card) continue;
+            const title = this.deriveSegmentListingTitle(segment);
+            const ownTokens = this.core.getCrossSourceTitleTokens(title).filter(token => !siteTokens.has(token));
+            if (ownTokens.length === 0) continue;
+            const nightBefore = new Date(Date.UTC(card.year, card.month - 1, card.day - 1));
+            const cardDates = [card, { year: nightBefore.getUTCFullYear(), month: nightBefore.getUTCMonth() + 1, day: nightBefore.getUTCDate() }];
+            const keys = this.getSegmentImageUrlKeys(segment, sourceUrl);
+            for (const ocr of ocrList) {
+                if (!ocr || typeof ocr.text !== 'string' || ocr.text.trim() === '') continue;
+                const ocrUrl = this.normalizeHttpUrlValue(ocr.url);
+                const strippedOcrUrl = this.stripSizeParams(ocrUrl);
+                if (!strippedOcrUrl) continue;
+                if (!keys.normalized.has(ocrUrl) && !keys.stripped.has(strippedOcrUrl)) continue;
+                if (segment.ocrExcludedUrlKeys instanceof Set && segment.ocrExcludedUrlKeys.has(strippedOcrUrl)) continue;
+                const printed = readFlyerOcrDates(ocr.text).monthDays;
+                if (printed.length === 0) continue;
+                const first = Math.min(...printed.map(ordinal));
+                const last = Math.max(...printed.map(ordinal));
+                if (cardDates.some(date => ordinal(date) >= first && ordinal(date) <= last)) continue;
+                if (readFlyerDayLookalike(ocr.text, cardDates)) continue;
+                const posterTokens = new Set(this.core.getCrossSourceTitleTokens(
+                    `${String(ocr.text || '')} ${String(ocr.eventSummary || '')}`));
+                if (ownTokens.some(token => posterTokens.has(token))) continue;
+                if (!(segment.ocrExcludedUrlKeys instanceof Set)) segment.ocrExcludedUrlKeys = new Set();
+                segment.ocrExcludedUrlKeys.add(strippedOcrUrl);
+                withheld++;
+                const pad = (value) => String(value).padStart(2, '0');
+                const printedText = Array.from(new Set(printed.map(pair => `${pad(pair.month)}-${pad(pair.day)}`))).slice(0, 4).join(', ');
+                console.log(`🖼️ POSTER: ${ocr.url} on "${title}" is another event's poster — it prints ${printedText}, the card says ${pad(card.month)}-${pad(card.day)}, and it names none of the card's own title words — its words are not read for this card`);
+            }
+        }
+        return withheld;
     }
 
     // ── Repeated-across-segments = site chrome ─────────────────────────────

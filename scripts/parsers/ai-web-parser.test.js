@@ -14060,6 +14060,93 @@ test('a single-event page\'s own heading names the event when the model answered
   assert.equal(normalized.title, 'Bear Night');
 });
 
+test('another event\'s poster on a card: its words are not read for that card (massbearsandcubs.org "Bears, Brews & Boys", run 20261128-053520)', () => {
+  const parser = createParser();
+  const poster = 'https://images.example/content/herocontest.jpg';
+  const contest = 'MASS BEARS AND CUBS\nMASSACHUSETTS BEAR 2027 CONTEST\nOCTOBER 9-10, 2026\n8PM MEET & GREET OCTOBER 9, 2026\n7PM CONTEST OCTOBER 10, 2026\nTHE ALLEY BAR | 14 PI ALLEY, BOSTON, MA';
+  const page = '<html><head><meta property="og:site_name" content="Mass Bears and Cubs"/><title>Mass Bears and Cubs</title></head><body></body></html>';
+  const card = (lines, image = poster) => ({ lines, html: `<article><img src="${image}?format=500w"></article>`, imageHintUrls: [`${image}?format=500w`] });
+  const run = (segment, text = contest, html = page) => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let count;
+    try { count = parser.applyOtherEventPosterGate([segment], [{ url: `${poster}?format=500w`, text }], 'https://www.massbearsandcubs.example/', html); } finally { console.log = original; }
+    return { count, excluded: segment.ocrExcludedUrlKeys instanceof Set ? segment.ocrExcludedUrlKeys.size : 0, lines: lines.filter(line => line.includes('🖼️ POSTER')) };
+  };
+  const blurb = 'Bears, Brews & Boys is a fun, inclusive monthly social event hosted by Mass Bears and Cubs in partnership with Dorchester Brewing Company.';
+
+  const real = run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]));
+  assert.equal(real.count, 1, 'October\'s contest poster names neither the card\'s date nor its party');
+  assert.equal(real.excluded, 1);
+  assert.equal(real.lines.length, 1);
+
+  // The poster's own event keeps it.
+  assert.equal(run(card(['October 10, 2026', 'Massachusetts Bear 2027 Contest', 'The contest.'])).count, 0, 'the card\'s date is on the poster');
+  // A party's OLD poster still names the party: its bar and door time stand.
+  assert.equal(run(card(['November 13, 2026', 'Massachusetts Bear Contest Meet & Greet', 'Meet the contestants.'])).count, 0, 'title words on the poster');
+  // The card's date inside the span the poster prints (a programme, a series).
+  assert.equal(run(card(['November 14, 2026', 'Brews & Boys', blurb]), 'BEAR SEASON\nOCT 3 · NOV 7 · DEC 5\nTHE ALLEY BAR').count, 0);
+  // A start after midnight belongs to the night before.
+  assert.equal(run(card(['October 11, 2026', 'Brews & Boys', blurb])).count, 0);
+  // Fails closed: a poster with no month and day, a card with no date or two, a title that is only the site's name.
+  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]), 'MASSACHUSETTS BEAR CONTEST\n7PM\nTHE ALLEY BAR').count, 0);
+  assert.equal(run(card(['Bears, Brews &amp; Boys', blurb])).count, 0);
+  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', 'Back again December 27, 2026.'])).count, 0);
+  assert.equal(run(card(['November 29, 2026', 'Mass Bears', blurb])).count, 0);
+  // Without the site's name set aside, "bears" on the poster would count as the party's own word.
+  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb]), contest, '<html><head><title>Home</title></head></html>').count, 0, 'no stated site name: the shared word stands (fail closed)');
+  // A picture the card does not own is not its business.
+  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', blurb], 'https://images.example/content/other.jpg')).count, 0);
+});
+
+test('JSON-LD: a bare end day beside a clocked start is the day it ends, and the hour comes from the page\'s own data (eventbrite.de "UNSHAVED Winter Edition 2026", run 20261128-053520)', () => {
+  const parser = createParser();
+  const ld = (start, end) => `<script type="application/ld+json">{"@type":"Event","name":"UNSHAVED Winter Edition 2026","startDate":"${start}","endDate":"${end}","location":{"@type":"Place","name":"Club","address":{"streetAddress":"1 Strasse","addressLocality":"Berlin"}}}</script>`;
+  const next = (data) => `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { context: { basicInfo: data } } } })}</script>`;
+  const own = { startDate: { timezone: 'Europe/Berlin', local: '2026-12-12T22:00:00', utc: '2026-12-12T21:00:00Z' }, endDate: { timezone: 'Europe/Berlin', local: '2026-12-13T04:00:00', utc: '2026-12-13T03:00:00Z' } };
+  const read = (html) => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let events;
+    try { events = parser.extractEventsFromJsonLd(html, 'https://www.eventbrite.de/e/x-1'); } finally { console.log = original; }
+    return { event: events[0], lines: lines.filter(line => line.includes('🕓 END')) };
+  };
+  const iso = (value) => (value ? value.toISOString() : null);
+
+  const fixed = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next(own));
+  assert.equal(iso(fixed.event.startDate), '2026-12-12T21:00:00.000Z');
+  assert.equal(iso(fixed.event.endDate), '2026-12-13T03:00:00.000Z', 'the page\'s own data states 04:00');
+  assert.equal(fixed.lines.length, 1);
+  assert.equal(fixed.event._timezoneUnresolved, undefined);
+
+  // The embedded record must be THIS event's: same start instant.
+  const other = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ startDate: { utc: '2026-12-12T20:00:00Z' }, endDate: { utc: '2026-12-13T03:00:00Z' } }));
+  assert.equal(other.event.endDate, null, 'another event\'s end is not borrowed; no hour stated is no end');
+  // ...and its end must fall on the named day.
+  const wrongDay = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ startDate: own.startDate, endDate: { utc: '2026-12-14T03:00:00Z' } }));
+  assert.equal(wrongDay.event.endDate, null);
+  // Two different ends for one start decide nothing.
+  const two = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next([own, { startDate: own.startDate, endDate: { utc: '2026-12-13T05:00:00Z' } }]));
+  assert.equal(two.event.endDate, null);
+  // Same-day end with a stated hour (eventbrite.com "Toxic Thots": 19:00 to 21:00).
+  const sameDay = read(ld('2026-11-14T19:00:00-08:00', '2026-11-14') + next({ startDate: { utc: '2026-11-15T03:00:00Z' }, endDate: { utc: '2026-11-15T05:00:00Z' } }));
+  assert.equal(iso(sameDay.event.endDate), '2026-11-15T05:00:00.000Z');
+  // A plain offset string is an instant too; a wall clock without one is not.
+  assert.equal(iso(read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ start_at: '2026-12-12T22:00:00+01:00', end_at: '2026-12-13T04:00:00+01:00' })).event.endDate), '2026-12-13T03:00:00.000Z');
+  assert.equal(read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ start_at: '2026-12-12T22:00:00', end_at: '2026-12-13T04:00:00' })).event.endDate, null);
+
+  // Left alone: a span of days, an end with its own clock, a start without one.
+  const span = read(ld('2026-12-12T22:00:00+01:00', '2026-12-15'));
+  assert.equal(iso(span.event.endDate), '2026-12-14T23:00:00.000Z', 'a later day is a span of days, read as before');
+  assert.equal(span.lines.length, 0);
+  const clocked = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13T02:00:00+01:00') + next(own));
+  assert.equal(iso(clocked.event.endDate), '2026-12-13T01:00:00.000Z', 'a stated end is never replaced');
+  assert.equal(clocked.lines.length, 0);
+  const allDay = read(ld('2026-12-12', '2026-12-13'));
+  assert.equal(iso(allDay.event.endDate), '2026-12-13T00:00:00.000Z', 'a bare start day is an all-day row, untouched');
+  assert.equal(allDay.lines.length, 0);
+});
+
 test('audit 2026-09-13 fixes: end-only offset-less dates, Squarespace map pin, Free covers, double-encoded entities, paging start key', () => {
   const parser = createParser();
   // An offset-less END beside an anchored start is read in the start's offset; the start is never re-anchored.
@@ -14070,7 +14157,7 @@ test('audit 2026-09-13 fixes: end-only offset-less dates, Squarespace map pin, F
   } finally { console.log=q; }
   assert.equal(ev.startDate.toISOString(), '2026-10-09T23:00:00.000Z');
   assert.equal(ev._timezoneUnresolved, undefined, 'the start decides; an end-only guess never flags the event');
-  assert.equal(ev.endDate.toISOString(), '2026-10-10T04:00:00.000Z', 'the date-only end is midnight in the start\'s offset');
+  assert.equal(ev.endDate, null, 'a bare end day beside a clocked start states no hour: no end (it used to be read as midnight)');
   // Squarespace: the map pin, never the default marker.
   const item = { id: 'a', title: 'Bear Tea', startDate: 1789250400000, fullUrl: '/events/bear-tea', location: { markerLat: 40.7207559, markerLng: -74.0007613, mapLat: 42.3513, mapLng: -71.0656, addressTitle: 'Club Cafe', addressLine1: '209 Columbus Ave', addressLine2: 'Boston, MA' } };
   assert.equal(parser.buildEventFromSquarespaceItem(item, 'https://www.massbearsandcubs.example/events').location, '42.3513, -71.0656');
