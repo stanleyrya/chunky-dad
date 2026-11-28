@@ -4204,7 +4204,7 @@ class AiWebParser {
     // discovery splits on exactly that title/date structure), so this recovers
     // the site's title even when flyer OCR is stylized taglines/DJ names.
     // Returns '' when no plausible listing title exists.
-    deriveSegmentListingTitle(segment) {
+    deriveSegmentListingTitle(segment, options = {}) {
         const lines = segment && Array.isArray(segment.lines) ? segment.lines : [];
         for (const rawLine of lines) {
             const line = this.normalizeWhitespace(rawLine);
@@ -4220,6 +4220,21 @@ class AiWebParser {
                 // here, promoting the NEXT line — the venue — to the page's
                 // "own" listing title. Recover the name span instead; a line
                 // with no name span still falls through to the skip.
+                // A sentence ABOUT an event is not its listing head. An
+                // article wrote "Bear Jamboree will present their very first
+                // Sunday Tea Dance on Sunday, October 18th, during the
+                // weekend of Come Out With Pride Orlando." and the span up to
+                // the first weekday was told to the model as the page's own
+                // listing title; "One of the world's largest … admirers
+                // returns June 16–21, 2027, at the Tuscany … dates." became
+                // the title "gay men of size and their admirers" after a
+                // trim (bearworldmag.com, run 20261128-053520). Refused
+                // only for what the model is TOLD (options.refuseProse):
+                // the same string is this window's identity and the key
+                // flyers are re-homed by, and taking it away there left an
+                // advert's poster on a recap article, which then shipped
+                // as that poster's event (replay 2026-11-28).
+                if (options.refuseProse === true && this.isDatedProseSentence(line)) return '';
                 const span = this.deriveListingTitleSpanFromDatedLine(line);
                 if (span) return span.length <= this.extractionLimits.multiEventTitleMaxChars ? span : '';
                 // A month WORD inside a name is not a date: "THICK 'N' JUICY
@@ -4275,9 +4290,9 @@ class AiWebParser {
     // (its <title> echo and its <h1>) into one and the page loses a window.
     // Segmentation keeps the page's own strings; what the model is TOLD the
     // event is called is the event's name.
-    deriveSegmentEventName(segment, sourceUrl = null) {
+    deriveSegmentEventName(segment, sourceUrl = null, options = {}) {
         return this.stripPageSiteNameTail(
-            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment)),
+            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment, options)),
             sourceUrl
         );
     }
@@ -5094,10 +5109,27 @@ class AiWebParser {
         return /[a-z]{3}/i.test(head) ? head : value;
     }
 
-    deriveListingTitleSpanFromDatedLine(value) {
+    // A dated line that reads as a sentence: it ends as one (. ! ?), and it
+    // goes on in words on BOTH sides of its dates — a clause leads up to the
+    // date and a clause of three words or more follows it. A listing row
+    // prints the name on one side of its date ("CHUNK Portland - 5/23 Sat,
+    // May 23", "Beefy Boys Happy Hour @ TY's Bar – Friday, September 18th")
+    // and does not close with a full stop. Read off the line's own shape,
+    // never its wording.
+    isDatedProseSentence(value) {
         const line = this.normalizeWhitespace(value);
-        if (!line) return '';
+        if (!line || !/[.!?…]["'”’)\]]*$/.test(line)) return false;
+        const tokens = this.findListingDateTokens(line);
+        if (tokens.length === 0) return false;
+        const first = tokens[0];
+        const last = tokens[tokens.length - 1];
+        const wordsOf = (text) => String(text || '').split(/\s+/).filter(word => /[a-z]{2}/i.test(word));
+        const lead = wordsOf(line.slice(0, first.index));
+        const tail = wordsOf(line.slice(last.index + last[0].length));
+        return lead.length >= 3 && tail.length >= 3;
+    }
 
+    findListingDateTokens(line) {
         const dateTokenPattern = new RegExp([
             // Weekday name or abbreviation, with optional trailing "." / ","
             '\\b(?:mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?|sun)(?:day)?\\b\\.?,?',
@@ -5112,8 +5144,14 @@ class AiWebParser {
             // Numeric date: 5/23, 07.04, 12-25-2026
             '\\b(?:0?[1-9]|1[0-2])[\\/.-](?:0?[1-9]|[12]\\d|3[01])(?:[\\/.-](?:\\d{2}|\\d{4}))?\\b'
         ].join('|'), 'gi');
+        return [...String(line || '').matchAll(dateTokenPattern)];
+    }
 
-        const matches = [...line.matchAll(dateTokenPattern)];
+    deriveListingTitleSpanFromDatedLine(value) {
+        const line = this.normalizeWhitespace(value);
+        if (!line) return '';
+
+        const matches = this.findListingDateTokens(line);
         if (matches.length === 0) return '';
 
         const first = matches[0];
@@ -5271,7 +5309,7 @@ class AiWebParser {
             aiEvent: null,
             aiExtraction: null,
             ocrResults: segmentOcrResults,
-            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl),
+            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, { refuseProse: true }),
             segmentDateContext: segmentDateContextLine,
             // The card's own lines and the page's date anchor, for the
             // printed-date fallback (see readCardPrintedDate).

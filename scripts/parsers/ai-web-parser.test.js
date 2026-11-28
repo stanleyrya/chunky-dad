@@ -20320,6 +20320,35 @@ test('deriveSegmentListingTitle: a bare weekday line is a date tag, never the li
   assert.equal(parser.deriveSegmentListingTitle({ lines: ['Sunday Funday', 'Sep 26'] }), 'Sunday Funday');
 });
 
+test('deriveSegmentEventName: a sentence about an event is not told to the model as its listing head (bearworldmag.com, run 20261128-053520)', () => {
+  const parser = createParser();
+  const jamboree = 'Bear Jamboree will present their very first Sunday Tea Dance on Sunday, October 18th, during the weekend of Come Out With Pride Orlando.';
+  const vegas = 'One of the world’s largest full-hotel buyout events for gay men of size and their admirers returns June 16–21, 2027, at the Tuscany Suites & Casino in Las Vegas. This time it arrives a little earlier in the summer, with brand new June dates.';
+  for (const line of [jamboree, vegas]) {
+    assert.ok(parser.isDatedProseSentence(line), line);
+    const segment = { lines: [line, 'Join the bear community', 'Anthem Orlando'] };
+    assert.equal(parser.deriveSegmentEventName(segment, null, { refuseProse: true }), '', 'the model is told no title: the next line is not promoted');
+    // The window keeps its identity: flyers are re-homed by this string.
+    assert.notEqual(parser.deriveSegmentListingTitle(segment), '', 'segmentation still reads the page\u2019s own string');
+    assert.equal(parser.deriveSegmentEventName(segment), parser.deriveSegmentListingTitle(segment));
+  }
+  // Listing rows keep their names.
+  const rows = [
+    ['Beefy Boys Happy Hour @ TY’s Bar – Friday, September 18th', 'Beefy Boys Happy Hour @ TY’s Bar'],
+    ['CHUNK Portland - 5/23 Sat, May 23', 'CHUNK Portland'],
+    ['26 Sep 2026 BEAR NIGHT', 'BEAR NIGHT'],
+    ['Closing Night Mega Bear Blast @ Rockbar – Sunday, September 20th.', 'Closing Night Mega Bear Blast @ Rockbar'],
+    ['Sat, May 23 – Bear Night at The Eagle.', 'Bear Night at The Eagle'],
+    ['RED BALL - Tue Jan 26 - C.C. Slaughters', 'RED BALL'],
+    ['Bear Night! Saturday May 23, 9pm.', 'Bear Night!']
+  ];
+  for (const [line, name] of rows) {
+    assert.ok(!parser.isDatedProseSentence(line), line);
+    assert.equal(parser.deriveSegmentEventName({ lines: [line] }, null, { refuseProse: true }), name, line);
+  }
+  assert.ok(!parser.isDatedProseSentence('Join us for the best party in town.'), 'no date: the long-line rule judges it');
+});
+
 test('countMultiEventEntryTitleElements: a title element nested in a title element is one name', () => {
   const parser = createParser();
   // Squarespace: the card's link inside its heading.
