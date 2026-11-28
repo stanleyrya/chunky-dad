@@ -2436,6 +2436,8 @@ class AiWebParser {
                     if (event._startDateEvidence && !this.segmentHasDateSignal(segment.lines)) {
                         event._dateReadOffCard = true;
                         event._startDateEvidence = this.expandDateEvidenceToPosterLine(event._startDateEvidence, segmentHtmlData.ocrResults);
+                        const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
+                        if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
@@ -13737,6 +13739,16 @@ class AiWebParser {
     // has no hour either ("THE BEEFDIP DANCERS", dated "JAN 24-31" off a
     // poster — the festival's week), that card is the page's furniture.
     // A page about the parties is not a list of them.
+    //
+    // And a section under the programme's own poster: beefdip.com's home
+    // page has a "Beef Dip Experiences" section whose poster is the week
+    // in lines — "SAT JAN 23 COCKTAIL PRE-PARTY", "TUE JAN 26 BEARAOKE",
+    // "FRI JAN 29 Beef Dip BOOZE CRUISE". The section became one record
+    // from the first line's day to the last line's (replay 2026-11-28).
+    // Read: the line its date came from names something, and not this
+    // record; and two or more of that poster's OTHER dated lines name
+    // parties this source dates by their own cards. A programme poster
+    // dates no card.
     dropMentionsOfSiblingEvents(events) {
         const list = Array.isArray(events) ? events : [];
         const core = this.core;
@@ -13775,6 +13787,7 @@ class AiWebParser {
         };
         const mentions = new Map();
         const sameSlot = new Set();
+        const programme = new Map();
         for (const event of list) {
             if (!event || typeof event !== 'object' || event._dateReadOffCard !== true) continue;
             const line = typeof event._startDateEvidence === 'string' ? event._startDateEvidence : '';
@@ -13804,9 +13817,22 @@ class AiWebParser {
                 if (otherStart === null || Math.abs(otherStart - startMs) >= DAY_MS) return false;
                 return names(other).some(name => lineText.includes(padded(name)));
             });
-            if (named) mentions.set(event, named);
+            if (named) {
+                mentions.set(event, named);
+                continue;
+            }
+            const listed = new Map();
+            for (const posterLine of (Array.isArray(event._datePosterLines) ? event._datePosterLines : [])) {
+                const posterText = padded(words(posterLine));
+                if (posterText === lineText) continue;
+                const party = list.find(other => other !== event && other && typeof other === 'object'
+                    && other._dateReadOffCard !== true && !listed.has(other)
+                    && names(other).some(name => posterText.includes(padded(name))));
+                if (party) listed.set(party, posterLine);
+            }
+            if (listed.size >= 2) programme.set(event, [...listed.keys()]);
         }
-        if (mentions.size === 0) return events;
+        if (mentions.size === 0 && programme.size === 0) return events;
         // The rest of a page of mentions (see above).
         const furniture = new Map();
         const pageOf = (event) => (event && typeof event._sourcePageUrl === 'string' ? event._sourcePageUrl.trim() : '');
@@ -13831,10 +13857,35 @@ class AiWebParser {
         for (const [event, why] of furniture) {
             console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — no card of ${why.page} states a date, ${why.pointing} of its ${why.cards} cards point at parties this source lists itself, and this one states no hour; a page about the parties is not a list of them`);
         }
+        for (const [event, parties] of programme) {
+            console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 80)}") does not name it, and that poster's other dated lines name ${parties.length} parties this source lists itself (${parties.slice(0, 3).map(party => `"${party.title || ''}"`).join(', ')}); a programme poster dates no card`);
+        }
         for (let i = list.length - 1; i >= 0; i--) {
-            if (mentions.has(list[i]) || furniture.has(list[i])) list.splice(i, 1);
+            if (mentions.has(list[i]) || furniture.has(list[i]) || programme.has(list[i])) list.splice(i, 1);
         }
         return events;
+    }
+
+    // The other dated lines of the poster a date was read from: each
+    // states a date and names something beside it ("TUE JAN 26 BEARAOKE").
+    // Only when exactly one poster holds the cited line; bounded.
+    collectPosterDatedLines(evidenceLine, ocrResults) {
+        const cited = this.normalizeWhitespace(evidenceLine).toLowerCase();
+        if (!cited) return [];
+        const holders = (Array.isArray(ocrResults) ? ocrResults : []).filter(ocr => {
+            const text = ocr && typeof ocr.text === 'string' ? ocr.text : '';
+            return text.split(/\r?\n/).some(rawLine => this.normalizeWhitespace(rawLine).toLowerCase() === cited);
+        });
+        if (holders.length !== 1) return [];
+        const lines = [];
+        for (const rawLine of holders[0].text.split(/\r?\n/)) {
+            const line = this.normalizeWhitespace(rawLine);
+            if (!line || line.toLowerCase() === cited || lines.includes(line)) continue;
+            if (!this.hasMultiEventDateSignal(line) || !this.lineNamesSomethingBesideItsDate(line)) continue;
+            lines.push(this.trimToMaxLength(line, 240));
+            if (lines.length >= 40) break;
+        }
+        return lines;
     }
 
     // The model cites the part of a poster line that states the date
@@ -31600,7 +31651,8 @@ TEXT:
                 .join('\n');
             text = `${segmentText}\n${ocrText}`;
         }
-        const pageLines = this.stripTags(text).split(/\r?\n/)
+        // Entities are the page's spacing and punctuation (see pageStatesMonthAndDay).
+        const pageLines = this.decodeBasicEntities(this.stripTags(text)).split(/\r?\n/)
             .map(line => String(line || ''))
             // OCR marker lines carry an image URL, whose path words must not
             // read as page text.
@@ -31856,7 +31908,11 @@ TEXT:
     // an image filename or a URL slug never answers for the page (the same
     // rule sourceStatesValueYear states at length).
     pageStatesMonthAndDay(text, month, day) {
-        const source = this.stripTags(String(text || ''));
+        // Entities are spacing too: a builder that colours each word writes
+        // "NOVEMBER</span><a><span>&nbsp;</span></a><span>28", and a date the
+        // reader sees in one piece must not read as absent here (GRUNT's season
+        // closer, withheld on its own night, run 20261128-053520).
+        const source = this.decodeBasicEntities(this.stripTags(String(text || '')));
         if (!source) return false;
         const monthNumber = parseInt(month, 10);
         const dayNumber = parseInt(day, 10);

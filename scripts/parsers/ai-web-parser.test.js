@@ -25810,6 +25810,58 @@ test('mentions: the untimed card left on a page of mentions is that page\'s furn
   keeps((events) => { events.push({ title: 'A', startDate: at(25, 6), _dateReadOffCard: true, _noTimeStated: true, _sourcePageUrl: talent, _startDateEvidence: 'JAN 25' }); }, 'mentions are not the larger part');
 });
 
+test('mentions: a section under the programme\'s own poster is not a party (Beef Dip Experiences, replay 2026-11-28)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  const poster = { url: 'https://festival.example/exp.webp', text: [
+    'Beef Dip', 'EXPERIENCES', 'MORE THAN A PARTY, A WHOLE LOT OF ADVENTURE.',
+    'SAT JAN 23 COCKTAIL PRE-PARTY', 'COCKTAILS FOR ALL THE EARLY BEARS',
+    'TUE JAN 26 BEARAOKE DragRace', 'HOSTED BY: SOMEONE',
+    'THU JAN 28 JUNGLE LUST', 'DJ SOMEONE',
+    'FRI JAN 29 Beef Dip BOOZE CRUISE', 'ZONA ROMANTICA // PUERTO VALLARTA.'
+  ].join('\n') };
+  const startLine = 'SAT JAN 23 COCKTAIL PRE-PARTY';
+  assert.deepEqual(parser.collectPosterDatedLines(startLine, [poster]),
+    ['TUE JAN 26 BEARAOKE DragRace', 'THU JAN 28 JUNGLE LUST', 'FRI JAN 29 Beef Dip BOOZE CRUISE']);
+  assert.deepEqual(parser.collectPosterDatedLines(startLine, [poster, poster]), [], 'two posters hold the line: nobody\'s programme');
+  assert.deepEqual(parser.collectPosterDatedLines('SAT JAN 23', [poster]), [], 'not a whole line of the poster');
+
+  const build = () => [
+    { title: 'BEARAOKE', startDate: at(27, 3) },
+    { title: 'JUNGLE LUST – NEON BEACH PARTY', startDate: at(29, 2) },
+    { title: 'BOOZE CRUISE', startDate: at(29, 15) },
+    { title: 'Beef Dip Experiences', startDate: at(23, 20), endDate: at(29, 23), _dateReadOffCard: true,
+      _startDateEvidence: startLine, _datePosterLines: parser.collectPosterDatedLines(startLine, [poster]) }
+  ];
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run(build());
+  assert.deepEqual(dropped.titles, ['BEARAOKE', 'JUNGLE LUST – NEON BEACH PARTY', 'BOOZE CRUISE']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "Beef Dip Experiences" dropped') && line.includes('a programme poster dates no card')), dropped.logs.join('\n'));
+
+  const keeps = (mutate, why) => { const events = build(); const card = events[3]; mutate(events); assert.ok(run(events).titles.includes(card.title), why); };
+  keeps((events) => { events[3].title = 'Cocktail Pre-Party'; }, 'the line names this record: it is the party of that line');
+  keeps((events) => { events.splice(0, 2); }, 'one listed party is not a programme');
+  keeps((events) => { delete events[3]._datePosterLines; }, 'no poster lines read');
+  keeps((events) => { delete events[3]._dateReadOffCard; }, 'the card states its own date');
+  keeps((events) => { events[0]._dateReadOffCard = true; events[1]._dateReadOffCard = true; }, 'the named parties must be dated by their own cards');
+});
+
+test('date orphan: a date split by styled spans and a non-breaking space is still on the page (gruntparty.monster, run 20261128-053520)', () => {
+  const parser = createParser();
+  const html = '<p><span style="color: #05F913;">NOVEMBER</span><a href="https://ra.example/events/1"><span style="color: #05F913;">&nbsp;</span></a><span style="color: #05F913;">28 at THE STUD</span></p><p>Past: OCT 24</p>';
+  assert.equal(parser.pageStatesMonthAndDay(html, 11, 28), true);
+  assert.equal(parser.pageStatesMonthAndDay(html, 11, 27), false);
+  const logs = withCapturedLogs(() => {
+    assert.equal(parser.reportPageDateConflict(new Date('2026-11-29T05:00:00Z'), { html }, 'America/Los_Angeles', 'Season Closer'), false);
+    assert.equal(parser.reportPageDateConflict(new Date('2026-11-21T05:00:00Z'), { html }, 'America/Los_Angeles', 'Other'), true);
+  });
+  assert.equal(logs.filter(line => line.includes('DATE ORPHAN')).length, 1, logs.join('\n'));
+  // The lone-event rule reads the same page through its row window.
+  const rowWindow = parser.undatedRowWindow({ html }, 'Season Closer');
+  assert.ok(rowWindow.lines.some(line => AiWebParser.textStatesDate(line, { year: 2026, month: 11, day: 28 })), rowWindow.lines.join(' | '));
+});
+
 test('resized renditions: a "-WxH" suffix before a doubled extension is still the same picture', () => {
   const parser = createParser();
   assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster-300x200.jpg.webp?v=2'), 'https://x.example/u/poster.jpg.webp?v=2');
