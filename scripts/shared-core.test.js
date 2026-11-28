@@ -35068,6 +35068,83 @@ test('special edition: what is not one stays two events', () => {
   assert.deepEqual(merged._specialEditionOf, { title: 'SUNDAY BEER BUST', cadence: 'FREQ=WEEKLY;BYDAY=SU', tookClock: false });
 });
 
+// ── Our copy of a rule beside the feed's own row for that night ──────────
+// thebearcalendar.com, replay 2026-11-28: one feed row states "every
+// Friday" and is fanned into thirteen dated copies; the same feed publishes
+// six themed Fridays as rows of their own. Twelve events for six nights.
+function buildRuleCopyPair() {
+  const place = { bar: 'Kings Cross Hotel', address: 'Sydney, NSW', location: '-33.8749589, 151.2219447', city: 'sydney', timezone: 'Australia/Sydney' };
+  const feed = { _sourceRowFeed: 'thebearcalendar.com/feed.json', _extractionSource: 'json-api', source: 'ai-web' };
+  const family = { rrule: 'FREQ=WEEKLY;BYDAY=FR', basis: '2026-12-04 +7d ×12', occurrences: 13, family: 'shape-1' };
+  const start = new Date('2027-02-05T08:00:00.000Z');
+  return {
+    copy: {
+      ...place, ...feed, title: 'Furry Friday', startDate: start, endDate: null, cadence: 'FREQ=WEEKLY;BYDAY=FR', _seriesInfo: { ...family },
+      _sourceRowId: 'furry-friday-2026', _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=FR@2026-08-28T09:00:00.000Z#furry-friday-2026#Furry Friday',
+      website: 'https://hcbears.com.au/event-6700980', image: 'https://img.example/series.png', key: 'furry-friday|2027-02-05|kings cross hotel'
+    },
+    // The dated row wears the family's stamp too: the cadence pass files
+    // it under the series' title family.
+    ownRow: {
+      ...place, ...feed, title: 'Furry Friday: KINK', startDate: new Date(start.getTime()), endDate: null, cadence: 'FREQ=WEEKLY;BYDAY=FR', _seriesInfo: { ...family },
+      _sourceRowId: 'furry-friday-kink-2027',
+      website: 'https://hcbears.com.au/event-6927091', image: 'https://img.example/kink.png', key: 'furry-friday-kink|2027-02-05|kings cross hotel'
+    }
+  };
+}
+
+function createSydneyCore() {
+  return new SharedCore({ sydney: { timezone: 'Australia/Sydney', patterns: ['sydney'] } }, { eventSchema: EventSchema });
+}
+
+test('rule copy: the feed\'s own row for a night replaces our copy of the rule for that night (Furry Friday, Sydney, replay 2026-11-28)', async () => {
+  const core = createSydneyCore();
+  const { copy, ownRow } = buildRuleCopyPair();
+  assert.equal(core.areDistinctPublishedFeedRows(copy, ownRow), true, 'two row ids: the guard that kept them apart');
+  assert.equal(core.isOwnFeedRowBesideRuleCopy(ownRow, copy), true);
+  assert.equal(core.isOwnFeedRowBesideRuleCopy(copy, ownRow), false);
+  const signal = core.getSpecialEditionSignal(copy, ownRow);
+  assert.equal(signal && signal.special, ownRow);
+  assert.equal(signal.regular, copy);
+  assert.equal(signal.sameClock, true);
+
+  const nextFriday = { ...copy, startDate: new Date('2027-02-12T08:00:00.000Z'), key: 'furry-friday|2027-02-12|kings cross hotel' };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let out;
+  try { out = await core.deduplicateEvents([copy, nextFriday, ownRow], null, null); } finally { console.log = original; }
+  assert.equal(out.length, 2, 'one event that Friday, and the next Friday untouched');
+  const kept = out.find(event => SharedCore.toEpochMillis(event.startDate) === Date.parse('2027-02-05T08:00:00.000Z'));
+  assert.equal(kept.title, 'Furry Friday: KINK');
+  assert.equal(kept.website, 'https://hcbears.com.au/event-6927091', 'its own page');
+  assert.equal(kept.image, 'https://img.example/kink.png', 'its own picture');
+  assert.equal(kept.key, 'furry-friday-kink|2027-02-05|kings cross hotel');
+  assert.equal(out.some(event => event.title === 'Furry Friday' && SharedCore.toEpochMillis(event.startDate) === Date.parse('2027-02-12T08:00:00.000Z')), true);
+  assert.ok(logs.some(line => line.includes('SPECIAL EDITION') && line.includes('Furry Friday: KINK')), JSON.stringify(logs.filter(line => /EDITION|IDENTITY/.test(line))));
+});
+
+test('rule copy: what the feed did not say stays two events', () => {
+  const core = createSydneyCore();
+  const refuses = (mutate, why) => {
+    const { copy, ownRow } = buildRuleCopyPair();
+    mutate(copy, ownRow);
+    assert.equal(core.getSpecialEditionSignal(ownRow, copy), null, why);
+  };
+  refuses((copy, ownRow) => { ownRow._seriesRowExpansion = 'FREQ=WEEKLY;BYDAY=FR@2026-08-28T09:00:00.000Z#furry-friday-kink-2027#Furry Friday: KINK'; }, 'two rule rows: each is a series of its own');
+  refuses((copy) => { delete copy._seriesRowExpansion; }, 'two dated rows of one feed are two events');
+  refuses((copy, ownRow) => { ownRow._sourceRowFeed = 'another.example/feed.json'; }, 'another feed\'s row with a cadence of its own');
+  refuses((copy, ownRow) => { ownRow.recurrenceRule = 'FREQ=WEEKLY;BYDAY=FR'; }, 'a row that states its own rule');
+  refuses((copy, ownRow) => { ownRow.cadence = 'FREQ=MONTHLY;BYDAY=1FR'; ownRow._seriesInfo.rrule = 'FREQ=MONTHLY;BYDAY=1FR'; }, 'a cadence that is not the copy\'s');
+  refuses((copy, ownRow) => { ownRow._seriesInfo.family = 'shape-7'; }, 'a stamp from another family');
+  refuses((copy, ownRow) => { ownRow.startDate = new Date('2027-02-05T10:00:00.000Z'); }, 'another hour that night');
+  refuses((copy, ownRow) => { ownRow.startDate = new Date('2027-02-06T08:00:00.000Z'); }, 'another night');
+  refuses((copy, ownRow) => { ownRow.bar = 'The Oxford Hotel'; ownRow.address = '134 Oxford St, Darlinghurst NSW 2010'; ownRow.location = '-33.8790, 151.2150'; }, 'another door');
+  refuses((copy, ownRow) => { ownRow.title = 'KINK: a Furry Friday special'; }, 'the series title does not head the row\'s');
+  refuses((copy, ownRow) => { ownRow.title = 'Furry Friday'; }, 'the same title says nothing more');
+  refuses((copy, ownRow) => { copy.title = 'Friday'; ownRow.title = 'Friday: KINK'; }, 'one word is not a series title');
+});
+
 // ── A flyer that prints this night's date (owner notes 2026-11) ───────────
 // Run 20261127-070004: a recurring night saved with the venue's standing
 // artwork kept it against the month's own flyer on eight merges, because no
