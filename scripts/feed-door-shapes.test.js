@@ -85,7 +85,10 @@ test('Squarespace: a map pin equal to the template marker is never a place pin, 
     assert.equal(contest.location, '42.3581324, -71.0588204');
 });
 
-test('source audit: a TicketSauce JSON door reads as one line per current row, not the first 6 000 characters of the raw body', () => {
+test('source audit: a TicketSauce JSON door reads as one line per current row, not the first 6 000 characters of the raw body', (t) => {
+    // The fixture's nights are fixed dates; "current" is judged against the
+    // day the fixture was taken, never the day the suite happens to run.
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-17T00:00:00.000Z') });
     const body = readFixture('ticketsauce-events-by-organization.json');
     const records = sourceAudit.feedRecordsFromBody(body);
     assert.equal(records.length, 3, 'every { Event: {…} } envelope is one record');
@@ -103,7 +106,10 @@ test('source audit: a TicketSauce JSON door reads as one line per current row, n
     assert.ok(readable.text.length < body.length / 5, 'the rendering is the records, not the raw JSON');
 });
 
-test('source audit: an iCalendar door lists running series and dated nights and leaves the archive out', () => {
+test('source audit: an iCalendar door lists running series and dated nights and leaves the archive out', (t) => {
+    // The fixture's nights are fixed dates; "current" is judged against the
+    // day the fixture was taken, never the day the suite happens to run.
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-17T00:00:00.000Z') });
     const body = readFixture('google-calendar-basic.ics');
     const records = sourceAudit.feedRecordsFromBody(body);
     assert.equal(records.length, 3);

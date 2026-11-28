@@ -14060,6 +14060,98 @@ test('a single-event page\'s own heading names the event when the model answered
   assert.equal(normalized.title, 'Bear Night');
 });
 
+test('another event\'s poster on a card: its words are not read for that card (massbearsandcubs.org "Bears, Brews & Boys", run 20261128-053520)', () => {
+  const parser = createParser();
+  const poster = 'https://images.example/content/herocontest.jpg';
+  const contest = 'MASS BEARS AND CUBS\nMASSACHUSETTS BEAR 2027 CONTEST\nOCTOBER 9-10, 2026\n8PM MEET & GREET OCTOBER 9, 2026\n7PM CONTEST OCTOBER 10, 2026\nTHE ALLEY BAR | 14 PI ALLEY, BOSTON, MA';
+  const page = '<html><head><meta property="og:site_name" content="Mass Bears and Cubs"/><title>Mass Bears and Cubs</title></head><body></body></html>';
+  const card = (lines, image = poster) => ({ lines, html: `<article><img src="${image}?format=500w"></article>`, imageHintUrls: [`${image}?format=500w`] });
+  const run = (segment, text = contest, html = page, fetchedAt = '2026-11-28T12:00:00Z') => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let count;
+    try { count = parser.applyOtherEventPosterGate([segment], [{ url: `${poster}?format=500w`, text }], 'https://www.massbearsandcubs.example/', { html, fetchedAt }); } finally { console.log = original; }
+    return { count, excluded: segment.ocrExcludedUrlKeys instanceof Set ? segment.ocrExcludedUrlKeys.size : 0, lines: lines.filter(line => line.includes('🖼️ POSTER')) };
+  };
+  const blurb = 'Bears, Brews & Boys is a fun, inclusive monthly social event hosted by Mass Bears and Cubs in partnership with Dorchester Brewing Company.';
+  const brews = ['November 29, 2026', 'Bears, Brews &amp; Boys', blurb];
+
+  const real = run(card(brews));
+  assert.equal(real.count, 1, 'October\'s contest poster names neither the card\'s date nor its party; "2027" is its title, not its year');
+  assert.equal(real.excluded, 1);
+  assert.equal(real.lines.length, 1);
+
+  // A party's OLD poster still names the party: its bar and door time stand.
+  assert.equal(run(card(['December 11, 2026', 'Massachusetts Bear Contest Meet & Greet', 'Meet the contestants.'])).count, 0, 'title words on the poster');
+  // A poster for a night still ahead: a day or two off is as likely a misread digit (dandyclub.uk, 16TH read as 18TH).
+  const dandy = '<html><head><meta property="og:site_name" content="Dandy"/></head></html>';
+  assert.equal(run(card(['January 16, 2027', 'Dandy Does Leeds', 'Our Leeds party.']), 'DANDY\nAN ALTERNATIVE QUEER INDIE DISCO AT\nWHARF CHAMBERS\nSATURDAY 18TH JANUARY 2027. 12AM TO 4AM', dandy).count, 0);
+  // One of the poster's dates still ahead (a series): not a passed poster.
+  assert.equal(run(card(['December 1, 2026', 'Brews & Boys', blurb]), 'BEAR SEASON\nOCT 3 · NOV 7 · DEC 5\nTHE ALLEY BAR').count, 0);
+  // A start after midnight belongs to the night before.
+  assert.equal(run(card(brews), 'THE BIG NIGHT\nNOVEMBER 28\nTHE ALLEY BAR', page, '2026-11-29T12:00:00Z').count, 0);
+  assert.equal(run(card(brews), 'THE BIG NIGHT\nNOVEMBER 27\nTHE ALLEY BAR', page, '2026-11-29T12:00:00Z').count, 1, 'two nights before is another night');
+  // A card whose own night has passed is left alone.
+  assert.equal(run(card(['October 25, 2026', 'Bears, Brews &amp; Boys', blurb])).count, 0);
+  // Fails closed: a poster with no month and day, a card with no date or two, a title that is only the site's name.
+  assert.equal(run(card(brews), 'MASSACHUSETTS BEAR CONTEST\n7PM\nTHE ALLEY BAR').count, 0);
+  assert.equal(run(card(['Bears, Brews &amp; Boys', blurb])).count, 0);
+  assert.equal(run(card(['November 29, 2026', 'Bears, Brews &amp; Boys', 'Back again December 27, 2026.'])).count, 0);
+  assert.equal(run(card(['November 29, 2026', 'Mass Bears', blurb])).count, 0);
+  // Without the site's name set aside, "bears" on the poster would count as the party's own word.
+  assert.equal(run(card(brews), contest, '<html><head><title>Home</title></head></html>').count, 0, 'no stated site name: the shared word stands (fail closed)');
+  // A picture the card does not own is not its business.
+  assert.equal(run(card(brews, 'https://images.example/content/other.jpg')).count, 0);
+});
+
+test('JSON-LD: a bare end day beside a clocked start is the day it ends, and the hour comes from the page\'s own data (eventbrite.de "UNSHAVED Winter Edition 2026", run 20261128-053520)', () => {
+  const parser = createParser();
+  const ld = (start, end) => `<script type="application/ld+json">{"@type":"Event","name":"UNSHAVED Winter Edition 2026","startDate":"${start}","endDate":"${end}","location":{"@type":"Place","name":"Club","address":{"streetAddress":"1 Strasse","addressLocality":"Berlin"}}}</script>`;
+  const next = (data) => `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { context: { basicInfo: data } } } })}</script>`;
+  const own = { startDate: { timezone: 'Europe/Berlin', local: '2026-12-12T22:00:00', utc: '2026-12-12T21:00:00Z' }, endDate: { timezone: 'Europe/Berlin', local: '2026-12-13T04:00:00', utc: '2026-12-13T03:00:00Z' } };
+  const read = (html) => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let events;
+    try { events = parser.extractEventsFromJsonLd(html, 'https://www.eventbrite.de/e/x-1'); } finally { console.log = original; }
+    return { event: events[0], lines: lines.filter(line => line.includes('🕓 END')) };
+  };
+  const iso = (value) => (value ? value.toISOString() : null);
+
+  const fixed = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next(own));
+  assert.equal(iso(fixed.event.startDate), '2026-12-12T21:00:00.000Z');
+  assert.equal(iso(fixed.event.endDate), '2026-12-13T03:00:00.000Z', 'the page\'s own data states 04:00');
+  assert.equal(fixed.lines.length, 1);
+  assert.equal(fixed.event._timezoneUnresolved, undefined);
+
+  // The embedded record must be THIS event's: same start instant.
+  const other = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ startDate: { utc: '2026-12-12T20:00:00Z' }, endDate: { utc: '2026-12-13T03:00:00Z' } }));
+  assert.equal(other.event.endDate, null, 'another event\'s end is not borrowed; no hour stated is no end');
+  // ...and its end must fall on the named day.
+  const wrongDay = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ startDate: own.startDate, endDate: { utc: '2026-12-14T03:00:00Z' } }));
+  assert.equal(wrongDay.event.endDate, null);
+  // Two different ends for one start decide nothing.
+  const two = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next([own, { startDate: own.startDate, endDate: { utc: '2026-12-13T05:00:00Z' } }]));
+  assert.equal(two.event.endDate, null);
+  // Same-day end with a stated hour (eventbrite.com "Toxic Thots": 19:00 to 21:00).
+  const sameDay = read(ld('2026-11-14T19:00:00-08:00', '2026-11-14') + next({ startDate: { utc: '2026-11-15T03:00:00Z' }, endDate: { utc: '2026-11-15T05:00:00Z' } }));
+  assert.equal(iso(sameDay.event.endDate), '2026-11-15T05:00:00.000Z');
+  // A plain offset string is an instant too; a wall clock without one is not.
+  assert.equal(iso(read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ start_at: '2026-12-12T22:00:00+01:00', end_at: '2026-12-13T04:00:00+01:00' })).event.endDate), '2026-12-13T03:00:00.000Z');
+  assert.equal(read(ld('2026-12-12T22:00:00+01:00', '2026-12-13') + next({ start_at: '2026-12-12T22:00:00', end_at: '2026-12-13T04:00:00' })).event.endDate, null);
+
+  // Left alone: a span of days, an end with its own clock, a start without one.
+  const span = read(ld('2026-12-12T22:00:00+01:00', '2026-12-15'));
+  assert.equal(iso(span.event.endDate), '2026-12-14T23:00:00.000Z', 'a later day is a span of days, read as before');
+  assert.equal(span.lines.length, 0);
+  const clocked = read(ld('2026-12-12T22:00:00+01:00', '2026-12-13T02:00:00+01:00') + next(own));
+  assert.equal(iso(clocked.event.endDate), '2026-12-13T01:00:00.000Z', 'a stated end is never replaced');
+  assert.equal(clocked.lines.length, 0);
+  const allDay = read(ld('2026-12-12', '2026-12-13'));
+  assert.equal(iso(allDay.event.endDate), '2026-12-13T00:00:00.000Z', 'a bare start day is an all-day row, untouched');
+  assert.equal(allDay.lines.length, 0);
+});
+
 test('audit 2026-09-13 fixes: end-only offset-less dates, Squarespace map pin, Free covers, double-encoded entities, paging start key', () => {
   const parser = createParser();
   // An offset-less END beside an anchored start is read in the start's offset; the start is never re-anchored.
@@ -14070,7 +14162,7 @@ test('audit 2026-09-13 fixes: end-only offset-less dates, Squarespace map pin, F
   } finally { console.log=q; }
   assert.equal(ev.startDate.toISOString(), '2026-10-09T23:00:00.000Z');
   assert.equal(ev._timezoneUnresolved, undefined, 'the start decides; an end-only guess never flags the event');
-  assert.equal(ev.endDate.toISOString(), '2026-10-10T04:00:00.000Z', 'the date-only end is midnight in the start\'s offset');
+  assert.equal(ev.endDate, null, 'a bare end day beside a clocked start states no hour: no end (it used to be read as midnight)');
   // Squarespace: the map pin, never the default marker.
   const item = { id: 'a', title: 'Bear Tea', startDate: 1789250400000, fullUrl: '/events/bear-tea', location: { markerLat: 40.7207559, markerLng: -74.0007613, mapLat: 42.3513, mapLng: -71.0656, addressTitle: 'Club Cafe', addressLine1: '209 Columbus Ave', addressLine2: 'Boston, MA' } };
   assert.equal(parser.buildEventFromSquarespaceItem(item, 'https://www.massbearsandcubs.example/events').location, '42.3513, -71.0656');
@@ -20320,6 +20412,35 @@ test('deriveSegmentListingTitle: a bare weekday line is a date tag, never the li
   assert.equal(parser.deriveSegmentListingTitle({ lines: ['Sunday Funday', 'Sep 26'] }), 'Sunday Funday');
 });
 
+test('deriveSegmentEventName: a sentence about an event is not told to the model as its listing head (bearworldmag.com, run 20261128-053520)', () => {
+  const parser = createParser();
+  const jamboree = 'Bear Jamboree will present their very first Sunday Tea Dance on Sunday, October 18th, during the weekend of Come Out With Pride Orlando.';
+  const vegas = 'One of the world’s largest full-hotel buyout events for gay men of size and their admirers returns June 16–21, 2027, at the Tuscany Suites & Casino in Las Vegas. This time it arrives a little earlier in the summer, with brand new June dates.';
+  for (const line of [jamboree, vegas]) {
+    assert.ok(parser.isDatedProseSentence(line), line);
+    const segment = { lines: [line, 'Join the bear community', 'Anthem Orlando'] };
+    assert.equal(parser.deriveSegmentEventName(segment, null, { refuseProse: true }), '', 'the model is told no title: the next line is not promoted');
+    // The window keeps its identity: flyers are re-homed by this string.
+    assert.notEqual(parser.deriveSegmentListingTitle(segment), '', 'segmentation still reads the page\u2019s own string');
+    assert.equal(parser.deriveSegmentEventName(segment), parser.deriveSegmentListingTitle(segment));
+  }
+  // Listing rows keep their names.
+  const rows = [
+    ['Beefy Boys Happy Hour @ TY’s Bar – Friday, September 18th', 'Beefy Boys Happy Hour @ TY’s Bar'],
+    ['CHUNK Portland - 5/23 Sat, May 23', 'CHUNK Portland'],
+    ['26 Sep 2026 BEAR NIGHT', 'BEAR NIGHT'],
+    ['Closing Night Mega Bear Blast @ Rockbar – Sunday, September 20th.', 'Closing Night Mega Bear Blast @ Rockbar'],
+    ['Sat, May 23 – Bear Night at The Eagle.', 'Bear Night at The Eagle'],
+    ['RED BALL - Tue Jan 26 - C.C. Slaughters', 'RED BALL'],
+    ['Bear Night! Saturday May 23, 9pm.', 'Bear Night!']
+  ];
+  for (const [line, name] of rows) {
+    assert.ok(!parser.isDatedProseSentence(line), line);
+    assert.equal(parser.deriveSegmentEventName({ lines: [line] }, null, { refuseProse: true }), name, line);
+  }
+  assert.ok(!parser.isDatedProseSentence('Join us for the best party in town.'), 'no date: the long-line rule judges it');
+});
+
 test('countMultiEventEntryTitleElements: a title element nested in a title element is one name', () => {
   const parser = createParser();
   // Squarespace: the card's link inside its heading.
@@ -25727,6 +25848,137 @@ test('mentions: a record dated by a poster line that names another record of its
   const ball = { title: 'RED BALL', startDate: at(27, 4) };
   assert.equal(run([ball, mention({ title: 'Talent', startDate: at(27, 4), _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALLOON SOCIAL @ THE PIER' })]).titles.length, 2);
   assert.equal(run([ball, mention({ title: 'Talent', startDate: at(27, 4), _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALL @ C.C. SLAUGHTERS' })]).titles.length, 1);
+});
+
+test('mentions: a poster line under its own wording is the party already in that slot (Welcome T-Dance, replay 2026-11-28)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  // As the rule meets them: the party is an instant in its zone, the card's
+  // city was never read, so its 3 PM is still the digits as written.
+  const party = (extra = {}) => Object.assign({ title: 'WELCOME PARTY', bar: 'Blue Chairs Rooftop', timezone: 'America/Mexico_City', startDate: at(24, 21), _startDateEvidence: 'Sunday, January 24 • 3 PM – Midnight' }, extra);
+  const card = (extra = {}) => Object.assign({
+    title: 'Welcome T-Dance', bar: 'Blue Chairs Rooftop', startDate: at(24, 15), _timezoneUnresolved: true, _dateReadOffCard: true,
+    _startDateEvidence: 'SUN JAN 24 / 3 PM WELCOME T-DANCE @ BLUE CHAIRS ROOFTOP'
+  }, extra);
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run([party(), card()]);
+  assert.deepEqual(dropped.titles, ['WELCOME PARTY']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "Welcome T-Dance" dropped') && line.includes('is the door and the start of "WELCOME PARTY"')), dropped.logs.join('\n'));
+
+  assert.equal(run([party({ startDate: at(24, 22) }), card()]).titles.length, 2, 'another hour: two parties');
+  assert.equal(run([party({ bar: 'Mantamar' }), card()]).titles.length, 2, 'another door');
+  assert.equal(run([party({ _dateReadOffCard: true }), card()]).titles.length, 2, 'the slot holder has no date of its own either');
+  assert.equal(run([party(), card({ _dateReadOffCard: undefined })]).titles.length, 2, 'the card states its own date');
+  assert.equal(run([party(), card({ _startDateEvidence: 'SUN JAN 24 / 3 PM WELCOME T-DANCE' })]).titles.length, 2, 'the line states no door: the door was not read off it');
+  assert.equal(run([party({ bar: '' }), card({ bar: '' })]).titles.length, 2, 'no door on either');
+  assert.equal(run([party(), card({ startDate: at(24, 21), _timezoneUnresolved: undefined, timezone: 'America/Mexico_City' })]).titles.length, 1, 'both anchored: the same instant');
+  assert.equal(run([party({ timezone: '' }), card()]).titles.length, 2, 'a party with no zone states no wall clock to compare');
+});
+
+test('mentions: the untimed card left on a page of mentions is that page\'s furniture (THE BEEFDIP DANCERS)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  const talent = 'https://festival.example/talent/';
+  const programme = 'https://festival.example/planned-events/';
+  const build = () => [
+    { title: 'RED BALL', startDate: at(27, 4), _sourcePageUrl: programme },
+    { title: 'FURBALL GEAR NIGHT', startDate: at(30, 4), _sourcePageUrl: programme },
+    { title: 'Talent', startDate: at(27, 4), _dateReadOffCard: true, _sourcePageUrl: talent, _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALL @ C.C. SLAUGHTERS' },
+    { title: 'DJS', startDate: at(30, 4), _dateReadOffCard: true, _sourcePageUrl: talent, _startDateEvidence: 'FRI JAN 29 / 10 PM FURBALL GEAR NIGHT @ C.C. SLAUGHTERS' },
+    { title: 'THE DANCERS', startDate: at(24, 6), endDate: at(31, 6), _dateReadOffCard: true, _noTimeStated: true, _sourcePageUrl: talent, _startDateEvidence: 'JAN 24-31' }
+  ];
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run(build());
+  assert.deepEqual(dropped.titles, ['RED BALL', 'FURBALL GEAR NIGHT']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "THE DANCERS" dropped') && line.includes('2 of its 3 cards')), dropped.logs.join('\n'));
+
+  const keeps = (mutate, why) => { const events = build(); mutate(events); assert.ok(run(events).titles.includes('THE DANCERS'), why); };
+  keeps((events) => { delete events[4]._noTimeStated; }, 'a card with an hour may be a party nobody else lists');
+  keeps((events) => { events[4]._sourcePageUrl = programme; }, 'another page\'s card');
+  keeps((events) => { events.splice(3, 1); }, 'one mention is not a page of them');
+  keeps((events) => { events.push({ title: 'CLOSING', startDate: at(31, 20), _sourcePageUrl: talent, _startDateEvidence: 'Sunday, January 31 • 2 PM' }); }, 'a card of the page states a date: it is a list');
+  keeps((events) => { events.push({ title: 'A', startDate: at(25, 6), _dateReadOffCard: true, _noTimeStated: true, _sourcePageUrl: talent, _startDateEvidence: 'JAN 25' }); }, 'mentions are not the larger part');
+});
+
+test('mentions: a section under the programme\'s own poster is not a party (Beef Dip Experiences, replay 2026-11-28)', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  const poster = { url: 'https://festival.example/exp.webp', text: [
+    'Beef Dip', 'EXPERIENCES', 'MORE THAN A PARTY, A WHOLE LOT OF ADVENTURE.',
+    'SAT JAN 23 COCKTAIL PRE-PARTY', 'COCKTAILS FOR ALL THE EARLY BEARS',
+    'TUE JAN 26 BEARAOKE DragRace', 'HOSTED BY: SOMEONE',
+    'THU JAN 28 JUNGLE LUST', 'DJ SOMEONE',
+    'FRI JAN 29 Beef Dip BOOZE CRUISE', 'ZONA ROMANTICA // PUERTO VALLARTA.'
+  ].join('\n') };
+  const startLine = 'SAT JAN 23 COCKTAIL PRE-PARTY';
+  assert.deepEqual(parser.collectPosterDatedLines(startLine, [poster]),
+    ['TUE JAN 26 BEARAOKE DragRace', 'THU JAN 28 JUNGLE LUST', 'FRI JAN 29 Beef Dip BOOZE CRUISE']);
+  assert.deepEqual(parser.collectPosterDatedLines(startLine, [poster, poster]), [], 'two posters hold the line: nobody\'s programme');
+  assert.deepEqual(parser.collectPosterDatedLines('SAT JAN 23', [poster]), [], 'not a whole line of the poster');
+
+  const build = () => [
+    { title: 'BEARAOKE', startDate: at(27, 3) },
+    { title: 'JUNGLE LUST – NEON BEACH PARTY', startDate: at(29, 2) },
+    { title: 'BOOZE CRUISE', startDate: at(29, 15) },
+    { title: 'Beef Dip Experiences', startDate: at(23, 20), endDate: at(29, 23), _dateReadOffCard: true,
+      _startDateEvidence: startLine, _datePosterLines: parser.collectPosterDatedLines(startLine, [poster]) }
+  ];
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run(build());
+  assert.deepEqual(dropped.titles, ['BEARAOKE', 'JUNGLE LUST – NEON BEACH PARTY', 'BOOZE CRUISE']);
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "Beef Dip Experiences" dropped') && line.includes('a programme poster dates no card')), dropped.logs.join('\n'));
+
+  const keeps = (mutate, why) => { const events = build(); const card = events[3]; mutate(events); assert.ok(run(events).titles.includes(card.title), why); };
+  keeps((events) => { events[3].title = 'Cocktail Pre-Party'; }, 'the line names this record: it is the party of that line');
+  keeps((events) => { events.splice(0, 2); }, 'one listed party is not a programme');
+  keeps((events) => { delete events[3]._datePosterLines; }, 'no poster lines read');
+  keeps((events) => { delete events[3]._dateReadOffCard; }, 'the card states its own date');
+  keeps((events) => { events[0]._dateReadOffCard = true; events[1]._dateReadOffCard = true; }, 'the named parties must be dated by their own cards');
+});
+
+test('date orphan: a date split by styled spans and a non-breaking space is still on the page (gruntparty.monster, run 20261128-053520)', () => {
+  const parser = createParser();
+  const html = '<p><span style="color: #05F913;">NOVEMBER</span><a href="https://ra.example/events/1"><span style="color: #05F913;">&nbsp;</span></a><span style="color: #05F913;">28 at THE STUD</span></p><p>Past: OCT 24</p>';
+  assert.equal(parser.pageStatesMonthAndDay(html, 11, 28), true);
+  assert.equal(parser.pageStatesMonthAndDay(html, 11, 27), false);
+  const logs = withCapturedLogs(() => {
+    assert.equal(parser.reportPageDateConflict(new Date('2026-11-29T05:00:00Z'), { html }, 'America/Los_Angeles', 'Season Closer'), false);
+    assert.equal(parser.reportPageDateConflict(new Date('2026-11-21T05:00:00Z'), { html }, 'America/Los_Angeles', 'Other'), true);
+  });
+  assert.equal(logs.filter(line => line.includes('DATE ORPHAN')).length, 1, logs.join('\n'));
+  // The lone-event rule reads the same page through its row window.
+  const rowWindow = parser.undatedRowWindow({ html }, 'Season Closer');
+  assert.ok(rowWindow.lines.some(line => AiWebParser.textStatesDate(line, { year: 2026, month: 11, day: 28 })), rowWindow.lines.join(' | '));
+});
+
+test('undated row: a weekday that only names the night of the card\'s own passed date is not a cadence (onlyatthecrown.com "Wave of Terror", run 20261128-161815)', () => {
+  const parser = createParser();
+  const card = '@tom_yaz brings and his `Wave of Terror` arrive Oct. 29th at the Crown &amp; Anchor.\nMeet us at The Wave Bar at 8PM for a delightfully frightful Thursday night during Spooky Bear Week.';
+  const assess = (segmentText, dropped, fetchedAt = '2026-11-28T12:00:00Z') => {
+    let verdict;
+    const logs = withCapturedLogs(() => {
+      verdict = parser.assessUndatedRow({
+        title: 'Wave of Terror', rrule: 'FREQ=WEEKLY;BYDAY=TH', timezone: 'America/New_York', source: 'day-phrase', nextOccurrence: '2026-12-03',
+        htmlData: { html: `<p>${segmentText}</p>`, segmentText, fetchedAt, dataFlags: { segment: true } },
+        aiEvent: dropped ? { __droppedFieldValues: { startDate: dropped } } : {}
+      });
+    });
+    return { verdict, logs };
+  };
+  const passed = assess(card, '2026-10-29');
+  assert.equal(passed.verdict.drop, true, passed.logs.join('\n'));
+  assert.ok(passed.logs.some(line => line.includes('is the weekday of the date that card states, 2026-10-29, which has passed')), passed.logs.join('\n'));
+
+  const kept = (segmentText, dropped, why, fetchedAt) => { const { verdict, logs } = assess(segmentText, dropped, fetchedAt); assert.equal(verdict.drop, false, `${why}\n${logs.join('\n')}`); assert.equal(verdict.real, true, why); };
+  kept(card, '2026-10-29', 'the night is still ahead of the page', '2026-10-20T12:00:00Z');
+  kept(card, '', 'the model read no date');
+  kept(card, '2026-10-30', 'the date read is not the phrase\'s weekday');
+  kept(card.replace('Thursday night', 'Thursday nights'), '2026-10-29', 'a plural repeats');
+  kept(card.replace('Thursday night', 'every Thursday'), '2026-10-29', '"every" repeats');
+  kept(card.replace('Oct. 29th', 'this fall'), '2026-10-29', 'the card does not print the date');
 });
 
 test('resized renditions: a "-WxH" suffix before a doubled extension is still the same picture', () => {

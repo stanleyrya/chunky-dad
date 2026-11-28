@@ -22273,6 +22273,32 @@ Rules:
             }
         }
 
+        // AN END THE FOLD LEFT BEHIND ITS START. Each side's own start and end
+        // were a sound pair; the rules above pick the two fields one at a time,
+        // so a listing row read without its start clock ("8 AM - 2 AM" kept as
+        // midnight to 02:00) keeps its end while the event page gives the
+        // start, and the party ends six hours before it begins (SF Eagle
+        // "NOIR", run 20261128-161815). The end that still follows the kept
+        // start is the event's; with none, no end is stated.
+        {
+            const startMs = this.toEpochMillis(mergedEvent.startDate);
+            const endMs = this.toEpochMillis(mergedEvent.endDate);
+            const sidesSound = !this.hasDegenerateEnd(existingEvent) && !this.hasDegenerateEnd(newEvent);
+            if (startMs !== null && endMs !== null && endMs <= startMs && sidesSound) {
+                const following = [newEvent, existingEvent]
+                    .map(side => side && side.endDate)
+                    .find(value => { const ms = this.toEpochMillis(value); return ms !== null && ms > startMs; });
+                if (following) {
+                    mergedEvent.endDate = following;
+                    console.log(`🕓 END: "${mergedEvent.title || 'event'}" — the fold kept one record's start and the other's end, and that end falls at or before the start; the end that follows the kept start is used`);
+                } else {
+                    mergedEvent.endDate = null;
+                    mergedEvent._endDateMissing = 'inverted';
+                    console.log(`🕓 END: "${mergedEvent.title || 'event'}" — the fold kept one record's start and the other's end, and neither end follows the kept start; read as "no end stated"`);
+                }
+            }
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had
@@ -34481,13 +34507,45 @@ Rules:
     // Returns { special, regular, day, cadence, sameClock } or null.
     getSpecialEditionSignal(eventA, eventB) {
         if (!eventA || typeof eventA !== 'object' || !eventB || typeof eventB !== 'object') return null;
-        if (this.areDistinctPublishedFeedRows(eventA, eventB)) return null;
+        if (this.areDistinctPublishedFeedRows(eventA, eventB)
+            && !this.isOwnFeedRowBesideRuleCopy(eventA, eventB) && !this.isOwnFeedRowBesideRuleCopy(eventB, eventA)) return null;
         return this.readSpecialEdition(eventA, eventB) || this.readSpecialEdition(eventB, eventA);
+    }
+
+    // A NIGHT WE MADE FROM A RULE IS NOT A ROW THE FEED PUBLISHED. A feed
+    // row that states a rule ("every Friday") is fanned into dated copies
+    // (stamped _seriesRowExpansion); the row id every copy wears is the
+    // series row's, never that night's. When the same feed also publishes
+    // a dated row of its own for one of those nights, the two ids do not
+    // say "two events that night" — one of the two dates is ours.
+    // thebearcalendar.com, replay 2026-11-28: "Furry Friday" (weekly rule,
+    // Kings Cross Hotel) stood beside the feed's own "Furry Friday:
+    // Christmas", ": Crazy Socks", ": Tradie", ": KINK"… on six Fridays,
+    // same door, same start — twelve events for six nights, and the
+    // distinct-row guard is what kept them apart.
+    // True when `ownRow` is a dated row of a feed and `copy` is our copy of
+    // another row of that same feed. The family cadence stamped on every
+    // member of a title family (applyDerivedCadenceStamps) is the copy's
+    // rule, not a cadence the dated row states for itself.
+    isOwnFeedRowBesideRuleCopy(ownRow, copy) {
+        if (!ownRow || typeof ownRow !== 'object' || !copy || typeof copy !== 'object') return false;
+        if (typeof copy._seriesRowExpansion !== 'string' || !copy._seriesRowExpansion) return false;
+        if (ownRow._seriesRowExpansion) return false;
+        return this.areDistinctPublishedFeedRows(ownRow, copy);
     }
 
     readSpecialEdition(special, regular) {
         const cadence = this.getEventCadenceRule(regular);
-        if (!cadence || this.getEventCadenceRule(special)) return null;
+        if (!cadence) return null;
+        const specialCadence = this.getEventCadenceRule(special);
+        if (specialCadence) {
+            const family = (record) => (record._seriesInfo && typeof record._seriesInfo.family === 'string' ? record._seriesInfo.family : '');
+            const wearsTheCopysStamp = this.isOwnFeedRowBesideRuleCopy(special, regular)
+                && specialCadence === cadence
+                && Boolean(family(special)) && family(special) === family(regular)
+                && !String(special.recurrenceRule || special.recurrence || '').trim();
+            if (!wearsTheCopysStamp) return null;
+        }
         if (this.getSeriesExportIdentity(regular) || this.getSeriesExportIdentity(special)) return null;
         if (Boolean(special._timezoneUnresolved) !== Boolean(regular._timezoneUnresolved)) return null;
         // A clock of its own: stated by the page, or found by a later
@@ -34510,11 +34568,26 @@ Rules:
         if (!day || this.getEventNightKey(special) !== day) return null;
         if (!this.getCrossSourceVenueIdentity(special, regular)) return null;
         const venueKeys = [this.normalizeBarNameKey(special.bar), this.normalizeBarNameKey(regular.bar)].filter(Boolean);
-        const name = this.getCrossSourceTitleTokens(regular.title, venueKeys);
-        if (name.length < 2) return null;
-        const title = this.getCrossSourceTitleTokens(special.title, venueKeys);
-        const printed = title.some((_, start) => name.every((token, offset) => title[start + offset] === token));
-        if (!printed) return null;
+        // A dated row beside our copy of its own feed's rule is held to
+        // the letter instead: the series' whole title, weekday word and
+        // all, heads the row's title and the row says something more
+        // ("Furry Friday" → "Furry Friday: KINK"). "Friday" is no name
+        // on its own, which is why the token test below drops it — and why
+        // it could never read this pair.
+        const words = (value) => this.foldDiacritics(this.stripEmojiForTitleTwin(String(value || '')))
+            .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+        const seriesWords = words(regular.title);
+        const rowWords = words(special.title);
+        const headed = this.isOwnFeedRowBesideRuleCopy(special, regular)
+            && seriesWords.length >= 2 && rowWords.length > seriesWords.length
+            && seriesWords.every((word, index) => rowWords[index] === word);
+        if (!headed) {
+            const name = this.getCrossSourceTitleTokens(regular.title, venueKeys);
+            if (name.length < 2) return null;
+            const title = this.getCrossSourceTitleTokens(special.title, venueKeys);
+            const printed = title.some((_, start) => name.every((token, offset) => title[start + offset] === token));
+            if (!printed) return null;
+        }
         const contradiction = this.getIdentityContradiction(special, regular, { ownPagesExpected: true });
         if (contradiction) {
             console.log(`🛑 IDENTITY: "${special.title || 'event'}" reads as a special edition of "${regular.title || 'event'}", but their ${contradiction} contradict — two events, not folded`);
