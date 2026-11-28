@@ -3152,6 +3152,45 @@ class AiWebParser {
         return null;
     }
 
+    // Two cards are one listing when they state the same day and one's
+    // name is the other's with words around it. twotonsoffun.co.uk
+    // (replayed 2026-11-28): a "🎄 Next up · Two Tons of Christmas"
+    // banner holds the ticket button and the "Two Tons of Christmas"
+    // card below holds the name; the record that carried both was
+    // withheld as assembled from two listings, and without its ticket
+    // link the party no longer folded with its own ticket page. A card
+    // that states no day, or a different one, is never grouped — "Looking"
+    // over "Bearracuda" (the chimera this guard exists for) share neither
+    // name nor night. Returns card index → the lowest index of its group.
+    groupCardsOfOneListing(cards) {
+        const list = Array.isArray(cards) ? cards : [];
+        const group = list.map((card, index) => index);
+        const sameDay = (a, b) => a.statedDates.some(x => b.statedDates.some(y =>
+            x.month === y.month && x.day === y.day
+            && (!Number.isFinite(x.year) || !Number.isFinite(y.year) || x.year === y.year)));
+        const wholeWordsOf = (outer, inner) => {
+            const at = outer.indexOf(inner);
+            if (at < 0) return false;
+            const before = outer.slice(0, at);
+            const after = outer.slice(at + inner.length);
+            return !/[\p{L}\p{N}]$/u.test(before) && !/^[\p{L}\p{N}]/u.test(after);
+        };
+        for (let i = 0; i < list.length; i++) {
+            for (let j = i + 1; j < list.length; j++) {
+                const a = list[i];
+                const b = list[j];
+                if (!a || !b || !Array.isArray(a.statedDates) || !Array.isArray(b.statedDates)) continue;
+                if (a.titleKey.length < 4 || b.titleKey.length < 4) continue;
+                if (!wholeWordsOf(a.titleKey, b.titleKey) && !wholeWordsOf(b.titleKey, a.titleKey)) continue;
+                if (!sameDay(a, b)) continue;
+                const from = Math.max(group[i], group[j]);
+                const to = Math.min(group[i], group[j]);
+                for (let k = 0; k < group.length; k++) if (group[k] === from) group[k] = to;
+            }
+        }
+        return (index) => (Number.isInteger(group[index]) ? group[index] : index);
+    }
+
     // The record-level check. Stamps `_chimeraWithheld` and logs one line
     // naming the destinations; returns true when the record was withheld.
     applyOneDestinationGuard(event, cards, sourceUrl = '') {
@@ -3160,9 +3199,12 @@ class AiWebParser {
         const page = sourceUrl || event._sourcePageUrl || '';
         const attributions = this.resolveRecordDestinationCards(event, cards, sourceUrl);
         if (attributions.length >= 2) {
-            let common = new Set(attributions[0].cards);
+            // One party printed twice on a page — a "next up" banner over
+            // the same party's own card — is one destination, not two.
+            const listing = this.groupCardsOfOneListing(cards);
+            let common = new Set(attributions[0].cards.map(listing));
             for (const attribution of attributions.slice(1)) {
-                common = new Set(attribution.cards.filter(index => common.has(index)));
+                common = new Set(attribution.cards.map(listing).filter(index => common.has(index)));
             }
             if (common.size === 0) {
                 const list = Array.isArray(cards) ? cards : [];
@@ -27503,6 +27545,41 @@ TEXT:
         return typeof htmlData.html === 'string' ? htmlData.html : '';
     }
 
+    // The box office's clock is not the party's. twotonsoffun.co.uk
+    // (replayed 2026-11-28): the Christmas card reads "Friday 11 December
+    // 2026 / Two Tons of Christmas / Tickets on sale Sunday 1 November at
+    // 12pm UK time." and the model started the party at 12:00 — which
+    // also kept it from folding with the ticket page's own 9 PM record.
+    // Returns the ticket-sale line when the card's lines state the clock
+    // there and nowhere else, and no picture of the card prints it; ''
+    // otherwise.
+    getTicketSaleOnlyClockLine(timeValue, htmlData) {
+        const match = String(timeValue || '').trim().match(/^(\d{1,2}):(\d{2})/);
+        const lines = htmlData && Array.isArray(htmlData.segmentCardLines) ? htmlData.segmentCardLines : [];
+        if (!match || lines.length === 0) return '';
+        const wanted = (parseInt(match[1], 10) * 60) + parseInt(match[2], 10);
+        const statesClock = (text) => {
+            for (const found of String(text || '').matchAll(/\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b|\b(noon|midnight)\b|\b([01]?\d|2[0-3])[:h]([0-5]\d)\b/gi)) {
+                let minutes;
+                if (found[4]) minutes = /noon/i.test(found[4]) ? 720 : 0;
+                else if (found[3]) minutes = (((parseInt(found[1], 10) % 12) + (/p/i.test(found[3]) ? 12 : 0)) * 60) + parseInt(found[2] || '0', 10);
+                else minutes = (parseInt(found[5], 10) * 60) + parseInt(found[6], 10);
+                if (minutes === wanted) return true;
+            }
+            return false;
+        };
+        let saleLine = '';
+        for (const rawLine of lines) {
+            const line = this.normalizeWhitespace(String(rawLine || ''));
+            if (!line || !statesClock(line)) continue;
+            if (this.describeTicketSaleDateLine(line) !== 'date') return '';
+            saleLine = saleLine || line;
+        }
+        if (!saleLine) return '';
+        const pictures = htmlData && Array.isArray(htmlData.ocrResults) ? htmlData.ocrResults : [];
+        return pictures.some(result => statesClock(result && result.text)) ? '' : saleLine;
+    }
+
     // Does the page itself print this clock, in either 12h or 24h notation?
     // Reads the raw HTML (so an ISO "…T19:10" in JSON-LD counts as the site
     // stating it) and the stripped text. FALSE with no HTML in hand.
@@ -28625,6 +28702,12 @@ TEXT:
             // keeping it alone would print a span from midnight.
             if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
         }
+        const ticketSaleClockLine = this.getTicketSaleOnlyClockLine(startTimeRaw, htmlData);
+        if (ticketSaleClockLine) {
+            console.log(`🕒 AI Web: Refused start time ${startTimeRaw} for "${title || 'Unknown'}" — the card states it only as the hour tickets go on sale ("${ticketSaleClockLine.slice(0, 80)}"); the date ships with no time`);
+            startTimeRaw = '';
+            if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
+        }
         const pagePrintedStart = this.getPagePrintedStartOverFlyerReading(startTimeRaw, htmlData);
         if (pagePrintedStart) {
             console.log(`🕒 AI Web: Start time ${startTimeRaw} for "${title || 'Unknown'}" is read only off the flyer; the page itself prints ${pagePrintedStart} — the page's clock ships`);
@@ -28652,7 +28735,7 @@ TEXT:
         // A refused odd-minute clock (above) must not slip back in through the
         // full-datetime route: dropping the "provided" shortcut sends the pair
         // down the split-field path, where the date survives without the time.
-        const startProvided = !oddMinuteReason && aiEvent.start && this.parseDateValue(aiEvent.start, timezone) !== null;
+        const startProvided = !oddMinuteReason && !ticketSaleClockLine && aiEvent.start && this.parseDateValue(aiEvent.start, timezone) !== null;
         const endProvided = !(oddMinuteReason && !endTimeRaw) && aiEvent.end && this.parseDateValue(aiEvent.end, timezone) !== null;
 
         // Combine date and time if we have split fields

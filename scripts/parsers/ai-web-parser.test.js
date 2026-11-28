@@ -25736,3 +25736,58 @@ test('resized renditions: a "-WxH" suffix before a doubled extension is still th
   assert.equal(parser.getResizedImageFilenameArea('https://x.example/u/poster-300x200.jpg.webp'), 60000);
   assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster.jpg.webp'), '');
 });
+
+test('ticket notices: the hour the box office opens is never the party\'s start', () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const card = ['🎄 Friday 11 December 2026', 'Two Tons of Christmas', 'Something festive is on its way…', 'Tickets on sale Sunday 1 November at 12pm UK time.'];
+  const sale = card[3];
+  assert.equal(parser.getTicketSaleOnlyClockLine('12:00', { segmentCardLines: card }), sale);
+  assert.equal(parser.getTicketSaleOnlyClockLine('21:00', { segmentCardLines: card }), '', 'a clock the sale line does not state');
+  assert.equal(parser.getTicketSaleOnlyClockLine('12:00', { segmentCardLines: card.concat(['Doors 12:00 – 18:00']) }), '', 'the card states the clock for itself too');
+  assert.equal(parser.getTicketSaleOnlyClockLine('12:00', { segmentCardLines: card, ocrResults: [{ url: 'a', text: 'TWO TONS OF CHRISTMAS\nNOON TIL LATE' }] }), '', 'the card\'s own poster prints it');
+  assert.equal(parser.getTicketSaleOnlyClockLine('12:00', { segmentCardLines: ['Two Tons of Christmas', 'Friday 11 December 2026 • 12pm'] }), '');
+  assert.equal(parser.getTicketSaleOnlyClockLine('12:00', null), '');
+
+  let event;
+  const logs = withCapturedLogs(() => {
+    event = parser.normalizeAiEvent({ title: 'Two Tons of Christmas', startDate: '2026-12-11', startTime: '12:00' }, {}, { segmentCardLines: card }, null, null);
+  });
+  assert.ok(logs.some(line => line.includes('Refused start time 12:00') && line.includes('tickets go on sale')), logs.join('\n'));
+  assert.equal(event.startDate.toISOString(), '2026-12-11T00:00:00.000Z', 'the day ships with no time');
+});
+
+test('one destination: a banner and a card of the same party on the same day are one listing', () => {
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const card = (index, title, month, day, html) => ({
+    index, title, titleKey: title.toLowerCase(), lines: [title], lineKeys: [title.toLowerCase()],
+    statedDates: month ? [{ month, day }] : [], html, urlKeys: new Set(), imageKeys: new Set()
+  });
+  const cards = [
+    card(0, 'Two Tons of HalloKWEEN', 10, 30, '<a href="https://tix.example/e/halloween">Tickets</a>'),
+    card(1, '🎄 Next up · Two Tons of Christmas', 12, 11, '<a href="https://tix.example/e/christmas">Tickets</a>'),
+    card(2, 'Two Tons of Christmas', 12, 11, '<h3>Two Tons of Christmas</h3>')
+  ];
+  const listing = parser.groupCardsOfOneListing(cards);
+  assert.deepEqual([0, 1, 2].map(listing), [0, 1, 1]);
+
+  const record = () => ({ title: 'Two Tons of Christmas', ticketUrl: 'https://tix.example/e/christmas', startDate: new Date('2026-12-11T00:00:00Z') });
+  let event = record();
+  withCapturedLogs(() => assert.equal(parser.applyOneDestinationGuard(event, cards, 'https://party.example/'), false));
+  assert.equal(event._chimeraWithheld, undefined);
+
+  // The neighbour's ticket link is still a chimera.
+  event = Object.assign(record(), { ticketUrl: 'https://tix.example/e/halloween' });
+  withCapturedLogs(() => assert.equal(parser.applyOneDestinationGuard(event, cards, 'https://party.example/'), true));
+
+  // Same name on another night, or a card that states no day: two listings.
+  const otherNight = [cards[0], card(1, '🎄 Next up · Two Tons of Christmas', 12, 18, cards[1].html), cards[2]];
+  assert.deepEqual([0, 1, 2].map(parser.groupCardsOfOneListing(otherNight)), [0, 1, 2]);
+  const undated = [cards[0], card(1, '🎄 Next up · Two Tons of Christmas', 0, 0, cards[1].html), cards[2]];
+  assert.deepEqual([0, 1, 2].map(parser.groupCardsOfOneListing(undated)), [0, 1, 2]);
+  // A name inside a longer word is not the same name.
+  const inner = [card(0, 'Bearracuda', 12, 11, ''), card(1, 'Bear', 12, 11, '')];
+  assert.deepEqual([0, 1].map(parser.groupCardsOfOneListing(inner)), [0, 1]);
+});
