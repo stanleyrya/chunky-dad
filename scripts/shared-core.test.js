@@ -9699,7 +9699,10 @@ test('outage: a replayed failure note is never the second strike', async () => {
   };
   const core = deadEndCore();
   const key = core.getUrlDedupeKey(cityUrl);
-  const store = { [key]: { firstSeen: '2026-09-27T15:13:08.649Z', lastSeen: '2026-09-27T15:13:08.649Z', misses: 1, capability: SharedCore.DEAD_END_CAPABILITY } };
+  // A day-old note: a fixed date here aged out of the store and failed the
+  // test from 2026-11-27 on.
+  const seen = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const store = { [key]: { firstSeen: seen, lastSeen: seen, misses: 1, capability: SharedCore.DEAD_END_CAPABILITY } };
   const results = await core.processEvents(deadEndConfig({ store }), harness.httpAdapter, createDisplayAdapterStub(), harness.parsers);
   assert.equal(results.deadEndStore[key].misses, 1, 'reading the note back attempted nothing and confirms nothing');
 });
@@ -35267,4 +35270,61 @@ test('programme umbrella: a clocked week row whose nights its own source lists o
   assert.equal(core.findProgrammeUmbrellaNights(copies[0], copies), null, 'rows with no word of their own are copies of the row, not its nights');
   const others = [week(), night('Furball Pool Party', '2037-01-23'), night('Bear Week Brunch', '2037-01-24'), night('Daddy Issues', '2037-01-25')];
   assert.equal(core.findProgrammeUmbrellaNights(others[0], others), null, 'other parties that week do not carry its name');
+});
+
+// ── Notes wave 2026-11-28 ────────────────────────────────────────────────
+test('identity: a brand two cards of ONE page both wear is the page\'s, and relates nothing; across two sources it still does', () => {
+  const core = createCore();
+  core.promoters = [{ name: 'Urban Bear', aliases: ['Urban Bear NYC', 'Urban Bear Weekend'], website: 'https://www.theurbanbear.com', urlPatterns: ['theurbanbear.com'], bearAffinity: 'always' }];
+  const card = (title, page, festival = 'Urban Bear NYC') => ({
+    title, festival, bar: "Ty's Bar NYC", address: '114 Christopher St, New York, NY 10014, USA', city: 'nyc', timezone: 'America/New_York',
+    startDate: new Date('2026-09-18T21:00:00.000Z'), endDate: new Date('2026-09-19T02:00:00.000Z'), location: '40.7330387, -74.0052985', _sourcePageUrl: page
+  });
+  const programme = 'https://www.theurbanbear.com/schedule';
+  const happyHour = card('Beefy Boys Happy Hour', programme);
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', programme)), null, 'two cards of one programme, no word in common');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', `${programme}/`)), null, 'one page under two spellings');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', 'https://tys.nyc/events')), 'place-exact-start', 'the venue\'s own listing of the festival slot');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', '')), 'place-exact-start', 'a record that names no page is not the same page');
+  assert.equal(core.getSameEventIdentitySignal(card('Beefy Boys Happy Hour', programme, ''), card('Cigar Social', 'https://tys.nyc/events', '')), null, 'no brand, no fold');
+});
+
+test('festival context: a street with no town, on the festival\'s own site, is in the festival\'s city', () => {
+  const core = new SharedCore(
+    { pv: { timezone: 'America/Mexico_City', patterns: ['puerto vallarta'] }, sydney: { timezone: 'Australia/Sydney', patterns: ['sydney'] } },
+    { eventSchema: EventSchema, festivals: [{ key: 'beefdip', name: 'BeefDip Bear Week', website: 'https://beefdip.com', cityKey: 'pv', nextDates: { start: '2027-01-23', end: '2027-01-31' } }] }
+  );
+  const festival = core.festivals[0];
+  const own = 'https://beefdip.com/planned-events';
+  const originalLog = console.log; console.log = () => {};
+  const cityOf = (fields) => { const event = Object.assign({ title: 'FOAM PARTY', city: 'unknown' }, fields); core.applyCuratedFestivalContext(event, festival); return event.city; };
+  try {
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254', _sourcePageUrl: own }), 'pv', 'a street and a number');
+    assert.equal(cityOf({ address: 'Púlpito 116, 48380', _sourcePageUrl: own }), 'pv', 'a postcode is not a town');
+    assert.equal(cityOf({ address: 'Mantamar Beach Club', bar: 'Mantamar', _sourcePageUrl: own }), 'pv', 'the venue\'s own name');
+    // Any stated locality still refuses, and so does any other source.
+    assert.equal(cityOf({ address: 'Sydney, NSW', _sourcePageUrl: own }), 'unknown');
+    assert.equal(cityOf({ address: 'Galveston, TX', _sourcePageUrl: own }), 'unknown');
+    assert.equal(cityOf({ address: '12 Oxford St, Sydney', _sourcePageUrl: own }), 'unknown', 'a street in a named other city');
+    assert.equal(cityOf({ address: '12 Some St, Zona Romantica, Jalisco', _sourcePageUrl: own }), 'unknown', 'three parts name a locality');
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254', _sourcePageUrl: 'https://www.eventbrite.com/e/1' }), 'unknown', 'only the festival\'s own site vouches for the town');
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254' }), 'unknown');
+  } finally { console.log = originalLog; }
+});
+
+test('getPlaceholderImageUrlReason: an emoji glyph file is never an event\'s picture', () => {
+  const core = createCore();
+  const reason = (url) => core.getPlaceholderImageUrlReason(url);
+  // WordPress swaps every emoji in a post for an <img> of its code point.
+  assert.match(reason('https://s.w.org/images/core/emoji/15.0.3/svg/1f39f.svg'), /emoji glyph/);
+  assert.match(reason('https://x.example/img/1f57a-1f3fb.svg'), /emoji glyph/, 'a glyph with a skin-tone modifier');
+  assert.match(reason('https://x.example/twemoji/2764.png'), /emoji glyph/, 'an older code point, in an emoji directory');
+  for (const url of [
+    'https://x.example/u/2026.png',          // a year
+    'https://x.example/u/12345.png',         // an upload id
+    'https://x.example/u/beef.png',          // a word that happens to be hex
+    'https://x.example/u/cafe-babe.png',
+    'https://x.example/u/a1b2c3d4e5f6.png',  // an opaque id
+    'https://x.example/u/1f39f.jpg'          // glyph sets ship svg and png only
+  ]) assert.equal(reason(url), '', url);
 });

@@ -12591,7 +12591,14 @@ test('segmentation scans past body line 300 — listings below the old cap still
   assert.equal(parser.isMultiEventLikeHtml(html), true);
 
   const segments = parser.buildMultiEventSegments(html, 'https://venue.example/events');
-  assert.equal(segments.length, 4, 'all four deep listings must be segmented');
+  // Three windows hold the four listings. "Beard Bash" reads like no
+  // title to the splitter (no party word, no capitals run), so it stays
+  // at the foot of the third window; the fourth window used to be its
+  // date line alone — a day with no name is not a listing and no longer
+  // opens one.
+  assert.equal(segments.length, 3, 'the deep listings must be segmented');
+  assert.ok(!segments.some(segment => segment.lines.length === 1 && parser.hasMultiEventDateSignal(segment.lines[0])),
+    'no window is a bare date line');
   const segmentText = segments.map(segment => segment.lines.join('\n')).join('\n');
   ['Woofers Night', 'Cub Social', 'Leather Social', 'Beard Bash'].forEach(title => {
     assert.ok(segmentText.includes(title), `deep listing "${title}" must reach segmentation`);
@@ -13442,7 +13449,9 @@ test('the card\'s own date beats its artwork\'s', () => {
   const ownYear = { title: 'X', startDate: new Date(Date.UTC(2026, 0, 26, 12, 0, 0)), _timezoneUnresolved: true };
   assert.equal(parser.applyCardStatedDateOverFlyerDate(
     ownYear, ['SPLASH!', 'Tuesday January 26, 2027 • 11AM'], pageDateContext), true);
-  assert.equal(ownYear.startDate.toISOString(), '2027-01-26T12:00:00.000Z');
+  // The artwork is another edition's (a year off), so its clock goes with
+  // its date: the card's own date line says 11AM.
+  assert.equal(ownYear.startDate.toISOString(), '2027-01-26T11:00:00.000Z');
 
   // A year and two days: an annual edition lands up to a week off last
   // year's date. The real card (run 20261010-171250): the flyer printed
@@ -13462,7 +13471,8 @@ test('the card\'s own date beats its artwork\'s', () => {
     _timezoneUnresolved: true
   };
   assert.equal(parser.applyCardStatedDateOverFlyerDate(atv, atvLines, pageDateContext), true);
-  assert.equal(atv.startDate.toISOString(), '2027-01-28T14:00:00.000Z', 'on the card\'s date, 367 days on');
+  assert.equal(atv.startDate.toISOString(), '2027-01-28T10:00:00.000Z',
+    'on the card\'s date, 367 days on, at the card\'s 10AM — last edition\'s 2PM went with its poster');
   assert.equal(atv.endDate, undefined, 'the other edition\'s four-day span is not this card\'s end');
   assert.equal(atv.recurrence, undefined, 'nor is its repeat');
 
@@ -25488,4 +25498,241 @@ test('flyer date: a day read in look-alike digits is the page’s day misread, s
   // The printed day itself, or no printed day, is no misread at all.
   assert.equal(readFlyerDayLookalike('NOV 21', page), null);
   assert.equal(readFlyerDayLookalike('EVERY SATURDAY', page), null);
+});
+
+// ── Notes wave 2026-11-28 ────────────────────────────────────────────────
+// Title-then-date cards with no element of their own (beefdip.com/planned-events).
+const HEADED_PROGRAMME_BLURBS = {
+  foam: 'Suds, sun and a long afternoon in the water with everybody.',
+  supper: 'Three courses and a cabaret on the roof for the whole gang.',
+  anthems: 'The week may be young, but nobody here is holding back.'
+};
+const headedProgrammeCard = (title, when, key) =>
+  `<div><div><h3>${title}</h3><p>${when}</p><p>${HEADED_PROGRAMME_BLURBS[key]}</p></div><div><img src="https://x.example/u/${key}.webp"></div></div>`;
+const HEADED_PROGRAMME = `<body><h1>The programme</h1><p>Seven days by the sea.</p><section>${
+  headedProgrammeCard('Foam pool afternoon', 'Monday, January 25 • Noon – 6 PM', 'foam')}${
+  headedProgrammeCard('Supper and a show', 'Monday, January 25 • 7 PM – 9 PM', 'supper')}${
+  headedProgrammeCard('Anthems by the water', 'Tuesday, January 26 • 12 PM – 7 PM', 'anthems')}</section></body>`;
+
+test('text windows: a heading directly above a card\'s clocked date line is the card\'s name, on the first card too, and a verb "may" dates nothing', () => {
+  const parser = createParser();
+  let segments;
+  withCapturedLogs(() => { segments = parser.buildFlatTextMultiEventSegments(HEADED_PROGRAMME, { recordStats: false }); });
+  assert.deepEqual(segments.map(segment => segment.lines.slice(0, 2)), [
+    ['Foam pool afternoon', 'Monday, January 25 • Noon – 6 PM'],
+    ['Supper and a show', 'Monday, January 25 • 7 PM – 9 PM'],
+    ['Anthems by the water', 'Tuesday, January 26 • 12 PM – 7 PM']
+  ]);
+  assert.ok(segments.every(segment => segment.titledByHeading === true), 'every window says its name came from the markup');
+  assert.equal(segments[2].lines.length, 3, 'the closing sentence stays in its card');
+
+  // The same lines with the names in plain paragraphs: nothing in the
+  // markup says which line is a name, and the rule stays out of it.
+  const unheaded = HEADED_PROGRAMME.replace(/<h3>/g, '<p>').replace(/<\/h3>/g, '</p>');
+  let plain;
+  withCapturedLogs(() => { plain = parser.buildFlatTextMultiEventSegments(unheaded, { recordStats: false }); });
+  assert.ok(plain.every(segment => segment.titledByHeading !== true));
+
+  // A row that names its own party is a listing in one line: the heading
+  // above it is its section's, never its name.
+  const rows = `<body><h2>Friday</h2>
+    <p>Fri Jan 22 Welcome Pool Party 1:00 – 7:00 PM · Cheeky Pool Club</p>
+    <p>Fri Jan 22 Opening Night Dance 10:00 PM – 4:00 AM · Industry</p>
+    <h2>Saturday</h2>
+    <p>Sat Jan 23 Beach Day Gathering 12:00 – 6:00 PM · Mantamar</p>
+    <p>Sat Jan 23 Main Event Dance 10:00 PM – 5:00 AM · Strana</p></body>`;
+  let rowSegments;
+  withCapturedLogs(() => { rowSegments = parser.buildFlatTextMultiEventSegments(rows, { recordStats: false }); });
+  assert.equal(rowSegments.length, 4);
+  assert.ok(rowSegments.every(segment => /^(?:Fri|Sat) Jan 2[23] /.test(segment.lines[0])), 'each row heads its own window');
+  assert.ok(rowSegments.every(segment => segment.titledByHeading !== true));
+});
+
+test('date lines: a day and a clock name nothing; "may" is the month only where it can be one', () => {
+  const parser = createParser();
+  for (const line of ['Monday, January 25 • Noon – 6 PM', 'Oct 10, 2026 9:00 PM', 'Saturday, September 15, 2026']) {
+    assert.equal(parser.lineNamesSomethingBesideItsDate(line), false, line);
+  }
+  for (const line of ['Fri Jan 22 Welcome Pool Party 1:00 – 7:00 PM · Cheeky Pool Club', '7/25 Pride Dance @ Eagle Bar']) {
+    assert.equal(parser.lineNamesSomethingBesideItsDate(line), true, line);
+    assert.equal(parser.isCardDateLine(line), false, line);
+  }
+  assert.equal(parser.isCardDateLine('Monday, January 25 • Noon – 6 PM'), true);
+  assert.equal(parser.isCardDateLine('Sunday, Jan 31 • 11AM / 1PM • The Tryst Hotel'), true, 'what follows the clock is the card\'s too');
+  assert.equal(parser.isCardDateLine('Saturday, September 15, 2026'), false, 'a day heading states no clock');
+
+  for (const line of ['The week may be ending, but we\'re going out hotter than ever!', 'You may bring 2 guests']) {
+    assert.equal(parser.hasMultiEventDateSignal(line), false, line);
+  }
+  for (const line of ['May 5 pool party', 'Join us 5 may for a party', 'See you in May', 'MAY 2027']) {
+    assert.equal(parser.hasMultiEventDateSignal(line), true, line);
+  }
+});
+
+test('coverage audit: a bare day-and-clock line is never a row of its own, and still points at the card that holds it', () => {
+  const parser = createParser();
+  assert.equal(parser.isCompactEventLine('Oct 10, 2026 9:00 PM'), true);
+  assert.equal(parser.lineNamesSomethingBesideItsDate('Oct 10, 2026 9:00 PM'), false);
+  // The page's first card has no element the structured tier takes; its
+  // only dated line is a day and a clock.
+  const card = (title, when, href) => `<article class="card"><a href="${href}"><h3>${title}</h3></a><p>${when}</p><p>Doors, drinks and a dance floor until late for everybody.</p></article>`;
+  const html = `<body><div class="hero"><a href="/e/treasure-trail"><h2>Treasure Trail</h2></a><div>Oct 10, 2026 9:00 PM</div><p>Follow the map across the bar and win the chest.</p></div>
+    <main>${card('Bear Night', 'Saturday, October 17, 2026 at 9 PM', '/e/bear-night')}${card('Cub Club', 'Saturday, October 24, 2026 at 9 PM', '/e/cub-club')}${card('Otter Social', 'Saturday, October 31, 2026 at 9 PM', '/e/otter-social')}</main></body>`;
+  let segments;
+  withCapturedLogs(() => { segments = parser.buildMultiEventSegments(html, 'https://x.example/events'); });
+  const texts = segments.map(segment => segment.lines.join(' | '));
+  assert.ok(texts.some(text => text.includes('Treasure Trail') && text.includes('Oct 10, 2026 9:00 PM')), texts.join('\n'));
+  assert.ok(!segments.some(segment => segment.lines.length === 1 && segment.lines[0] === 'Oct 10, 2026 9:00 PM'), 'the bare line is no window');
+  assert.equal(texts.filter(text => /Bear Night|Cub Club|Otter Social/.test(text)).length, 3);
+});
+
+test('images: artwork printed after a card\'s text is that card\'s, not the next card\'s', () => {
+  const parser = createParser();
+  const titleAt = HEADED_PROGRAMME.indexOf('<h3>Supper and a show');
+  const imageAt = HEADED_PROGRAMME.indexOf('<div><img src="https://x.example/u/foam.webp"');
+  assert.equal(parser.imageSitsWithPrecedingText(HEADED_PROGRAMME, imageAt, titleAt), true);
+  // A card that opens with its own artwork, and a flat list of image-then-text: unchanged.
+  const own = '<div><h3>A</h3><p>Monday, January 25 • Noon</p></div><div><img src="/b.webp"><h3>B</h3><p>Monday, January 25 • 7 PM</p></div>';
+  assert.equal(parser.imageSitsWithPrecedingText(own, own.indexOf('<img'), own.indexOf('<h3>B')), false);
+  const flat = '<h3>A</h3><p>Monday, January 25 • Noon</p><img src="/b.webp"><h3>B</h3><p>Monday, January 25 • 7 PM</p>';
+  assert.equal(parser.imageSitsWithPrecedingText(flat, flat.indexOf('<img'), flat.indexOf('<h3>B')), false);
+  assert.deepEqual(parser.countUnbalancedTags('</p></div><div><img src="a"><br/><span>'), { opens: 2, closes: 2 });
+
+  let segments;
+  withCapturedLogs(() => { segments = parser.buildMultiEventSegments(HEADED_PROGRAMME, 'https://x.example/programme'); });
+  assert.deepEqual(segments.map(segment => [segment.lines[0], (segment.imageHintUrls || [])[0]]), [
+    ['Foam pool afternoon', 'https://x.example/u/foam.webp'],
+    ['Supper and a show', 'https://x.example/u/supper.webp'],
+    ['Anthems by the water', 'https://x.example/u/anthems.webp']
+  ]);
+});
+
+test('archived artwork: a past year printed on the poster does not drop a card that states its own date', () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const aiEvent = () => ({ title: 'FURBALL POOL PARTY', startDate: '2026-01-28', startTime: '12:00', __explicitSourceYears: { start: 2026 } });
+  const cardLines = ['FURBALL POOL PARTY', 'Wed Jan 27 • Noon – 7 PM • Mantamar', 'The biggest pool party of the week.'];
+  const pageDateContext = { month: 1, year: 2027, phrase: 'SATURDAY JANUARY 23, 2027' };
+  let kept;
+  const logs = withCapturedLogs(() => { kept = parser.normalizeAiEvent(aiEvent(), {}, { segmentCardLines: cardLines, segmentPageDateContext: pageDateContext }, null, null); });
+  assert.ok(kept, 'the record goes on; the card-date rule moves it');
+  assert.ok(logs.some(line => line.includes('Not dropping "FURBALL POOL PARTY" as archived')), logs.join('\n'));
+
+  const dropped = (htmlData) => { let out; withCapturedLogs(() => { out = parser.normalizeAiEvent(aiEvent(), {}, htmlData, null, null); }); return out; };
+  assert.equal(dropped(null), null, 'no card, no rescue');
+  assert.equal(dropped({ segmentCardLines: ['FURBALL POOL PARTY', 'The biggest pool party of the week.'], segmentPageDateContext: pageDateContext }), null, 'a card that states no date');
+  assert.equal(dropped({ segmentCardLines: ['FURBALL POOL PARTY', 'Wed Jan 28, 2026 • Noon – 7 PM'], segmentPageDateContext: pageDateContext }), null, 'the card states the archived year itself');
+  assert.equal(dropped({ segmentCardLines: cardLines, segmentPageDateContext: null }), null, 'no year to read the card\'s date in');
+  assert.equal(dropped({ segmentCardLines: ['FURBALL POOL PARTY', 'Wed Jun 9, 2027 • Noon – 7 PM'], segmentPageDateContext: pageDateContext }), null, 'more than an edition apart');
+});
+
+test('card clock: read only from the card\'s own date line, and used only when the artwork is another edition\'s', () => {
+  const parser = createParser();
+  const read = (lines) => { const found = parser.readCardDateLineClock(lines); return found ? [found.startMinutes, found.endMinutes] : null; };
+  assert.deepEqual(read(['Thursday, January 28 • 10 AM']), [600, null]);
+  assert.deepEqual(read(['Mon Jan 25 • 10PM–5AM • CC Slaughters']), [1320, 300]);
+  assert.deepEqual(read(['Sunday, January 24 • 3 PM – Midnight']), [900, 0]);
+  assert.deepEqual(read(['Sunday, Jan 31 • 11AM / 1PM']), [660, null], 'two seatings are not a range');
+  assert.equal(read(['Join us January 28 for a party, doors 9pm']), null, 'a sentence is not a date line');
+  assert.equal(read(['Tuesday, January 26 • 9:30 PM', 'Tuesday, January 26 • 10 PM']), null, 'two date lines that disagree decide nothing');
+  assert.equal(read(['A night out', 'Doors 9 PM']), null);
+
+  // This edition's flyer, one day off: the date moves, the flyer's clock stays.
+  const pageDateContext = { month: 1, year: 2027, phrase: 'SATURDAY JANUARY 23, 2027' };
+  const near = { title: 'X', startDate: new Date(Date.UTC(2027, 0, 26, 14, 0, 0)), _timezoneUnresolved: true };
+  withCapturedLogs(() => {
+    assert.equal(parser.applyCardStatedDateOverFlyerDate(near, ['FOAM POOL PARTY', 'Mon Jan 25 • Noon–6PM • Blue Chairs'], pageDateContext), true);
+  });
+  assert.equal(near.startDate.toISOString(), '2027-01-25T14:00:00.000Z');
+});
+
+test('ticket notices: the day the box office opens is no party\'s date and heads no window', () => {
+  const parser = createParser();
+  const kind = (line) => parser.describeTicketSaleDateLine(line);
+  assert.equal(kind('Christmas tickets on sale Sunday 1 November at 12pm UK time.'), 'date');
+  assert.equal(kind('Tickets go on sale from Dec 1'), 'date');
+  assert.equal(kind('Registration opens March 3'), 'date');
+  assert.equal(kind('Christmas Tickets - ON SALE SOON Friday 11 December'), 'notice');
+  assert.equal(kind('FURBALL Dec 31 — tickets on sale now'), '', 'a date before the phrase is the listing\'s');
+  assert.equal(kind('BEAR WEEK: registration opens soon — July 10–17'), '', 'the line names its party');
+  assert.equal(kind('Tickets on sale now'), '');
+  assert.equal(parser.isCompactEventLine('Christmas tickets on sale Sunday 1 November at 12pm UK time.'), false);
+  assert.equal(parser.isCompactEventLine('FURBALL Dec 31 — tickets on sale now'), true);
+
+  const html = `<body><p>Christmas tickets on sale Sunday 1 November at 12pm UK time.</p>
+    <h3>Two Tons Christmas Special</h3><p>Friday 11 December 2026 • 9 PM</p><p>Tinsel, turkey and three floors of music all night.</p>
+    <h3>New Year Belly Bash</h3><p>Thursday 31 December 2026 • 9 PM</p><p>See the year out with the biggest crowd in town.</p>
+    <p>Christmas tickets on sale Sunday 1 November at 12pm UK time.</p></body>`;
+  let segments;
+  withCapturedLogs(() => { segments = parser.buildFlatTextMultiEventSegments(html, { recordStats: false }); });
+  assert.deepEqual(segments.map(segment => segment.lines[0]), ['Two Tons Christmas Special', 'New Year Belly Bash']);
+});
+
+test('rate tables: one dated heading over three or more windows of differing prices is a tariff season, not an event', () => {
+  const parser = createParser();
+  for (const line of ['Weekday $150 | Weekend $285', 'Additional Guest: Weekday $40 | Weekend $50', '15 EUR']) assert.equal(parser.isPriceOnlyLine(line), true, line);
+  for (const line of ['$20 cover, bears and friends welcome all night long', 'SPRING | April 23 – May 21', 'Pool party']) assert.equal(parser.isPriceOnlyLine(line), false, line);
+
+  const window = (...lines) => ({ lines });
+  const table = [
+    window('SPRING | April 23 – May 21', 'Weekday $150 | Weekend $285'),
+    window('SPRING | April 23 – May 21', 'Weekday $120 | Weekend $240'),
+    window('SPRING | April 23 – May 21', 'Weekday $90 | Weekend $180'),
+    window('BEAR WEEKEND | June 5 – 7', 'A weekend of pool parties and dances')
+  ];
+  let kept;
+  const logs = withCapturedLogs(() => { kept = parser.dropRateTableSegments(table); });
+  assert.deepEqual(kept.map(segment => segment.lines[0]), ['BEAR WEEKEND | June 5 – 7']);
+  assert.ok(logs.some(line => line.includes('🪑 FURNITURE') && line.includes('rate table')), logs.join('\n'));
+
+  // An event repeated on its page repeats its price with it; two rooms are not a table.
+  const repeated = [1, 2, 3].map(() => window('FURBALL | Dec 31', '$40 advance | $50 door'));
+  assert.equal(parser.dropRateTableSegments(repeated).length, 3);
+  assert.equal(parser.dropRateTableSegments(table.slice(1)).length, 3, 'two windows of one heading stay');
+});
+
+test('poster evidence: a cited date is widened to the one poster line that holds it', () => {
+  const parser = createParser();
+  const poster = [{ url: 'a', text: 'DJ BIG PAPA\nFRI JAN 29 / 10 PM FURBALL GEAR NIGHT @ C.C. SLAUGHTERS\nSAT JAN 30 / 12 PM WET & WILD @ MANTAMAR' }];
+  assert.equal(parser.expandDateEvidenceToPosterLine('OCR_IMAGE_TEXT: "FRI JAN 29 / 10 PM"', poster), 'FRI JAN 29 / 10 PM FURBALL GEAR NIGHT @ C.C. SLAUGHTERS');
+  assert.equal(parser.expandDateEvidenceToPosterLine('JAN', poster), 'JAN', 'two lines hold it: no line is the evidence');
+  assert.equal(parser.expandDateEvidenceToPosterLine('SUN FEB 7', poster), 'SUN FEB 7', 'no line holds it');
+  assert.equal(parser.expandDateEvidenceToPosterLine('FRI JAN 29 / 10 PM', []), 'FRI JAN 29 / 10 PM');
+  const two = poster.concat([{ url: 'b', text: 'FRI JAN 29 / 10 PM BEARAOKE @ LA NOCHE' }]);
+  assert.equal(parser.expandDateEvidenceToPosterLine('FRI JAN 29 / 10 PM', two), 'FRI JAN 29 / 10 PM');
+});
+
+test('mentions: a record dated by a poster line that names another record of its source is that party\'s mention', () => {
+  const parser = createParser();
+  const at = (day, hour) => new Date(Date.UTC(2027, 0, day, hour, 0, 0));
+  const party = () => ({ title: 'FURBALL GEAR NIGHT', startDate: at(30, 4), _startDateEvidence: 'Friday, January 29 • 10 PM – 4 AM' });
+  const mention = (extra = {}) => Object.assign({
+    title: 'DJS', startDate: at(30, 3), _dateReadOffCard: true,
+    _startDateEvidence: 'FRI JAN 29 / 10 PM FURBALL GEAR NIGHT @ C.C. SLAUGHTERS'
+  }, extra);
+  const run = (events) => { const logs = withCapturedLogs(() => parser.dropMentionsOfSiblingEvents(events)); return { titles: events.map(event => event.title), logs }; };
+
+  const dropped = run([party(), mention(), { title: 'RED BALL', startDate: at(27, 4) }]);
+  assert.deepEqual(dropped.titles, ['FURBALL GEAR NIGHT', 'RED BALL'], 'the party stays, its mention goes');
+  assert.ok(dropped.logs.some(line => line.includes('🪞 MENTION: "DJS" dropped') && line.includes('names "FURBALL GEAR NIGHT"')), dropped.logs.join('\n'));
+
+  // Every fact is needed.
+  assert.equal(run([party(), mention({ _dateReadOffCard: undefined })]).titles.length, 2, 'the card states its own date');
+  assert.equal(run([mention(), { title: 'RED BALL', startDate: at(30, 4) }]).titles.length, 2, 'the line names no record of the source');
+  assert.equal(run([Object.assign(party(), { startDate: at(27, 4) }), mention()]).titles.length, 2, 'the named party is another night\'s');
+  assert.equal(run([party(), mention({ title: 'FURBALL GEAR NIGHT AFTERS', _startDateEvidence: 'FRI JAN 29 / 10 PM FURBALL GEAR NIGHT AFTERS @ C.C. SLAUGHTERS' })]).titles.length, 2, 'the line names the record itself');
+  assert.equal(run([party(), mention({ _startDateEvidence: 'FRI JAN 29 / 10 PM' })]).titles.length, 2, 'a bare date names nothing');
+  // Whole words: "RED BALL" is not inside "RED BALLOON", nor "ball" in "football".
+  const ball = { title: 'RED BALL', startDate: at(27, 4) };
+  assert.equal(run([ball, mention({ title: 'Talent', startDate: at(27, 4), _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALLOON SOCIAL @ THE PIER' })]).titles.length, 2);
+  assert.equal(run([ball, mention({ title: 'Talent', startDate: at(27, 4), _startDateEvidence: 'TUE JAN 26 / 10 PM RED BALL @ C.C. SLAUGHTERS' })]).titles.length, 1);
+});
+
+test('resized renditions: a "-WxH" suffix before a doubled extension is still the same picture', () => {
+  const parser = createParser();
+  assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster-300x200.jpg.webp?v=2'), 'https://x.example/u/poster.jpg.webp?v=2');
+  assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster-300x200.jpg'), 'https://x.example/u/poster.jpg');
+  assert.equal(parser.getResizedImageFilenameArea('https://x.example/u/poster-300x200.jpg.webp'), 60000);
+  assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster.jpg.webp'), '');
 });

@@ -5159,6 +5159,24 @@ class SharedCore {
             }
         }
 
+        // 1b. A filename that is nothing but Unicode code points —
+        //    "1f39f.svg", "1f57a-1f3fb.svg" — is an emoji drawn as an image:
+        //    the naming every emoji picture set uses, which a CMS swaps in
+        //    for the 🎟️ and 🕺🏻 typed into a card's text. beefdip.com/planned-events
+        //    (cached 2026-11-28): RED BALL has no poster, so the ticket
+        //    glyph beside "Included with Tag" was its window's only <img>
+        //    and shipped as the event's picture. The first code point must
+        //    sit in the emoji planes (1Fxxx) — or the path must name itself
+        //    an emoji directory — so "2026.png" and an opaque hex asset id
+        //    are left alone.
+        if (baseName && /^[0-9a-f]{4,5}(?:[-_][0-9a-f]{4,5})*$/.test(baseName) && /\.(?:svg|png)$/i.test(lastSegment)) {
+            const firstPoint = parseInt(baseName.split(/[-_]/)[0], 16);
+            const inEmojiDirectory = segments.slice(0, -1).some(segment => /^(?:tw)?emoji$/i.test(segment));
+            if ((firstPoint >= 0x1F000 && firstPoint <= 0x1FAFF) || inEmojiDirectory) {
+                return `filename "${lastSegment}" is an emoji glyph, not artwork`;
+            }
+        }
+
         // 2. Explicit sub-5px dimensions in the query string ("?w=1&h=1"). One
         //    is enough: nothing anybody would look at is served 4 pixels wide.
         for (const key of ['w', 'width', 'h', 'height']) {
@@ -10810,6 +10828,13 @@ Rules:
         // before the future-window filter judges any of them.
         if (aiWebParser && typeof aiWebParser.expandListedOccurrenceEvents === 'function') {
             aiWebParser.expandListedOccurrenceEvents(allEvents);
+        }
+        // A record dated by a line that names ANOTHER record of this
+        // source is that party's mention, not a party (see
+        // dropMentionsOfSiblingEvents). Here for the same reason as the
+        // tell below: every page's records must be in view.
+        if (aiWebParser && typeof aiWebParser.dropMentionsOfSiblingEvents === 'function') {
+            aiWebParser.dropMentionsOfSiblingEvents(allEvents);
         }
         // Roundup-tile tell (report-only, parser-derived): a multi-day
         // umbrella record whose own extracted text names >= 3 events this
@@ -27782,6 +27807,39 @@ Rules:
         return null;
     }
 
+    // TRUE when the record was read off the curated festival's own website
+    // (findCuratedFestivalBySourceHost — the host, and the curated path when
+    // the website has one), not matched through a batch umbrella.
+    isFestivalOwnSiteRecord(event, festival) {
+        const host = this.getFestivalSourceHost(event);
+        if (!host || !festival) return false;
+        const sourceUrl = event && typeof event._sourcePageUrl === 'string' ? event._sourcePageUrl : '';
+        const direct = this.findCuratedFestivalBySourceHost(host, sourceUrl);
+        return Boolean(direct && (direct === festival || (direct.key && direct.key === festival.key)));
+    }
+
+    // TRUE when a stated place carries no town of its own: a street line
+    // with at most one further part (a neighbourhood), a bare house number,
+    // or nothing but the record's own venue name — and no configured city
+    // besides `cityKey`.
+    addressNamesNoLocality(address, event, cityKey) {
+        const text = String(address || '').trim();
+        if (!text) return false;
+        // A house number written after its street ("C/ Joan Tarrida, 10")
+        // is part of the street line, not a part of its own.
+        const allParts = text.split(',').map(part => part.trim()).filter(Boolean);
+        const parts = allParts.filter(part => !/^\d{1,4}[a-z]?$/i.test(part));
+        if (parts.length >= 3) return false;
+        for (const key of Object.keys(this.cities || {})) {
+            if (key !== cityKey && this.textMentionsCity(text, key)) return false;
+        }
+        if (parts.length === 0) return true;
+        if (this.addressStatesStreet(text) || (parts.length === 1 && allParts.length === 2)) return true;
+        const place = this.normalizeIdentityText(text);
+        const bar = this.normalizeIdentityText(String((event && event.bar) || ''));
+        return parts.length === 1 && place.length >= 4 && bar.length >= 4 && (place.includes(bar) || bar.includes(place));
+    }
+
     // TRUE when the text names the configured city (key or any of its
     // patterns, whole-word, case-folded).
     textMentionsCity(text, cityKey) {
@@ -27864,8 +27922,25 @@ Rules:
         // NYC because Sydney is not a configured city and the aggregator
         // host had matched the umbrella). The address is the evidence; the
         // festival window is not.
+        // …but "does not name the festival's city" is not "names another
+        // place". On the festival's OWN website (the source host is the
+        // curated website itself — not an aggregator reached through an
+        // umbrella), a bare street line or the record's own venue name
+        // states no city at all: "MALECÓN 4, ZONA ROMÁNTICA", "Calle
+        // Rodolfo Gomez 111", "The TRYST" on beefdip.com, "bar Diamant
+        // Rouge" on Sugar Bear's own page — every refusal of run
+        // 20261128 was one of these, and each record was left with no city,
+        // no timezone (its clock stored as UTC, six hours off) and no
+        // calendar to be written to. Such a place inherits the city. A
+        // locality is still a locality: an address that names another
+        // configured city, runs to three comma parts (street, town,
+        // region), or is neither a street nor the venue is refused as
+        // before.
         const statedPlace = String(event.address || '').trim();
-        if (context.cityKey && cityIsBlank && statedPlace && !this.textMentionsCity(statedPlace, context.cityKey)) {
+        const placeNamesNoLocality = Boolean(statedPlace)
+            && this.isFestivalOwnSiteRecord(event, festival)
+            && this.addressNamesNoLocality(statedPlace, event, context.cityKey);
+        if (context.cityKey && cityIsBlank && statedPlace && !placeNamesNoLocality && !this.textMentionsCity(statedPlace, context.cityKey)) {
             console.log(`🎪 FESTIVAL: "${event.title || 'Unknown'}" NOT given city ${context.cityKey} from "${context.name}" — its own address "${statedPlace}" names another place`);
         } else if (context.cityKey && cityIsBlank) {
             event.city = context.cityKey;
@@ -32309,7 +32384,17 @@ Rules:
             && !this.haveContradictingPlaceEvidence(incoming, existing, newEvent, existingEvent)
             && (this.recordsShareLinkLineage(newEvent, existingEvent)
                 || this.namesHaveAffinity(newEvent, existingEvent)
-                || this.recordsShareEventBrand(newEvent, existingEvent)
+                // A brand two cards of ONE listing page both wear is the
+                // listing's: every row of a festival's own programme carries
+                // the festival (the rule recordsShareLinkLineage and
+                // recordsSharePromoter already follow). beefdip.com/planned-events,
+                // replayed 2026-11-28: "JUNGLE LUST – NEON BEACH PARTY" (Blue
+                // Chairs Beach) and "PAPA DIRK'S CIGAR SOCIAL" (Blue Chairs),
+                // two cards one after the other, same evening, no word in
+                // common — folded on the BeefDip brand alone and the beach
+                // party never shipped. Across two sources the brand still
+                // relates a pair, exactly as before.
+                || (this.recordsShareEventBrand(newEvent, existingEvent) && !this.recordsShareSourcePage(newEvent, existingEvent))
                 || this.recordsShareImageFile(newEvent, existingEvent))) {
             return 'place-exact-start';
         }
