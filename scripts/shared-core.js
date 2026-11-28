@@ -348,6 +348,18 @@ function urlPathCarriesAnyDateToken(parts, dateTokens) {
 }
 
 const IMAGE_MERGE_FIELDS = new Set(['image', 'imageVertical', 'imageHorizontal']);
+// An anything-goes clothing list (getDescriptionWithoutOpenWearLists): the
+// sentence opens by saying there is no dress rule, or it is a list that
+// closes on an open alternative. HINT is the cheap pre-test for both.
+const OPEN_WEAR_LIST_HINT = /\bno\s+(?:dress|clothing)\b|\bor\s+(?:nothing|whatever|anything)\b/i;
+const OPEN_WEAR_LIST_OPENER = /^\W*no\s+(?:dress\s*code|(?:dress|clothing)\s+(?:restrictions?|rules?|requirements?))\b/i;
+const OPEN_WEAR_LIST_CLOSER = /[,/]\s*(?:or\s+)?[^,/]*,?\s+or\s+(?:nothing|whatever|anything)(?:\s+(?:at\s+all|else|you\s+(?:like|want|feel|fancy)))?\W*$/i;
+// A start before this local hour belongs to the previous night's flyer
+// (getFlyerNightCandidates; the deck's shape report uses the same hour).
+const FLYER_NIGHT_AFTER_MIDNIGHT_HOUR = 6;
+// Full weekday names as a flyer prints them, indexed like Date#getUTCDay.
+const FLYER_NIGHT_WEEKDAY_PATTERNS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+    .map(name => new RegExp(`\\b${name}\\b`, 'i'));
 // Fields that hold a link to a PAGE (not an asset): two spellings of one page
 // are one value — see isSameLinkTarget.
 const LINK_IDENTITY_MERGE_FIELDS = new Set(['website', 'url', 'ticketUrl', 'instagram', 'facebook', 'gmaps']);
@@ -569,6 +581,16 @@ const SANITY_START_LONG_PAST_DAYS = 370;
 // 2026-10-18) flags; note the 9-day WHITE PARTY club night sits UNDER this
 // bound — a deterministic span rule cannot tell it from Bears Sitges Week.
 const SANITY_MAX_EVENT_DURATION_DAYS = 10;
+// PROGRAMME UMBRELLA (findProgrammeUmbrellaNights): a clocked row is the
+// umbrella of a run when it spans at least this many hours, no more than
+// this many days, and its own source lists at least this many of its
+// nights, on different days, under its name. Two nights under one name is
+// a weekend with a pre-party ("Bearsgiving 2026", run 20261128-053520);
+// a row years long is a slip the sanity flag reports ("Beer Bust",
+// 2020-11-22 → 2026-11-23, with four Beer Bust nights inside it).
+const PROGRAMME_UMBRELLA_MIN_HOURS = 48;
+const PROGRAMME_UMBRELLA_MAX_DAYS = 21;
+const PROGRAMME_UMBRELLA_MIN_NIGHTS = 3;
 // span-fully-past: how long after a span's END the review flag and the write
 // withhold engage. A recently-ended span is normal scrape churn — last
 // weekend's party still sitting on the venue page — and behaves like any
@@ -5137,6 +5159,24 @@ class SharedCore {
             }
         }
 
+        // 1b. A filename that is nothing but Unicode code points —
+        //    "1f39f.svg", "1f57a-1f3fb.svg" — is an emoji drawn as an image:
+        //    the naming every emoji picture set uses, which a CMS swaps in
+        //    for the 🎟️ and 🕺🏻 typed into a card's text. beefdip.com/planned-events
+        //    (cached 2026-11-28): RED BALL has no poster, so the ticket
+        //    glyph beside "Included with Tag" was its window's only <img>
+        //    and shipped as the event's picture. The first code point must
+        //    sit in the emoji planes (1Fxxx) — or the path must name itself
+        //    an emoji directory — so "2026.png" and an opaque hex asset id
+        //    are left alone.
+        if (baseName && /^[0-9a-f]{4,5}(?:[-_][0-9a-f]{4,5})*$/.test(baseName) && /\.(?:svg|png)$/i.test(lastSegment)) {
+            const firstPoint = parseInt(baseName.split(/[-_]/)[0], 16);
+            const inEmojiDirectory = segments.slice(0, -1).some(segment => /^(?:tw)?emoji$/i.test(segment));
+            if ((firstPoint >= 0x1F000 && firstPoint <= 0x1FAFF) || inEmojiDirectory) {
+                return `filename "${lastSegment}" is an emoji glyph, not artwork`;
+            }
+        }
+
         // 2. Explicit sub-5px dimensions in the query string ("?w=1&h=1"). One
         //    is enough: nothing anybody would look at is served 4 pixels wide.
         for (const key of ['w', 'width', 'h', 'height']) {
@@ -7742,6 +7782,123 @@ class SharedCore {
         this.ocrImageTextLookup = typeof lookup === 'function' ? lookup : null;
     }
 
+    // ── A flyer that prints this night's date ─────────────────────────────
+    // Owner notes, 2026-11 ("Is there a better image?" on Northern Bear
+    // Bash; the same on Camp Out): a recurring night is saved with the
+    // venue's standing artwork ("Last Saturday of Every Month"), and the
+    // month's own flyer ("Saturday NOV 28") is published later on the same
+    // page. No rung could tell the two apart, so the saved picture stuck
+    // (run 20261127-070004: CubScout, Meat Rack twice, Northern Bear Bash
+    // twice, SF Eagle Beer Bust twice, Booze Cruise).
+    //
+    // The printed date is the evidence: of two read flyers, the one whose
+    // every printed day is this event's own night is this night's flyer;
+    // the one that prints no such day is standing artwork or another
+    // night's. Fails closed on everything else: an unread side, both sides
+    // printing the night, a flyer that also prints other days (a programme,
+    // a festival pass), a printed year that is not the event's, two records
+    // that disagree about the night, or a dated flyer that names no word
+    // of the title, or fewer than the other (another party's flyer for the
+    // same night at the same bar).
+    //
+    // reader(text) → { years, months, monthDays } (the ai-web parser's
+    // readFlyerOcrDates). Injected like the lookup above; without one the
+    // rung never runs.
+    setFlyerDateReader(reader) {
+        this.flyerDateReader = typeof reader === 'function' ? reader : null;
+    }
+
+    // The local days a flyer for this record could print: the start's own
+    // day, and the day before when the start is after midnight (a 1 AM
+    // start belongs to the previous night's flyer). [] when undatable.
+    getFlyerNightCandidates(record) {
+        if (!record || typeof record !== 'object' || !record.startDate) return [];
+        const timezone = record.timezone || this.getCityTimezone(record.city) || null;
+        const millis = this.toEpochMillis(record.startDate);
+        if (millis === null) return [];
+        const read = (instant) => {
+            const key = this.normalizeEventDateLocal(new Date(instant).toISOString(), timezone) || '';
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+            if (!match) return null;
+            const year = parseInt(match[1], 10);
+            const month = parseInt(match[2], 10);
+            const day = parseInt(match[3], 10);
+            return { key, year, month, day, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
+        };
+        const first = read(millis);
+        if (!first) return [];
+        const out = [first];
+        const clock = record.isAllDay === true ? null : this.getLocalClockParts(record.startDate, timezone);
+        if (clock && clock.hour < FLYER_NIGHT_AFTER_MIDNIGHT_HOUR) {
+            const previous = read(millis - (24 * 60 * 60 * 1000));
+            if (previous) out.push(previous);
+        }
+        return out;
+    }
+
+    // TRUE when every day the flyer prints is one of `nights` and its year,
+    // if it prints one, is the night's. A later year beside a matching
+    // weekday is a title year ("PRECINCT LEATHER 2027 … SATURDAY NOVEMBER
+    // 28TH", held in 2026); an earlier year is an old flyer and never is.
+    flyerPrintsOnlyThisNight(stated, text, nights) {
+        if (!stated || !Array.isArray(stated.monthDays) || stated.monthDays.length === 0) return false;
+        const nightOf = (pair) => nights.find(night => night.month === pair.month && night.day === pair.day) || null;
+        if (!stated.monthDays.every(pair => nightOf(pair))) return false;
+        const years = Array.isArray(stated.years) ? stated.years : [];
+        if (years.length === 0 || nights.some(night => years.includes(night.year))) return true;
+        if (!years.every(year => nights.every(night => year > night.year))) return false;
+        return stated.monthDays.every(pair => FLYER_NIGHT_WEEKDAY_PATTERNS[nightOf(pair).weekday].test(text));
+    }
+
+    // { winner: 'a'|'b', reason } when exactly one of two read flyers is
+    // this night's own (see above); null otherwise.
+    resolveDatedFlyerOverUndated(valueA, valueB, context) {
+        if (typeof this.flyerDateReader !== 'function' || !context || !context.records
+            || !context.ocrTextByImageUrl || typeof context.ocrTextByImageUrl.get !== 'function') return null;
+        const textA = context.ocrTextByImageUrl.get(String(valueA).trim());
+        const textB = context.ocrTextByImageUrl.get(String(valueB).trim());
+        if (typeof textA !== 'string' || !textA.trim() || typeof textB !== 'string' || !textB.trim()) return null;
+        const nightsA = this.getFlyerNightCandidates(context.records.a);
+        const nightsB = this.getFlyerNightCandidates(context.records.b);
+        if (nightsA.length === 0 || nightsB.length === 0 || nightsA[0].key !== nightsB[0].key) return null;
+        let statedA;
+        let statedB;
+        try {
+            statedA = this.flyerDateReader(textA);
+            statedB = this.flyerDateReader(textB);
+        } catch (_) {
+            return null;
+        }
+        const printsNight = (stated) => Boolean(stated && Array.isArray(stated.monthDays)
+            && stated.monthDays.some(pair => nightsA.some(night => night.month === pair.month && night.day === pair.day)));
+        const onlyA = this.flyerPrintsOnlyThisNight(statedA, textA, nightsA);
+        const onlyB = this.flyerPrintsOnlyThisNight(statedB, textB, nightsA);
+        let winner = '';
+        if (onlyA && !printsNight(statedB)) winner = 'a';
+        else if (onlyB && !printsNight(statedA)) winner = 'b';
+        if (!winner) return null;
+        if (this.isAggregatorRecord(winner === 'a' ? context.records.a : context.records.b)) return null;
+        // The dated flyer has to be this party's: it names a word of the
+        // title that is not the venue's, and no fewer of them than the
+        // other flyer. Another party's flyer for the same night at the same
+        // bar names the bar and the date and nothing else of the title.
+        const venueKeys = (Array.isArray(context.barNames) ? context.barNames : [])
+            .concat([context.records.a && context.records.a.bar, context.records.b && context.records.b.bar])
+            .map(name => this.normalizeBarNameKey(name)).filter(Boolean);
+        const titleTokens = this.getCrossSourceTitleTokens(String(context.eventTitle || ''), venueKeys);
+        const named = (text) => {
+            const flyerWords = new Set(this.foldDiacritics(String(text || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+            return (Array.isArray(titleTokens) ? titleTokens : []).filter(token => flyerWords.has(token)).length;
+        };
+        const namedByWinner = named(winner === 'a' ? textA : textB);
+        if (namedByWinner === 0 || namedByWinner < named(winner === 'a' ? textB : textA)) return null;
+        const night = nightsA[0];
+        return {
+            winner,
+            reason: `this flyer prints the night's own date (${night.key}); the other prints no day of this night — standing artwork or another night's flyer`
+        };
+    }
+
     // ── The flyer look (owner 2026-11-09: "does the image have a fat man on
     // it?"; 2026-11-10: "keep some type of ... fat picture notices") ───────
     // One question to the vision model per dropped event's flyer: who is
@@ -9292,6 +9449,14 @@ Rules:
                     && (winnerScore >= 2 * loserScore || winnerScore - loserScore >= 500)) {
                     return { winner: scoreA > scoreB ? 'a' : 'b', reason: 'clearly higher-resolution image URL' };
                 }
+                // Last picture rung: of two read flyers, the one that prints
+                // this night's own date (resolveDatedFlyerOverUndated). Every
+                // rung above keeps its answer; this only speaks where the
+                // ladder had none and the saved picture stuck.
+                if (fieldName === 'image') {
+                    const datedFlyer = this.resolveDatedFlyerOverUndated(valueA, valueB, context);
+                    if (datedFlyer) return datedFlyer;
+                }
             }
         }
         // Emoji-stripped title twins are not a conflict: calendar titles
@@ -10663,6 +10828,13 @@ Rules:
         // before the future-window filter judges any of them.
         if (aiWebParser && typeof aiWebParser.expandListedOccurrenceEvents === 'function') {
             aiWebParser.expandListedOccurrenceEvents(allEvents);
+        }
+        // A record dated by a line that names ANOTHER record of this
+        // source is that party's mention, not a party (see
+        // dropMentionsOfSiblingEvents). Here for the same reason as the
+        // tell below: every page's records must be in view.
+        if (aiWebParser && typeof aiWebParser.dropMentionsOfSiblingEvents === 'function') {
+            aiWebParser.dropMentionsOfSiblingEvents(allEvents);
         }
         // Roundup-tile tell (report-only, parser-derived): a multi-day
         // umbrella record whose own extracted text names >= 3 events this
@@ -16866,6 +17038,13 @@ Rules:
             const hit = siteLineHits[siteTag];
             console.log(`🏷️ TAGS: "${title}" — ${siteTag} (${hit.keywords.join(', ')}) is named only in "${hit.line.slice(0, 120)}", a line this venue prints under ${TITLE_TOKEN_CORPUS_GENERIC_MIN_TITLES}+ different parties — the venue's line, not this event's; not a candidate`);
         }
+        // … and a tag word that sits only in an anything-goes clothing list.
+        const openListHits = machine.openListHits || {};
+        for (const openTag of Object.keys(openListHits)) {
+            if (machine.candidates.includes(openTag)) continue;
+            const hit = openListHits[openTag];
+            console.log(`🏷️ TAGS: "${title}" — ${openTag} (${hit.keywords.join(', ')}) is named only in "${hit.line.slice(0, 120)}", a clothing list that ends on anything goes — one option among any, not the night's theme`);
+        }
         let tags = [];
         if (machine.candidates.length > 0) {
             const describe = tag => {
@@ -17396,7 +17575,21 @@ Rules:
             // under many different parties (applyDescriptionChromeFlags): a
             // standing dress code is not this event's theme.
             const own = this.getDescriptionWithoutSiteLines(event);
-            const description = this.matchTagKeywords(own.text, tag);
+            // … and without an anything-goes clothing list ("your jock,
+            // leather, harness, or nothing at all"): see
+            // getDescriptionWithoutOpenWearLists.
+            const worn = this.getDescriptionWithoutOpenWearLists(own.text);
+            const description = this.matchTagKeywords(worn.text, tag);
+            if (worn.lists.length > 0) {
+                const inOpenLists = this.matchTagKeywords(worn.lists.join(' '), tag)
+                    .filter(keyword => !description.includes(keyword) && !title.includes(keyword));
+                if (inOpenLists.length > 0) {
+                    const line = worn.lists.find(list => this.matchTagKeywords(list, tag).length > 0) || '';
+                    // Only present when a clothing list was set aside.
+                    if (!result.openListHits) result.openListHits = {};
+                    result.openListHits[tag] = { keywords: inOpenLists, line };
+                }
+            }
             if (own.siteLines.length > 0) {
                 const inSiteLines = this.matchTagKeywords(own.siteLines.join(' '), tag)
                     .filter(keyword => !description.includes(keyword) && !title.includes(keyword));
@@ -17443,6 +17636,34 @@ Rules:
         result.candidates.sort();
         result.fromTitle.sort();
         return result;
+    }
+
+    // AN ANYTHING-GOES CLOTHING LIST NAMES NO THEME (owner, 2026-11-20, on
+    // Treasure Trail: "Why is this leather and not bear?"). "No Clothing
+    // Restrictions: Strip down to your jock, leather, harness, or nothing at
+    // all" confirmed leather, and "Suggested Dress: Sportswear, Classic
+    // Leather, Rubber, … Sneakers, Pile of rocks, or whatever" confirmed
+    // leather, kink and underwear for one party: the model quotes the word,
+    // the word is in the text, and every gate passes. The sentence itself
+    // says the word is one option among any: it opens by saying there is no
+    // dress rule, or its list closes on "or nothing", "or whatever", "or
+    // anything". Such a sentence is read out of the tag scan, exactly like a
+    // venue's standing line; a dress code that asks for something ("leather
+    // encouraged") is not this and still reaches the AI.
+    //
+    // { text, lists }: the description without those sentences, and the
+    // sentences. A sentence the scan cannot split is left alone.
+    getDescriptionWithoutOpenWearLists(description) {
+        const source = String(description || '');
+        if (!source || !OPEN_WEAR_LIST_HINT.test(source)) return { text: source, lists: [] };
+        const kept = [];
+        const lists = [];
+        for (const sentence of this.splitDescriptionSentences(source)) {
+            if (OPEN_WEAR_LIST_OPENER.test(sentence.text) || OPEN_WEAR_LIST_CLOSER.test(sentence.text)) lists.push(sentence.text);
+            else kept.push(sentence.text);
+        }
+        if (lists.length === 0) return { text: source, lists: [] };
+        return { text: kept.join(' '), lists };
     }
 
     // The phrase in the event's title that states a tag outright (the
@@ -27125,6 +27346,10 @@ Rules:
             // also suppress the website's curated banner via its name-collision
             // guard.
             !SharedCore.isCuratedFestivalUmbrella(event) &&
+            // A run's own umbrella row whose nights the same source lists
+            // one by one (findProgrammeUmbrellaNights): the nights are the
+            // events, the row is a week-long block across them.
+            !SharedCore.isProgrammeUmbrella(event) &&
             !SharedCore.hasJunkTitleSanityFlag(event));
     }
 
@@ -27193,6 +27418,7 @@ Rules:
             '_sanityFlags',
             '_original',
             '_festivalMatch',
+            '_programmeUmbrella',
             '_festivalContext',
             '_pastSpanWithheld',
             '_pastCreateWithheld',
@@ -27285,6 +27511,7 @@ Rules:
         if (event._slotYield) return `WITHHELD (${event._slotYield.cadence} night yields the slot to "${event._slotYield.to}")`;
         if (SharedCore.isSeriesCoveredOccurrence(event)) return 'WITHHELD (occurrence covered by saved series — SERIES MATCH)';
         if (SharedCore.isCuratedFestivalUmbrella(event)) return 'WITHHELD (matches curated festival — curated dataset renders it)';
+        if (SharedCore.isProgrammeUmbrella(event)) return `WITHHELD (${event._programmeUmbrella.reason || 'the umbrella row of a run whose nights are listed one by one'})`;
         if (SharedCore.hasJunkTitleSanityFlag(event)) return 'WITHHELD (junk title)';
         if (event._mergeNoOp === true) {
             return SharedCore.isOverrideCreate(event)
@@ -27580,6 +27807,39 @@ Rules:
         return null;
     }
 
+    // TRUE when the record was read off the curated festival's own website
+    // (findCuratedFestivalBySourceHost — the host, and the curated path when
+    // the website has one), not matched through a batch umbrella.
+    isFestivalOwnSiteRecord(event, festival) {
+        const host = this.getFestivalSourceHost(event);
+        if (!host || !festival) return false;
+        const sourceUrl = event && typeof event._sourcePageUrl === 'string' ? event._sourcePageUrl : '';
+        const direct = this.findCuratedFestivalBySourceHost(host, sourceUrl);
+        return Boolean(direct && (direct === festival || (direct.key && direct.key === festival.key)));
+    }
+
+    // TRUE when a stated place carries no town of its own: a street line
+    // with at most one further part (a neighbourhood), a bare house number,
+    // or nothing but the record's own venue name — and no configured city
+    // besides `cityKey`.
+    addressNamesNoLocality(address, event, cityKey) {
+        const text = String(address || '').trim();
+        if (!text) return false;
+        // A house number written after its street ("C/ Joan Tarrida, 10")
+        // is part of the street line, not a part of its own.
+        const allParts = text.split(',').map(part => part.trim()).filter(Boolean);
+        const parts = allParts.filter(part => !/^\d{1,4}[a-z]?$/i.test(part));
+        if (parts.length >= 3) return false;
+        for (const key of Object.keys(this.cities || {})) {
+            if (key !== cityKey && this.textMentionsCity(text, key)) return false;
+        }
+        if (parts.length === 0) return true;
+        if (this.addressStatesStreet(text) || (parts.length === 1 && allParts.length === 2)) return true;
+        const place = this.normalizeIdentityText(text);
+        const bar = this.normalizeIdentityText(String((event && event.bar) || ''));
+        return parts.length === 1 && place.length >= 4 && bar.length >= 4 && (place.includes(bar) || bar.includes(place));
+    }
+
     // TRUE when the text names the configured city (key or any of its
     // patterns, whole-word, case-folded).
     textMentionsCity(text, cityKey) {
@@ -27662,8 +27922,25 @@ Rules:
         // NYC because Sydney is not a configured city and the aggregator
         // host had matched the umbrella). The address is the evidence; the
         // festival window is not.
+        // …but "does not name the festival's city" is not "names another
+        // place". On the festival's OWN website (the source host is the
+        // curated website itself — not an aggregator reached through an
+        // umbrella), a bare street line or the record's own venue name
+        // states no city at all: "MALECÓN 4, ZONA ROMÁNTICA", "Calle
+        // Rodolfo Gomez 111", "The TRYST" on beefdip.com, "bar Diamant
+        // Rouge" on Sugar Bear's own page — every refusal of run
+        // 20261128 was one of these, and each record was left with no city,
+        // no timezone (its clock stored as UTC, six hours off) and no
+        // calendar to be written to. Such a place inherits the city. A
+        // locality is still a locality: an address that names another
+        // configured city, runs to three comma parts (street, town,
+        // region), or is neither a street nor the venue is refused as
+        // before.
         const statedPlace = String(event.address || '').trim();
-        if (context.cityKey && cityIsBlank && statedPlace && !this.textMentionsCity(statedPlace, context.cityKey)) {
+        const placeNamesNoLocality = Boolean(statedPlace)
+            && this.isFestivalOwnSiteRecord(event, festival)
+            && this.addressNamesNoLocality(statedPlace, event, context.cityKey);
+        if (context.cityKey && cityIsBlank && statedPlace && !placeNamesNoLocality && !this.textMentionsCity(statedPlace, context.cityKey)) {
             console.log(`🎪 FESTIVAL: "${event.title || 'Unknown'}" NOT given city ${context.cityKey} from "${context.name}" — its own address "${statedPlace}" names another place`);
         } else if (context.cityKey && cityIsBlank) {
             event.city = context.cityKey;
@@ -27757,6 +28034,72 @@ Rules:
     // gate, the disposition label, and the adapters' labeling never disagree.
     static isCuratedFestivalUmbrella(event) {
         return Boolean(event && typeof event === 'object' && event._festivalMatch);
+    }
+
+    // A record stamped as the umbrella row of a run whose nights the same
+    // source lists one by one (_programmeUmbrella, set in
+    // prepareEventsForCalendar).
+    static isProgrammeUmbrella(event) {
+        return Boolean(event && typeof event === 'object' && event._programmeUmbrella && typeof event._programmeUmbrella === 'object');
+    }
+
+    // PROGRAMME UMBRELLA: the nights a source lists one by one under the
+    // name of its own multi-day row, or null. thebearcalendar.com's feed
+    // (run 20261128-053520) carries "Bearadise IBFF Bear Week 2027" as one
+    // clocked row, 2027-01-22 16:00 → 2027-01-31 23:30 at Majahuitas for
+    // $225 — the clock, place and price of the week's one beach day — and,
+    // beside it, nine rows of the week's own nights ("Bearadise Pool Party:
+    // IBFF Bear Week 2027", "Bearadise Love Boat: …"). Saved, the row is a
+    // 247-hour party lying across every one of them. The same doctrine as
+    // the curated-festival umbrella: the scraper contributes parties,
+    // never umbrellas — here the source itself, not the curated dataset,
+    // says which is which.
+    //
+    // A night belongs to the row when it comes from the same site and
+    // city, starts inside the row's span, lasts under a day, and carries
+    // the row's name: at least two of the row's words, all of them but
+    // one, and a word of its own ("Pool Party", "Love Boat") — a copy of
+    // the row is a duplicate, not a night. Years are no part of a name.
+    // Whole-day rows are banners, a calendar shape of their own, and are
+    // never judged; so is any row the curated dataset already answers for.
+    findProgrammeUmbrellaNights(event, events) {
+        if (!event || typeof event !== 'object' || !Array.isArray(events)) return null;
+        if (SharedCore.isWholeDayEvent(event)) return null;
+        const startMs = this.toEpochMillis(event.startDate);
+        const endMs = this.toEpochMillis(event.endDate);
+        if (startMs === null || endMs === null) return null;
+        const span = endMs - startMs;
+        const hour = 60 * 60 * 1000;
+        if (span < PROGRAMME_UMBRELLA_MIN_HOURS * hour || span > PROGRAMME_UMBRELLA_MAX_DAYS * 24 * hour) return null;
+        const host = this.getFestivalSourceHost(event);
+        if (!host) return null;
+        const city = String(event.city || '').trim().toLowerCase();
+        const words = (title) => new Set(this.decodeBasicHtmlEntities(String(title || '')).toLowerCase()
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .split(' ')
+            .filter(word => word.length >= 3));
+        const own = words(event.title);
+        if (own.size < 2) return null;
+        const nights = new Map();
+        for (const other of events) {
+            if (!other || other === event || typeof other !== 'object') continue;
+            if (this.getFestivalSourceHost(other) !== host) continue;
+            if (String(other.city || '').trim().toLowerCase() !== city) continue;
+            const otherStart = this.toEpochMillis(other.startDate);
+            if (otherStart === null || otherStart < startMs - 6 * hour || otherStart > endMs) continue;
+            const otherEnd = this.toEpochMillis(other.endDate);
+            if (otherEnd !== null && otherEnd - otherStart >= 24 * hour) continue;
+            const theirs = words(other.title);
+            let shared = 0;
+            for (const word of own) if (theirs.has(word)) shared += 1;
+            if (shared < 2 || shared < own.size - 1 || theirs.size <= shared) continue;
+            const day = this.getEventLocalDayKey(other) || new Date(otherStart).toISOString().slice(0, 10);
+            if (!nights.has(day)) nights.set(day, String(other.title || ''));
+        }
+        if (nights.size < PROGRAMME_UMBRELLA_MIN_NIGHTS) return null;
+        const days = Array.from(nights.keys()).sort();
+        return { host, days, titles: days.map(day => nights.get(day)) };
     }
 
     // Scriptable identifiers look like `<calendarUUID>:<icsUid>` — the suffix
@@ -28939,6 +29282,36 @@ Rules:
                 console.log(`🎪 FESTIVAL: "${event.title || 'Unknown'}" is the curated festival "${umbrellaFestival.name}" itself — never matched against the calendar (an umbrella anchors no saved party); write withheld (curated dataset renders it)`);
                 this.reportCuratedFestivalDrift(umbrellaEntry, umbrellaFestival);
                 analyzedEvents.push(umbrellaEntry);
+                continue;
+            }
+
+            // PROGRAMME UMBRELLA, BEFORE THE MATCH: a clocked multi-day row
+            // whose own source lists its nights one by one
+            // (findProgrammeUmbrellaNights). Like the curated umbrella it
+            // anchors no saved party: analyzed as a stand-alone NEW record
+            // the execution gate withholds, out of slot precedence and
+            // overlap findings. A saved copy of the row is left exactly as
+            // it is — removing it is the owner's call.
+            const programmeNights = this.findProgrammeUmbrellaNights(event, events);
+            if (programmeNights) {
+                const count = programmeNights.days.length;
+                const sample = programmeNights.titles.slice(0, 2).map(title => `"${title}"`).join(', ');
+                const programmeEntry = await this.buildAnalyzedCalendarEvent(event, {
+                    action: 'new',
+                    reason: `the umbrella row of a run whose ${count} nights ${programmeNights.host} lists one by one — never matched against the calendar, write withheld`
+                }, calendarAdapter, config);
+                if (event._festivalContext && !programmeEntry._festivalContext) {
+                    programmeEntry._festivalContext = event._festivalContext;
+                }
+                programmeEntry._programmeUmbrella = {
+                    host: programmeNights.host,
+                    nights: count,
+                    days: programmeNights.days,
+                    titles: programmeNights.titles.slice(0, 5),
+                    reason: `the umbrella row of a run — ${programmeNights.host} lists ${count} of its nights one by one`
+                };
+                console.log(`🎪 PROGRAMME: "${event.title || 'Unknown'}" is the umbrella row of a run — ${programmeNights.host} lists ${count} of its nights one by one (${sample}${count > 2 ? ', …' : ''}), ${programmeNights.days[0]} to ${programmeNights.days[count - 1]}; never matched against the calendar, write withheld (the nights are the events)`);
+                analyzedEvents.push(programmeEntry);
                 continue;
             }
 
@@ -32011,7 +32384,17 @@ Rules:
             && !this.haveContradictingPlaceEvidence(incoming, existing, newEvent, existingEvent)
             && (this.recordsShareLinkLineage(newEvent, existingEvent)
                 || this.namesHaveAffinity(newEvent, existingEvent)
-                || this.recordsShareEventBrand(newEvent, existingEvent)
+                // A brand two cards of ONE listing page both wear is the
+                // listing's: every row of a festival's own programme carries
+                // the festival (the rule recordsShareLinkLineage and
+                // recordsSharePromoter already follow). beefdip.com/planned-events,
+                // replayed 2026-11-28: "JUNGLE LUST – NEON BEACH PARTY" (Blue
+                // Chairs Beach) and "PAPA DIRK'S CIGAR SOCIAL" (Blue Chairs),
+                // two cards one after the other, same evening, no word in
+                // common — folded on the BeefDip brand alone and the beach
+                // party never shipped. Across two sources the brand still
+                // relates a pair, exactly as before.
+                || (this.recordsShareEventBrand(newEvent, existingEvent) && !this.recordsShareSourcePage(newEvent, existingEvent))
                 || this.recordsShareImageFile(newEvent, existingEvent))) {
             return 'place-exact-start';
         }

@@ -9699,7 +9699,10 @@ test('outage: a replayed failure note is never the second strike', async () => {
   };
   const core = deadEndCore();
   const key = core.getUrlDedupeKey(cityUrl);
-  const store = { [key]: { firstSeen: '2026-09-27T15:13:08.649Z', lastSeen: '2026-09-27T15:13:08.649Z', misses: 1, capability: SharedCore.DEAD_END_CAPABILITY } };
+  // A day-old note: a fixed date here aged out of the store and failed the
+  // test from 2026-11-27 on.
+  const seen = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const store = { [key]: { firstSeen: seen, lastSeen: seen, misses: 1, capability: SharedCore.DEAD_END_CAPABILITY } };
   const results = await core.processEvents(deadEndConfig({ store }), harness.httpAdapter, createDisplayAdapterStub(), harness.parsers);
   assert.equal(results.deadEndStore[key].misses, 1, 'reading the note back attempted nothing and confirms nothing');
 });
@@ -35063,4 +35066,265 @@ test('special edition: what is not one stays two events', () => {
   const merged = core.foldSpecialEdition(same);
   assert.equal(SharedCore.toEpochMillis(merged.endDate), Date.parse('2027-01-18T02:00:00.000Z'));
   assert.deepEqual(merged._specialEditionOf, { title: 'SUNDAY BEER BUST', cadence: 'FREQ=WEEKLY;BYDAY=SU', tookClock: false });
+});
+
+// ── A flyer that prints this night's date (owner notes 2026-11) ───────────
+// Run 20261127-070004: a recurring night saved with the venue's standing
+// artwork kept it against the month's own flyer on eight merges, because no
+// rung could tell the two apart and the saved picture is sticky.
+const datedFlyerMerge = async (texts, overrides = {}) => {
+  const { readFlyerOcrDates } = require('./parsers/ai-web-parser');
+  const core = createCore();
+  core.setOcrImageTextLookup(async (url) => texts[url] || '');
+  core.setFlyerDateReader(readFlyerOcrDates);
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const scraped = {
+    title: 'NORTHERN BEAR BASH',
+    bar: 'Black Eagle',
+    startDate: new Date('2026-11-29T02:00:00.000Z'),
+    endDate: new Date('2026-11-29T07:00:00.000Z'),
+    timezone: 'America/Toronto',
+    image: fresh,
+    city: 'toronto',
+    source: 'ai-web',
+    _fieldPriorities: core.getResolvedFieldPriorities({}),
+    _parserConfig: { ai: { provider: 'ollama', endpoint: 'http://ai.example/api/generate', model: 'test-model' } },
+    ...(overrides.scraped || {})
+  };
+  const existing = {
+    title: 'NORTHERN BEAR BASH',
+    startDate: new Date('2026-11-29T02:00:00.000Z'),
+    endDate: new Date('2026-11-29T07:00:00.000Z'),
+    url: '',
+    notes: [`image: ${saved}`, 'bar: Black Eagle', 'timezone: America/Toronto'].join('\n'),
+    ...(overrides.existing || {})
+  };
+  const adapter = buildArbitrationAdapter({ image: { pick: 'scraped', value: fresh } });
+  const finalEvent = await core.createFinalEventObject(existing, scraped, { httpAdapter: adapter });
+  return { image: finalEvent.image, saved, fresh, aiCalls: adapter.calls.length };
+};
+const GENERIC_FLYER = 'Last Saturday of Every Month 9pm - Close northern BEAR BASH BLACK EAGLE';
+const NIGHT_FLYER = 'Saturday NOV 28 457 Church St. Starts at 9pm northern BEAR BASH DJ Mark Falco BLACK EAGLE';
+
+test("dated flyer: the month's own flyer replaces the saved standing artwork", async () => {
+  const merged = await datedFlyerMerge({
+    'https://bar.example/uploads/night-generic.jpg': GENERIC_FLYER,
+    'https://bar.example/uploads/night-11-28.jpg': NIGHT_FLYER
+  });
+  assert.equal(merged.image, merged.fresh, "the flyer that prints the night's date wins");
+  assert.equal(merged.aiCalls, 0, 'decided by the printed date, never by the AI');
+});
+
+test('dated flyer: the saved picture stays when the evidence is missing or mixed', async () => {
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const cases = [
+    ['the scraped picture was never read', { [saved]: GENERIC_FLYER }],
+    ['neither flyer prints a day', { [saved]: GENERIC_FLYER, [fresh]: 'northern BEAR BASH every month BLACK EAGLE' }],
+    ['both flyers print the night', { [saved]: `${GENERIC_FLYER} NOV 28`, [fresh]: NIGHT_FLYER }],
+    ["the scraped flyer prints another night", { [saved]: GENERIC_FLYER, [fresh]: 'Saturday OCT 31 northern BEAR BASH BLACK EAGLE' }],
+    ["the scraped flyer is last year's (same day, older year)", { [saved]: GENERIC_FLYER, [fresh]: 'Saturday NOV 28 2020 northern BEAR BASH BLACK EAGLE' }],
+    ['the scraped flyer is a programme of several nights', { [saved]: GENERIC_FLYER, [fresh]: 'northern BEAR BASH OCT 31 NOV 28 DEC 26 BLACK EAGLE' }],
+    ["the scraped flyer is another party's for the same night", { [saved]: GENERIC_FLYER, [fresh]: 'OPEN STAGE GOGO COMPETITION Saturday NOV 28 BLACK EAGLE 457 Church St' }]
+  ];
+  for (const [label, texts] of cases) {
+    const merged = await datedFlyerMerge(texts);
+    assert.equal(merged.image, merged.saved, label);
+  }
+});
+
+test('dated flyer: an after-midnight start belongs to the night before, and a title year is not the flyer year', async () => {
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  // 1 AM on the 29th local: the flyer for the night of the 28th is its own.
+  const late = await datedFlyerMerge({ [saved]: GENERIC_FLYER, [fresh]: NIGHT_FLYER }, {
+    scraped: { startDate: new Date('2026-11-29T06:00:00.000Z'), endDate: new Date('2026-11-29T09:00:00.000Z') },
+    existing: { startDate: new Date('2026-11-29T06:00:00.000Z'), endDate: new Date('2026-11-29T09:00:00.000Z') }
+  });
+  assert.equal(late.image, late.fresh, 'a 1 AM start reads the previous night\'s flyer as its own');
+  // "BEAR BASH 2027" held in November 2026: the weekday settles the year.
+  const titled = await datedFlyerMerge({
+    [saved]: 'northern BEAR BASH 2027',
+    [fresh]: 'northern BEAR BASH 2027 SATURDAY NOVEMBER 28TH Doors Open 9PM'
+  });
+  assert.equal(titled.image, titled.fresh, 'a later year beside the matching weekday is a title year');
+  const wrongDay = await datedFlyerMerge({
+    [saved]: 'northern BEAR BASH 2027',
+    [fresh]: 'northern BEAR BASH 2027 SUNDAY NOVEMBER 28TH Doors Open 9PM'
+  });
+  assert.equal(wrongDay.image, wrongDay.saved, 'a later year whose weekday is not this night\'s is next year\'s flyer');
+});
+
+test('dated flyer: the rung is the last picture rung, and silent without the reader', async () => {
+  const core = createCore();
+  const saved = 'https://bar.example/uploads/night-generic.jpg';
+  const fresh = 'https://bar.example/uploads/night-11-28.jpg';
+  const record = { title: 'NORTHERN BEAR BASH', bar: 'Black Eagle', startDate: '2026-11-29T02:00:00.000Z', timezone: 'America/Toronto' };
+  const context = {
+    eventTitle: 'NORTHERN BEAR BASH', barNames: ['Black Eagle'], sideLabels: { a: 'calendar', b: 'scraped' },
+    records: { a: { ...record, image: saved }, b: { ...record, image: fresh } },
+    ocrTextByImageUrl: new Map([[saved, GENERIC_FLYER], [fresh, NIGHT_FLYER]])
+  };
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, context), null, 'no reader, no rung');
+  core.setFlyerDateReader(require('./parsers/ai-web-parser').readFlyerOcrDates);
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, context).winner, 'b');
+  assert.equal(core.resolveConflictDeterministically('image', fresh, saved, {
+    ...context, records: { a: context.records.b, b: context.records.a }
+  }).winner, 'a', 'a saved dated flyer is kept against scraped standing artwork');
+  assert.equal(core.resolveConflictDeterministically('imageVertical', saved, fresh, context), null, 'the primary picture only');
+  // Two records that disagree about the night: no witness.
+  assert.equal(core.resolveConflictDeterministically('image', saved, fresh, {
+    ...context, records: { a: { ...context.records.a, startDate: '2026-11-22T02:00:00.000Z' }, b: context.records.b }
+  }), null);
+});
+
+// ── An anything-goes clothing list names no theme (owner, 2026-11-20: "Why is this leather and not bear?") ──
+
+test('tags: a word that sits only in an anything-goes clothing list is not a candidate; a dress code that asks for it still is', async () => {
+  const core = createCore();
+  const trail = { title: 'Treasure Trail Seattle - Deep Woods', bar: 'Massive', city: 'seattle', description: 'Venture into the Deep Woods with Bearracuda. No Clothing Restrictions: Strip down to your jock, leather, harness, or nothing at all. Clothes check is available.' };
+  const machine = core.collectMachineEventTags(trail);
+  assert.deepEqual(machine.candidates, []);
+  assert.deepEqual(machine.openListHits.leather.keywords, ['leather', 'harness']);
+
+  // The model would say yes; it is never asked, and the log names the line.
+  const adapter = buildTagAwareAdapter({ verdict: 'bear', reason: 'a Bearracuda party' }, { leather: { applies: true, eventEvidence: ['leather'], reason: 'leather is listed' } });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let decision;
+  try {
+    decision = await core.attachEventTagsToBearDecision({ result: 'bear', provenance: 'ai: a Bearracuda party' }, trail, bearCheckConfig('enforce'), adapter);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.deepEqual(decision.tags || [], []);
+  assert.equal(adapter.calls.some(call => /^Tag: leather$/m.test(String(call.prompt || ''))), false);
+  assert.ok(logs.some(text => text.includes('leather (leather, harness) is named only in "No Clothing Restrictions: Strip down to your jock, leather, harness, or nothing at all."') && text.includes('anything goes')), logs.join('\n'));
+
+  // A list that closes on "or whatever" is the same list.
+  const grunt = core.collectMachineEventTags({ title: 'GRUNT', description: 'We like em BIG. Suggested Dress: Sportswear, Classic Leather, Rubber, Boots, Jockstrap, Sneakers, Pile of rocks, or whatever. Free coat check.' });
+  assert.deepEqual(grunt.candidates, []);
+
+  // The word is also said outside the list, or in the title: still a question.
+  assert.deepEqual(core.collectMachineEventTags({ title: 'Deep Woods', description: 'A leather night in the woods. No dress code: jock, leather, harness, or nothing at all.' }).candidates, ['leather']);
+  assert.deepEqual(core.collectMachineEventTags({ title: 'Leather Woods', description: 'No dress code: jock, leather, harness, or nothing at all.' }).candidates, ['leather']);
+
+  // A dress code that asks for something is not an anything-goes list.
+  for (const description of [
+    'Leather and fetish gear encouraged, but not required.',
+    'Dress code: leather, rubber or uniform.',
+    'Wear leather or nothing.',
+    'Jockstraps encouraged!'
+  ]) {
+    assert.deepEqual(core.getDescriptionWithoutOpenWearLists(description).lists, [], description);
+  }
+});
+
+test('programme umbrella: a clocked week row whose nights its own source lists one by one is withheld and never matched; the nights are proposed (thebearcalendar.com\'s "Bearadise IBFF Bear Week 2027", 247 hours at one beach club)', async () => {
+  const core = createFestivalCore();
+  const feed = { _venueSitePageHost: 'thebearcalendar.com', _sourcePageUrl: 'https://thebearcalendar.com/', source: 'ai-web', isBearEvent: true, city: 'pv', timezone: 'America/Mexico_City' };
+  const week = () => ({ ...feed, title: 'Bearadise IBFF Bear Week 2037', startDate: '2037-01-22T22:00:00.000Z', endDate: '2037-02-01T05:30:00.000Z', bar: 'Majahuitas', cover: '$225' });
+  const night = (title, day, bar = 'Cheeky Pool Club') => ({ ...feed, title, startDate: `${day}T19:00:00.000Z`, endDate: `${day}T23:00:00.000Z`, bar });
+  const nights = () => [
+    night('Bearadise Welcome Pool Party: IBFF Bear Week 2037', '2037-01-22'),
+    night('Bearadise Pool Party: IBFF Bear Week 2037', '2037-01-23'),
+    night('Bearadise Love Boat: IBFF Bear Week 2037', '2037-01-25', 'Majahuitas Beach Club'),
+    night('Bear Party Bus: IBFF Bear Week 2037', '2037-01-27', 'Zona Romantica')
+  ];
+  const saved = { title: 'Bearadise IBFF Bear Week 2037', startDate: '2037-01-22T22:00:00.000Z', endDate: '2037-02-01T05:30:00.000Z', bar: 'Majahuitas', city: 'pv', timezone: 'America/Mexico_City', identifier: 'cal:WEEK', notes: '' };
+  const adapter = buildFestivalPrepAdapter([saved]);
+  const row = week();
+  const batch = [row, ...nights()];
+  const found = core.findProgrammeUmbrellaNights(row, batch);
+  assert.deepEqual(found && found.days, ['2037-01-22', '2037-01-23', '2037-01-25', '2037-01-27']);
+  const { result: analyzed, logs } = await withLogsAsync(() => core.prepareEventsForCalendar(batch, adapter, {}));
+  assert.equal(analyzed.length, 5);
+  const umbrella = analyzed.find(entry => entry.title === 'Bearadise IBFF Bear Week 2037');
+  assert.equal(umbrella._action, 'new', 'never a merge into the saved copy');
+  assert.equal(umbrella._programmeUmbrella.nights, 4);
+  assert.equal(SharedCore.isProgrammeUmbrella(umbrella), true);
+  assert.equal(SharedCore.describeExecutionDisposition(umbrella), 'WITHHELD (the umbrella row of a run — thebearcalendar.com lists 4 of its nights one by one)');
+  assert.equal(adapter.calls.filter(call => call.title === 'Bearadise IBFF Bear Week 2037').length, 0, 'the calendar is not asked about the row');
+  const writable = SharedCore.filterEventsForExecution(analyzed);
+  assert.equal(writable.length, 4, 'the four nights');
+  assert.ok(!writable.includes(umbrella), 'the row is withheld');
+  assert.deepEqual(SharedCore.filterEventsForExecution([umbrella], { offeringToOwner: true }), [], 'and is no deck card');
+  assert.ok(logs.some(line => line.includes('🎪 PROGRAMME: "Bearadise IBFF Bear Week 2037" is the umbrella row of a run — thebearcalendar.com lists 4 of its nights one by one')), logs.join('\n'));
+
+  // What the rule leaves alone.
+  const two = [week(), ...nights().slice(0, 2)];
+  assert.equal(core.findProgrammeUmbrellaNights(two[0], two), null, 'two named nights are a weekend with a pre-party');
+  const elsewhere = [week(), ...nights().map(entry => ({ ...entry, _venueSitePageHost: 'bearadisemx.com', _sourcePageUrl: 'https://bearadisemx.com/' }))];
+  assert.equal(core.findProgrammeUmbrellaNights(elsewhere[0], elsewhere), null, 'another site\'s nights say nothing about this site\'s row');
+  const sameDay = [week(), ...nights().map(entry => ({ ...entry, startDate: '2037-01-23T19:00:00.000Z', endDate: '2037-01-23T23:00:00.000Z' }))];
+  assert.equal(core.findProgrammeUmbrellaNights(sameDay[0], sameDay), null, 'four rows on one day are one day');
+  const years = [{ ...week(), title: 'Beer Bust', startDate: '2031-11-22T22:00:00.000Z', endDate: '2037-11-23T02:00:00.000Z' }, night('Sunday Beer Bust', '2037-01-22'), night('Bear Beer Bust', '2037-01-23'), night('Beer Bust Finale', '2037-01-25')];
+  assert.equal(core.findProgrammeUmbrellaNights(years[0], years), null, 'a row years long is a slip, not a week');
+  const weekend = [{ ...week(), endDate: '2037-01-24T05:30:00.000Z' }, ...nights()];
+  assert.equal(core.findProgrammeUmbrellaNights(weekend[0], weekend), null, 'under two days is a long night');
+  const banner = [{ ...week(), startDate: '2037-01-22', endDate: '2037-02-01', isAllDay: true, _wholeDay: true }, ...nights()];
+  if (SharedCore.isWholeDayEvent(banner[0])) assert.equal(core.findProgrammeUmbrellaNights(banner[0], banner), null, 'a whole-day banner is a calendar shape of its own');
+  const copies = [week(), week(), week(), week()].map((entry, index) => (index === 0 ? entry : { ...entry, startDate: `2037-01-2${index + 2}T19:00:00.000Z`, endDate: `2037-01-2${index + 2}T23:00:00.000Z` }));
+  assert.equal(core.findProgrammeUmbrellaNights(copies[0], copies), null, 'rows with no word of their own are copies of the row, not its nights');
+  const others = [week(), night('Furball Pool Party', '2037-01-23'), night('Bear Week Brunch', '2037-01-24'), night('Daddy Issues', '2037-01-25')];
+  assert.equal(core.findProgrammeUmbrellaNights(others[0], others), null, 'other parties that week do not carry its name');
+});
+
+// ── Notes wave 2026-11-28 ────────────────────────────────────────────────
+test('identity: a brand two cards of ONE page both wear is the page\'s, and relates nothing; across two sources it still does', () => {
+  const core = createCore();
+  core.promoters = [{ name: 'Urban Bear', aliases: ['Urban Bear NYC', 'Urban Bear Weekend'], website: 'https://www.theurbanbear.com', urlPatterns: ['theurbanbear.com'], bearAffinity: 'always' }];
+  const card = (title, page, festival = 'Urban Bear NYC') => ({
+    title, festival, bar: "Ty's Bar NYC", address: '114 Christopher St, New York, NY 10014, USA', city: 'nyc', timezone: 'America/New_York',
+    startDate: new Date('2026-09-18T21:00:00.000Z'), endDate: new Date('2026-09-19T02:00:00.000Z'), location: '40.7330387, -74.0052985', _sourcePageUrl: page
+  });
+  const programme = 'https://www.theurbanbear.com/schedule';
+  const happyHour = card('Beefy Boys Happy Hour', programme);
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', programme)), null, 'two cards of one programme, no word in common');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', `${programme}/`)), null, 'one page under two spellings');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', 'https://tys.nyc/events')), 'place-exact-start', 'the venue\'s own listing of the festival slot');
+  assert.equal(core.getSameEventIdentitySignal(happyHour, card('Cigar Social', '')), 'place-exact-start', 'a record that names no page is not the same page');
+  assert.equal(core.getSameEventIdentitySignal(card('Beefy Boys Happy Hour', programme, ''), card('Cigar Social', 'https://tys.nyc/events', '')), null, 'no brand, no fold');
+});
+
+test('festival context: a street with no town, on the festival\'s own site, is in the festival\'s city', () => {
+  const core = new SharedCore(
+    { pv: { timezone: 'America/Mexico_City', patterns: ['puerto vallarta'] }, sydney: { timezone: 'Australia/Sydney', patterns: ['sydney'] } },
+    { eventSchema: EventSchema, festivals: [{ key: 'beefdip', name: 'BeefDip Bear Week', website: 'https://beefdip.com', cityKey: 'pv', nextDates: { start: '2027-01-23', end: '2027-01-31' } }] }
+  );
+  const festival = core.festivals[0];
+  const own = 'https://beefdip.com/planned-events';
+  const originalLog = console.log; console.log = () => {};
+  const cityOf = (fields) => { const event = Object.assign({ title: 'FOAM PARTY', city: 'unknown' }, fields); core.applyCuratedFestivalContext(event, festival); return event.city; };
+  try {
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254', _sourcePageUrl: own }), 'pv', 'a street and a number');
+    assert.equal(cityOf({ address: 'Púlpito 116, 48380', _sourcePageUrl: own }), 'pv', 'a postcode is not a town');
+    assert.equal(cityOf({ address: 'Mantamar Beach Club', bar: 'Mantamar', _sourcePageUrl: own }), 'pv', 'the venue\'s own name');
+    // Any stated locality still refuses, and so does any other source.
+    assert.equal(cityOf({ address: 'Sydney, NSW', _sourcePageUrl: own }), 'unknown');
+    assert.equal(cityOf({ address: 'Galveston, TX', _sourcePageUrl: own }), 'unknown');
+    assert.equal(cityOf({ address: '12 Oxford St, Sydney', _sourcePageUrl: own }), 'unknown', 'a street in a named other city');
+    assert.equal(cityOf({ address: '12 Some St, Zona Romantica, Jalisco', _sourcePageUrl: own }), 'unknown', 'three parts name a locality');
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254', _sourcePageUrl: 'https://www.eventbrite.com/e/1' }), 'unknown', 'only the festival\'s own site vouches for the town');
+    assert.equal(cityOf({ address: 'Lázaro Cárdenas 254' }), 'unknown');
+  } finally { console.log = originalLog; }
+});
+
+test('getPlaceholderImageUrlReason: an emoji glyph file is never an event\'s picture', () => {
+  const core = createCore();
+  const reason = (url) => core.getPlaceholderImageUrlReason(url);
+  // WordPress swaps every emoji in a post for an <img> of its code point.
+  assert.match(reason('https://s.w.org/images/core/emoji/15.0.3/svg/1f39f.svg'), /emoji glyph/);
+  assert.match(reason('https://x.example/img/1f57a-1f3fb.svg'), /emoji glyph/, 'a glyph with a skin-tone modifier');
+  assert.match(reason('https://x.example/twemoji/2764.png'), /emoji glyph/, 'an older code point, in an emoji directory');
+  for (const url of [
+    'https://x.example/u/2026.png',          // a year
+    'https://x.example/u/12345.png',         // an upload id
+    'https://x.example/u/beef.png',          // a word that happens to be hex
+    'https://x.example/u/cafe-babe.png',
+    'https://x.example/u/a1b2c3d4e5f6.png',  // an opaque id
+    'https://x.example/u/1f39f.jpg'          // glyph sets ship svg and png only
+  ]) assert.equal(reason(url), '', url);
 });

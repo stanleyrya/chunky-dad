@@ -17870,6 +17870,14 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
         reason: `🎪 ${event._festivalMatch.reason || "matches curated festival"}`,
       };
     }
+    // A run's own umbrella row (shared-core _programmeUmbrella): its nights
+    // are listed one by one, so the row itself is withheld.
+    if (SharedCore.isProgrammeUmbrella(event)) {
+      return {
+        section: "withheld",
+        reason: `🎪 ${event._programmeUmbrella.reason || "the umbrella row of a run"}`,
+      };
+    }
     // Owner review (swipe deck, reviewed-run execute path): the owner's
     // decision — or the lack of one — withheld the write.
     if (event._ownerReviewWithheld) {
@@ -17973,6 +17981,7 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
     // A curated-festival umbrella is withheld by the same gate — the curated
     // dataset renders the festival, the scraper contributes parties only.
     if (SharedCore.isCuratedFestivalUmbrella(event)) return "withheld";
+    if (SharedCore.isProgrammeUmbrella(event)) return "withheld";
     // Owner review: rejected / not-yet-swiped proposals are withheld by the
     // same gate on the reviewed-run execute path.
     if (event._ownerReviewWithheld) return "withheld";
