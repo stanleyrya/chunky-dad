@@ -25862,6 +25862,33 @@ test('date orphan: a date split by styled spans and a non-breaking space is stil
   assert.ok(rowWindow.lines.some(line => AiWebParser.textStatesDate(line, { year: 2026, month: 11, day: 28 })), rowWindow.lines.join(' | '));
 });
 
+test('undated row: a weekday that only names the night of the card\'s own passed date is not a cadence (onlyatthecrown.com "Wave of Terror", run 20261128-161815)', () => {
+  const parser = createParser();
+  const card = '@tom_yaz brings and his `Wave of Terror` arrive Oct. 29th at the Crown &amp; Anchor.\nMeet us at The Wave Bar at 8PM for a delightfully frightful Thursday night during Spooky Bear Week.';
+  const assess = (segmentText, dropped, fetchedAt = '2026-11-28T12:00:00Z') => {
+    let verdict;
+    const logs = withCapturedLogs(() => {
+      verdict = parser.assessUndatedRow({
+        title: 'Wave of Terror', rrule: 'FREQ=WEEKLY;BYDAY=TH', timezone: 'America/New_York', source: 'day-phrase', nextOccurrence: '2026-12-03',
+        htmlData: { html: `<p>${segmentText}</p>`, segmentText, fetchedAt, dataFlags: { segment: true } },
+        aiEvent: dropped ? { __droppedFieldValues: { startDate: dropped } } : {}
+      });
+    });
+    return { verdict, logs };
+  };
+  const passed = assess(card, '2026-10-29');
+  assert.equal(passed.verdict.drop, true, passed.logs.join('\n'));
+  assert.ok(passed.logs.some(line => line.includes('is the weekday of the date that card states, 2026-10-29, which has passed')), passed.logs.join('\n'));
+
+  const kept = (segmentText, dropped, why, fetchedAt) => { const { verdict, logs } = assess(segmentText, dropped, fetchedAt); assert.equal(verdict.drop, false, `${why}\n${logs.join('\n')}`); assert.equal(verdict.real, true, why); };
+  kept(card, '2026-10-29', 'the night is still ahead of the page', '2026-10-20T12:00:00Z');
+  kept(card, '', 'the model read no date');
+  kept(card, '2026-10-30', 'the date read is not the phrase\'s weekday');
+  kept(card.replace('Thursday night', 'Thursday nights'), '2026-10-29', 'a plural repeats');
+  kept(card.replace('Thursday night', 'every Thursday'), '2026-10-29', '"every" repeats');
+  kept(card.replace('Oct. 29th', 'this fall'), '2026-10-29', 'the card does not print the date');
+});
+
 test('resized renditions: a "-WxH" suffix before a doubled extension is still the same picture', () => {
   const parser = createParser();
   assert.equal(parser.getResizedImageOriginalUrl('https://x.example/u/poster-300x200.jpg.webp?v=2'), 'https://x.example/u/poster.jpg.webp?v=2');

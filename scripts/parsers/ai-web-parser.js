@@ -31781,6 +31781,22 @@ TEXT:
         }
         verdict.window = window.window;
         const found = this.findUndatedRowCadence(window.lines, ruleCodes);
+        // ONE NIGHT, NOT A CADENCE. "arrive Oct. 29th ... a delightfully
+        // frightful Thursday night": the card states a date, and its one
+        // weekday phrase is that date's own weekday. The phrase names the
+        // night, it does not repeat it — and once that night has passed, the
+        // row is last month's announcement, not a weekly party
+        // (onlyatthecrown.com "Wave of Terror", shipped as every Thursday,
+        // run 20261128-161815). Words that do repeat — "every", "each", a
+        // plural, an ordinal — are never read this way.
+        const passedNight = found ? this.cadencePhraseIsPassedStatedNight(found, window, aiEvent, htmlData) : '';
+        if (passedNight) {
+            verdict.real = false;
+            verdict.drop = true;
+            verdict.kind = 'none';
+            console.log(`📅 UNDATED ROW: "${title}" is dated ${verdict.derivedDate} by ${rrule}, but "${found.phrase}" in its own card is the weekday of the date that card states, ${passedNight}, which has passed — one night, not a cadence; dropped (shown in results)`);
+            return verdict;
+        }
         if (found) {
             verdict.kind = found.kind;
             verdict.vouchedBy = found.phrase;
@@ -31833,6 +31849,34 @@ TEXT:
         verdict.kind = 'none';
         console.log(`📅 UNDATED ROW: "${title}" is dated ${verdict.derivedDate} by ${rrule}, a rule its own ${verdict.window} never states — no date and no cadence in its words; dropped (shown in results)`);
         return verdict;
+    }
+
+    // The date (YYYY-MM-DD) a weekday phrase stands for, when the phrase only
+    // names the night of a date its own card states and that date has passed;
+    // '' otherwise. See assessUndatedRow. Every condition must hold: the
+    // phrase carries no repeating word, the window is the row's own card, the
+    // model read a date the evidence gate refused, the card prints that month
+    // and day, the date falls on the phrase's weekday, and it lies behind the
+    // page's own date.
+    cadencePhraseIsPassedStatedNight(found, window, aiEvent, htmlData) {
+        if (!found || !window || window.window !== 'card') return '';
+        if (found.kind !== 'cadence' && found.kind !== 'weekday') return '';
+        const phrase = String(found.phrase || '').toLowerCase().trim();
+        const dayWord = `(?:${DAY_PHRASE_DAY_ALTERNATION})`;
+        if (!new RegExp(`^${dayWord}(?:\\s+(?:night|afternoon|morning|evening))?$`).test(phrase)) return '';
+        const stated = String(this.getDroppedStatedStartDateValue(aiEvent) || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!stated) return '';
+        const year = Number(stated[1]), month = Number(stated[2]), dayOfMonth = Number(stated[3]);
+        const statedMs = Date.UTC(year, month - 1, dayOfMonth);
+        if (!Number.isFinite(statedMs)) return '';
+        const weekdayCode = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][new Date(statedMs).getUTCDay()];
+        if (!Array.isArray(found.codes) || !found.codes.includes(weekdayCode)) return '';
+        if (!this.pageStatesMonthAndDay(window.lines.slice(1).join('\n'), month, dayOfMonth)) return '';
+        const reference = this.resolvePageReferenceDate(htmlData);
+        if (!(reference instanceof Date)) return '';
+        const referenceMs = Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), reference.getUTCDate());
+        if (!(statedMs < referenceMs)) return '';
+        return stated[0];
     }
 
     reportPageDateConflict(startDate, htmlData, timezone, title) {
