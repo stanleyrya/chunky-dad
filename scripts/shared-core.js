@@ -22273,6 +22273,32 @@ Rules:
             }
         }
 
+        // AN END THE FOLD LEFT BEHIND ITS START. Each side's own start and end
+        // were a sound pair; the rules above pick the two fields one at a time,
+        // so a listing row read without its start clock ("8 AM - 2 AM" kept as
+        // midnight to 02:00) keeps its end while the event page gives the
+        // start, and the party ends six hours before it begins (SF Eagle
+        // "NOIR", run 20261128-161815). The end that still follows the kept
+        // start is the event's; with none, no end is stated.
+        {
+            const startMs = this.toEpochMillis(mergedEvent.startDate);
+            const endMs = this.toEpochMillis(mergedEvent.endDate);
+            const sidesSound = !this.hasDegenerateEnd(existingEvent) && !this.hasDegenerateEnd(newEvent);
+            if (startMs !== null && endMs !== null && endMs <= startMs && sidesSound) {
+                const following = [newEvent, existingEvent]
+                    .map(side => side && side.endDate)
+                    .find(value => { const ms = this.toEpochMillis(value); return ms !== null && ms > startMs; });
+                if (following) {
+                    mergedEvent.endDate = following;
+                    console.log(`🕓 END: "${mergedEvent.title || 'event'}" — the fold kept one record's start and the other's end, and that end falls at or before the start; the end that follows the kept start is used`);
+                } else {
+                    mergedEvent.endDate = null;
+                    mergedEvent._endDateMissing = 'inverted';
+                    console.log(`🕓 END: "${mergedEvent.title || 'event'}" — the fold kept one record's start and the other's end, and neither end follows the kept start; read as "no end stated"`);
+                }
+            }
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had

@@ -4205,6 +4205,32 @@ test('mergeParsedEvents: coordinates beat text and degenerate ends lose, without
 // was dropped, and nothing re-anchored after dedup)
 // ---------------------------------------------------------------------------
 
+test('mergeParsedEvents: an end the fold left behind its start gives way to the end that follows it (SF Eagle "NOIR", run 20261128-161815)', async () => {
+  const core = createCore();
+  const priorities = core.getResolvedFieldPriorities({});
+  const adapter = buildArbitrationAdapter({});
+  const base = { title: 'NOIR', city: 'sf', timezone: 'America/Los_Angeles', source: 'ai-web', _fieldPriorities: priorities, _parserConfig: TEST_AI_PARSER_CONFIG };
+  // The listing row lost its start clock: local midnight to 02:00 that same morning.
+  const listing = () => ({ ...base, _pageOrigin: 'listing', startDate: new Date('2026-11-28T08:00:00.000Z'), endDate: new Date('2026-11-28T10:00:00.000Z') });
+  const page = (end) => ({ ...base, _pageOrigin: 'crawl', startDate: new Date('2026-11-28T16:00:00.000Z'), ...(end ? { endDate: new Date(end) } : {}) });
+
+  const fold = async (a, b) => { const original = console.log; const logs = []; console.log = (line) => logs.push(String(line)); try { return { merged: await core.mergeParsedEvents(a, b, { httpAdapter: adapter }), logs }; } finally { console.log = original; } };
+
+  const both = await fold(listing(), page('2026-11-29T10:00:00.000Z'));
+  assert.equal(both.merged.startDate.toISOString(), '2026-11-28T16:00:00.000Z');
+  assert.equal(both.merged.endDate.toISOString(), '2026-11-29T10:00:00.000Z', 'the page\'s end follows the kept start');
+  assert.ok(both.logs.some(line => line.includes('🕓 END: "NOIR"') && line.includes('the end that follows the kept start is used')), both.logs.join('\n'));
+
+  const none = await fold(page(null), listing());
+  assert.equal(none.merged.startDate.toISOString(), '2026-11-28T16:00:00.000Z');
+  assert.equal(none.merged.endDate, null, 'no end follows the kept start: none is stated');
+  assert.equal(none.merged._endDateMissing, 'inverted');
+
+  const sound = await fold(listing(), { ...page('2026-11-29T10:00:00.000Z'), startDate: new Date('2026-11-28T08:00:00.000Z') });
+  assert.ok(!sound.logs.some(line => line.includes('🕓 END:')), 'a pair that is in order is left alone');
+  assert.equal(adapter.calls.length, 0);
+});
+
 test('mergeParsedEvents: timezone-anchored dates beat wall-clock dates in both directions', async () => {
   const core = createCore();
   const priorities = core.getResolvedFieldPriorities({});
