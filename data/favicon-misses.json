@@ -1,28 +1,23 @@
 {
   "akbarsilverlake.com": {
-    "misses": 3,
+    "misses": 4,
     "firstMiss": "2026-09-25T23:46:58.949Z",
-    "lastTried": "2026-11-14T18:30:46.678Z"
-  },
-  "bearhood.de": {
-    "misses": 1,
-    "firstMiss": "2026-11-14T18:30:36.116Z",
-    "lastTried": "2026-11-14T18:30:36.116Z"
+    "lastTried": "2026-12-07T18:06:15.060Z"
   },
   "img.evbuc.com": {
-    "misses": 7,
+    "misses": 8,
     "firstMiss": "2026-08-23T01:41:04.914Z",
-    "lastTried": "2026-11-14T18:30:39.425Z"
+    "lastTried": "2026-12-07T18:06:09.523Z"
   },
   "noxsatvrn.carrd.co": {
-    "misses": 11,
+    "misses": 12,
     "firstMiss": "2026-07-23T18:05:57.542Z",
-    "lastTried": "2026-11-14T18:30:49.752Z"
+    "lastTried": "2026-12-07T18:06:16.223Z"
   },
   "redroom.club": {
-    "misses": 2,
+    "misses": 3,
     "firstMiss": "2026-09-27T22:06:50.055Z",
-    "lastTried": "2026-11-14T18:30:43.714Z"
+    "lastTried": "2026-12-07T18:06:12.002Z"
   },
   "www.clubxhubusa.com": {
     "misses": 3,
@@ -30,13 +25,13 @@
     "lastTried": "2026-09-05T11:44:22.994Z"
   },
   "www.westernxposure.com": {
-    "misses": 3,
+    "misses": 4,
     "firstMiss": "2026-09-19T18:08:06.299Z",
-    "lastTried": "2026-11-14T18:30:42.700Z"
+    "lastTried": "2026-12-07T18:06:10.694Z"
   },
   "www.woof-berlin.com": {
-    "misses": 7,
+    "misses": 8,
     "firstMiss": "2026-08-23T17:26:09.871Z",
-    "lastTried": "2026-11-14T18:30:33.081Z"
+    "lastTried": "2026-12-07T18:06:08.579Z"
   }
 }

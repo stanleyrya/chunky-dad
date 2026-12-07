@@ -1,9 +1,11 @@
 {
   "originalUrl": "https://ugc.production.linktr.ee/VPGMvbazQWi3LwmKWPio_qcf1gfdsh9MiKm0B",
-  "downloadedAt": "2026-08-22T03:30:00.000Z",
   "type": "favicon",
   "filename": "favicon-linktr.ee-precinctdtla-64px.png",
-  "contentType": "image/png",
+  "contentType": "image/jpeg",
+  "contentLength": "26031",
   "isLinktreeProfile": true,
-  "note": "Pre-seeded by hand from linktr.ee/precinctdtla so a favicon: line on Club Chub works immediately; the linktree refresh flow owns this slot from here."
+  "downloadedAt": "2026-12-07T18:06:25.933Z",
+  "etag": "\"7be1773cda85a97b3b6698f8f49c03f2\"",
+  "lastModified": "Wed, 22 Feb 2023 22:40:46 GMT"
 }
