@@ -18,6 +18,9 @@
   {
     "slug": "bearhood-monster-bash-4e4e94c4",
     "url": "https://bearhood.de",
+    "faviconBg": "#dfc6a3",
+    "faviconFg": "#5b3814",
+    "faviconPlate": "#ffffff",
     "paletteSource": "flyer",
     "palette": "#23133c:46:8 #3c1373:17:15 #5c2295:14:18 #fdc37b:9:11 #9836ad:4:19",
     "accent": "#5c2295"

@@ -5,6 +5,12 @@
     "address": "Carrer de Bonaire 12, 08870 Sitges",
     "coordinates": "41.2360385, 1.8079068",
     "website": "https://sitgesbearcave.com",
-    "scene": "bear"
+    "scene": "bear",
+    "faviconBg": "#ee3053",
+    "faviconFg": "#fef9fa",
+    "faviconPlate": "#ee294d",
+    "paletteSource": "favicon",
+    "palette": "#ee2c50:74:22 #fffeff:19:0 #fbd6dd:5:4 #f68ea1:2:13",
+    "accent": "#ee2c50"
   }
 ]

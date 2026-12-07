@@ -2,7 +2,7 @@
 // faviconPlate per event-website domain; the homepage reads it to tint
 // each bear-run icon's plate (see js/compact-card-renderer.js).
 window.EVENT_PLATES = {
- "generatedAt": "2026-11-18",
+ "generatedAt": "2026-12-07",
  "domains": {
   "furball.nyc": "#ffffff",
   "atlantaeagle.com": "#ffffff",
@@ -10,6 +10,7 @@ window.EVENT_PLATES = {
   "clubchubusa.com": "#ffffff",
   "linktr.ee": "#acb4bc",
   "eventbrite.de": "#ffffff",
+  "bearhood.de": "#ffffff",
   "folsomeurope.berlin": "#000000",
   "pigberlin.de": "#ffffff",
   "bearbrum.com": "#ffffff",
