@@ -2320,6 +2320,9 @@ class AiWebParser {
         // BEFORE any per-segment prompt content is built below.
         this.applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl);
 
+        // Another event's poster on a card states nothing about that card.
+        this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, htmlData);
+
         // Fused-listing split (run 20260820, South Seattle Bear Social): with
         // pairings corrected, a window still holding 2+ distinct text-bearing
         // flyers releases the extras into flyer-only segments of their own —
@@ -2436,6 +2439,8 @@ class AiWebParser {
                     if (event._startDateEvidence && !this.segmentHasDateSignal(segment.lines)) {
                         event._dateReadOffCard = true;
                         event._startDateEvidence = this.expandDateEvidenceToPosterLine(event._startDateEvidence, segmentHtmlData.ocrResults);
+                        const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
+                        if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
@@ -4204,7 +4209,7 @@ class AiWebParser {
     // discovery splits on exactly that title/date structure), so this recovers
     // the site's title even when flyer OCR is stylized taglines/DJ names.
     // Returns '' when no plausible listing title exists.
-    deriveSegmentListingTitle(segment) {
+    deriveSegmentListingTitle(segment, options = {}) {
         const lines = segment && Array.isArray(segment.lines) ? segment.lines : [];
         for (const rawLine of lines) {
             const line = this.normalizeWhitespace(rawLine);
@@ -4220,6 +4225,21 @@ class AiWebParser {
                 // here, promoting the NEXT line — the venue — to the page's
                 // "own" listing title. Recover the name span instead; a line
                 // with no name span still falls through to the skip.
+                // A sentence ABOUT an event is not its listing head. An
+                // article wrote "Bear Jamboree will present their very first
+                // Sunday Tea Dance on Sunday, October 18th, during the
+                // weekend of Come Out With Pride Orlando." and the span up to
+                // the first weekday was told to the model as the page's own
+                // listing title; "One of the world's largest … admirers
+                // returns June 16–21, 2027, at the Tuscany … dates." became
+                // the title "gay men of size and their admirers" after a
+                // trim (bearworldmag.com, run 20261128-053520). Refused
+                // only for what the model is TOLD (options.refuseProse):
+                // the same string is this window's identity and the key
+                // flyers are re-homed by, and taking it away there left an
+                // advert's poster on a recap article, which then shipped
+                // as that poster's event (replay 2026-11-28).
+                if (options.refuseProse === true && this.isDatedProseSentence(line)) return '';
                 const span = this.deriveListingTitleSpanFromDatedLine(line);
                 if (span) return span.length <= this.extractionLimits.multiEventTitleMaxChars ? span : '';
                 // A month WORD inside a name is not a date: "THICK 'N' JUICY
@@ -4275,9 +4295,9 @@ class AiWebParser {
     // (its <title> echo and its <h1>) into one and the page loses a window.
     // Segmentation keeps the page's own strings; what the model is TOLD the
     // event is called is the event's name.
-    deriveSegmentEventName(segment, sourceUrl = null) {
+    deriveSegmentEventName(segment, sourceUrl = null, options = {}) {
         return this.stripPageSiteNameTail(
-            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment)),
+            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment, options)),
             sourceUrl
         );
     }
@@ -5094,10 +5114,27 @@ class AiWebParser {
         return /[a-z]{3}/i.test(head) ? head : value;
     }
 
-    deriveListingTitleSpanFromDatedLine(value) {
+    // A dated line that reads as a sentence: it ends as one (. ! ?), and it
+    // goes on in words on BOTH sides of its dates — a clause leads up to the
+    // date and a clause of three words or more follows it. A listing row
+    // prints the name on one side of its date ("CHUNK Portland - 5/23 Sat,
+    // May 23", "Beefy Boys Happy Hour @ TY's Bar – Friday, September 18th")
+    // and does not close with a full stop. Read off the line's own shape,
+    // never its wording.
+    isDatedProseSentence(value) {
         const line = this.normalizeWhitespace(value);
-        if (!line) return '';
+        if (!line || !/[.!?…]["'”’)\]]*$/.test(line)) return false;
+        const tokens = this.findListingDateTokens(line);
+        if (tokens.length === 0) return false;
+        const first = tokens[0];
+        const last = tokens[tokens.length - 1];
+        const wordsOf = (text) => String(text || '').split(/\s+/).filter(word => /[a-z]{2}/i.test(word));
+        const lead = wordsOf(line.slice(0, first.index));
+        const tail = wordsOf(line.slice(last.index + last[0].length));
+        return lead.length >= 3 && tail.length >= 3;
+    }
 
+    findListingDateTokens(line) {
         const dateTokenPattern = new RegExp([
             // Weekday name or abbreviation, with optional trailing "." / ","
             '\\b(?:mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?|sun)(?:day)?\\b\\.?,?',
@@ -5112,8 +5149,14 @@ class AiWebParser {
             // Numeric date: 5/23, 07.04, 12-25-2026
             '\\b(?:0?[1-9]|1[0-2])[\\/.-](?:0?[1-9]|[12]\\d|3[01])(?:[\\/.-](?:\\d{2}|\\d{4}))?\\b'
         ].join('|'), 'gi');
+        return [...String(line || '').matchAll(dateTokenPattern)];
+    }
 
-        const matches = [...line.matchAll(dateTokenPattern)];
+    deriveListingTitleSpanFromDatedLine(value) {
+        const line = this.normalizeWhitespace(value);
+        if (!line) return '';
+
+        const matches = this.findListingDateTokens(line);
         if (matches.length === 0) return '';
 
         const first = matches[0];
@@ -5271,7 +5314,7 @@ class AiWebParser {
             aiEvent: null,
             aiExtraction: null,
             ocrResults: segmentOcrResults,
-            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl),
+            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, { refuseProse: true }),
             segmentDateContext: segmentDateContextLine,
             // The card's own lines and the page's date anchor, for the
             // printed-date fallback (see readCardPrintedDate).
@@ -13685,6 +13728,30 @@ class AiWebParser {
     // mention of that party and is dropped — the party itself stays, so
     // nothing is lost. Judged here because "another record of this
     // source" needs every page's records in view. Mutates the list.
+    //
+    // The same card under the poster's own wording (replay 2026-11-28):
+    // "SUN JAN 24 / 3 PM WELCOME T-DANCE @ BLUE CHAIRS ROOFTOP" became a
+    // record titled "Welcome T-Dance", so the line names the record
+    // itself and names no sibling — the programme page calls that party
+    // "WELCOME PARTY". What is read instead is the slot: the line states
+    // the door, and this source lists a party, dated by its own card, at
+    // that door at that very start. One slot, one party.
+    //
+    // And the rest of such a page: when no card of a page states a date,
+    // most of its cards are mentions (two or more), and a remaining card
+    // has no hour either ("THE BEEFDIP DANCERS", dated "JAN 24-31" off a
+    // poster — the festival's week), that card is the page's furniture.
+    // A page about the parties is not a list of them.
+    //
+    // And a section under the programme's own poster: beefdip.com's home
+    // page has a "Beef Dip Experiences" section whose poster is the week
+    // in lines — "SAT JAN 23 COCKTAIL PRE-PARTY", "TUE JAN 26 BEARAOKE",
+    // "FRI JAN 29 Beef Dip BOOZE CRUISE". The section became one record
+    // from the first line's day to the last line's (replay 2026-11-28).
+    // Read: the line its date came from names something, and not this
+    // record; and two or more of that poster's OTHER dated lines name
+    // parties this source dates by their own cards. A programme poster
+    // dates no card.
     dropMentionsOfSiblingEvents(events) {
         const list = Array.isArray(events) ? events : [];
         const core = this.core;
@@ -13706,7 +13773,24 @@ class AiWebParser {
                 .filter((value, index, all) => value.replace(/ /g, '').length >= minLetters && all.indexOf(value) === index);
         };
         const padded = (value) => ` ${value} `;
+        const barKey = (value) => (typeof core.normalizeBarNameKey === 'function' ? core.normalizeBarNameKey(value) : '');
+        // The start as the page stated it: a card whose city nobody could
+        // read yet still carries its digits as written (_timezoneUnresolved),
+        // the party it points at is already an instant in its zone.
+        const wallClock = (event) => {
+            const ms = core.toEpochMillis(event.startDate);
+            if (ms === null) return '';
+            if (event._timezoneUnresolved === true) return new Date(ms).toISOString().slice(0, 16);
+            const zone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+            const wall = zone && core.constructor && typeof core.constructor.zonedWallParts === 'function'
+                ? core.constructor.zonedWallParts(event.startDate, zone) : null;
+            if (!wall) return '';
+            const two = (value) => String(value).padStart(2, '0');
+            return `${wall.year}-${two(wall.month)}-${two(wall.day)}T${two(wall.hour)}:${two(wall.minute)}`;
+        };
         const mentions = new Map();
+        const sameSlot = new Set();
+        const programme = new Map();
         for (const event of list) {
             if (!event || typeof event !== 'object' || event._dateReadOffCard !== true) continue;
             const line = typeof event._startDateEvidence === 'string' ? event._startDateEvidence : '';
@@ -13715,23 +13799,96 @@ class AiWebParser {
             if (startMs === null) continue;
             const lineText = padded(words(line));
             const ownNames = names(event, 1);
-            if (ownNames.length === 0 || ownNames.some(name => lineText.includes(padded(name)))) continue;
+            if (ownNames.length === 0) continue;
+            if (ownNames.some(name => lineText.includes(padded(name)))) {
+                // The line is this record's own name: read the slot.
+                const door = barKey(event.bar);
+                const doorWords = words(event.bar);
+                if (!door || !doorWords || !lineText.includes(padded(doorWords))) continue;
+                const holder = list.find(other => other !== event && other && typeof other === 'object'
+                    && other._dateReadOffCard !== true && !mentions.has(other)
+                    && wallClock(other) !== '' && wallClock(other) === wallClock(event) && barKey(other.bar) === door);
+                if (holder) {
+                    mentions.set(event, holder);
+                    sameSlot.add(event);
+                }
+                continue;
+            }
             const named = list.find(other => {
                 if (other === event || !other || typeof other !== 'object' || mentions.has(other)) return false;
                 const otherStart = core.toEpochMillis(other.startDate);
                 if (otherStart === null || Math.abs(otherStart - startMs) >= DAY_MS) return false;
                 return names(other).some(name => lineText.includes(padded(name)));
             });
-            if (named) mentions.set(event, named);
+            if (named) {
+                mentions.set(event, named);
+                continue;
+            }
+            const listed = new Map();
+            for (const posterLine of (Array.isArray(event._datePosterLines) ? event._datePosterLines : [])) {
+                const posterText = padded(words(posterLine));
+                if (posterText === lineText) continue;
+                const party = list.find(other => other !== event && other && typeof other === 'object'
+                    && other._dateReadOffCard !== true && !listed.has(other)
+                    && names(other).some(name => posterText.includes(padded(name))));
+                if (party) listed.set(party, posterLine);
+            }
+            if (listed.size >= 2) programme.set(event, [...listed.keys()]);
         }
-        if (mentions.size === 0) return events;
+        if (mentions.size === 0 && programme.size === 0) return events;
+        // The rest of a page of mentions (see above).
+        const furniture = new Map();
+        const pageOf = (event) => (event && typeof event._sourcePageUrl === 'string' ? event._sourcePageUrl.trim() : '');
+        const pages = new Set([...mentions.keys()].map(pageOf).filter(Boolean));
+        for (const page of pages) {
+            const cards = list.filter(event => event && typeof event === 'object' && pageOf(event) === page);
+            if (!cards.every(event => event._dateReadOffCard === true)) continue;
+            const pointing = cards.filter(event => mentions.has(event));
+            const rest = cards.filter(event => !mentions.has(event));
+            if (pointing.length < 2 || pointing.length <= rest.length) continue;
+            for (const event of rest) {
+                if (event._noTimeStated === true) furniture.set(event, { page, pointing: pointing.length, cards: cards.length });
+            }
+        }
         for (const [event, named] of mentions) {
+            if (sameSlot.has(event)) {
+                console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, and the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 120)}") is the door and the start of "${this.pageStatedTitle(named)}", which this source lists itself${named.url ? ` (${named.url})` : ''}; one slot, one party`);
+                continue;
+            }
             console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, and the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 120)}") names "${this.pageStatedTitle(named)}", which this source lists itself${named.url ? ` (${named.url})` : ''}; a card that points at a party is not a second party`);
         }
+        for (const [event, why] of furniture) {
+            console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — no card of ${why.page} states a date, ${why.pointing} of its ${why.cards} cards point at parties this source lists itself, and this one states no hour; a page about the parties is not a list of them`);
+        }
+        for (const [event, parties] of programme) {
+            console.log(`🪞 MENTION: "${event.title || 'event'}" dropped — its card states no date, the line its date was read from ("${this.trimToMaxLength(event._startDateEvidence, 80)}") does not name it, and that poster's other dated lines name ${parties.length} parties this source lists itself (${parties.slice(0, 3).map(party => `"${party.title || ''}"`).join(', ')}); a programme poster dates no card`);
+        }
         for (let i = list.length - 1; i >= 0; i--) {
-            if (mentions.has(list[i])) list.splice(i, 1);
+            if (mentions.has(list[i]) || furniture.has(list[i]) || programme.has(list[i])) list.splice(i, 1);
         }
         return events;
+    }
+
+    // The other dated lines of the poster a date was read from: each
+    // states a date and names something beside it ("TUE JAN 26 BEARAOKE").
+    // Only when exactly one poster holds the cited line; bounded.
+    collectPosterDatedLines(evidenceLine, ocrResults) {
+        const cited = this.normalizeWhitespace(evidenceLine).toLowerCase();
+        if (!cited) return [];
+        const holders = (Array.isArray(ocrResults) ? ocrResults : []).filter(ocr => {
+            const text = ocr && typeof ocr.text === 'string' ? ocr.text : '';
+            return text.split(/\r?\n/).some(rawLine => this.normalizeWhitespace(rawLine).toLowerCase() === cited);
+        });
+        if (holders.length !== 1) return [];
+        const lines = [];
+        for (const rawLine of holders[0].text.split(/\r?\n/)) {
+            const line = this.normalizeWhitespace(rawLine);
+            if (!line || line.toLowerCase() === cited || lines.includes(line)) continue;
+            if (!this.hasMultiEventDateSignal(line) || !this.lineNamesSomethingBesideItsDate(line)) continue;
+            lines.push(this.trimToMaxLength(line, 240));
+            if (lines.length >= 40) break;
+        }
+        return lines;
     }
 
     // The model cites the part of a poster line that states the date
@@ -15299,7 +15456,7 @@ class AiWebParser {
         const events = [];
         const seen = new Set();
         for (const node of nodes) {
-            const event = this.buildEventFromJsonLdNode(node, sourceUrl, cityConfig, nodesById);
+            const event = this.buildEventFromJsonLdNode(node, sourceUrl, cityConfig, nodesById, html);
             if (!event) continue;
             const key = `${event.title.toLowerCase()}|${event.startDate.toISOString()}`;
             if (seen.has(key)) continue;
@@ -15355,7 +15512,7 @@ class AiWebParser {
         }
     }
 
-    buildEventFromJsonLdNode(node, sourceUrl, cityConfig = null, nodesById = null) {
+    buildEventFromJsonLdNode(node, sourceUrl, cityConfig = null, nodesById = null, html = '') {
         if (!node || typeof node !== 'object') return null;
         const clean = (value) => this.normalizeWhitespace(
             this.decodeEntitiesFully(this.stripTags(String(value || '')))
@@ -15382,6 +15539,34 @@ class AiWebParser {
                     : (Number(offsetMatch[1].slice(1)) * 60 + Number(offsetMatch[2] || 0)) * (offsetMatch[1][0] === '-' ? -1 : 1);
                 end.date = new Date(end.date.getTime() - offsetMinutes * 60 * 1000);
                 end.timezoneUnresolved = false;
+            }
+        }
+        // A BARE DAY BESIDE A CLOCKED START NAMES THE DAY THE EVENT ENDS, NOT
+        // AN HOUR. Eventbrite's JSON-LD for "UNSHAVED Winter Edition 2026"
+        // (run 20261128-053520) reads "startDate":"2026-12-12T22:00:00+01:00",
+        // "endDate":"2026-12-13": read as that day's midnight, the party
+        // ended two hours after it began. The same page's embedded data
+        // states the hour (04:00), and it is used when it is provably this
+        // event's: same start instant, an end on the named day. With no
+        // hour stated anywhere, a day that is the start's own or the next
+        // one says nothing a calendar can hold — no end stated is no end.
+        // A later day is a span of days and is left as it was read.
+        const endDayOnly = typeof node.endDate === 'string' ? node.endDate.trim() : '';
+        const startOffset = startDateRawText.match(/[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}):?(\d{2})?$/i);
+        if (end.date && !start.timezoneUnresolved && startOffset && /^\d{4}-\d{2}-\d{2}$/.test(endDayOnly)) {
+            const offsetMinutes = /^z$/i.test(startOffset[1]) ? 0
+                : (Number(startOffset[1].slice(1)) * 60 + Number(startOffset[2] || 0)) * (startOffset[1][0] === '-' ? -1 : 1);
+            const localDay = (millis) => new Date(millis + offsetMinutes * 60 * 1000).toISOString().slice(0, 10);
+            const startDay = localDay(start.date.getTime());
+            const stated = this.findEmbeddedEndForStart(html, start.date.getTime())
+                .filter(millis => localDay(millis) === endDayOnly);
+            const dayAfterStart = localDay(start.date.getTime() + this.extractionLimits.millisPerDay);
+            if (stated.length === 1) {
+                end.date = new Date(stated[0]);
+                console.log(`🕓 END: "${title}" — its JSON-LD names only the day it ends (${endDayOnly}) beside a clocked start; the page's own data states the hour, ${end.date.toISOString()} — used`);
+            } else if (endDayOnly === startDay || endDayOnly === dayAfterStart) {
+                end.date = null;
+                console.log(`🕓 END: "${title}" — its JSON-LD names only the day it ends (${endDayOnly}) beside a clocked start and the page states no end hour — no end kept`);
             }
         }
 
@@ -15513,6 +15698,57 @@ class AiWebParser {
             event._timezoneUnresolved = true;
         }
         return event;
+    }
+
+    // The end instants a page's embedded data (<script type="application/json">,
+    // __NEXT_DATA__) pairs with THIS start instant: an object holding a
+    // start key and an end key, the start the same moment, the end after
+    // it. A value is an instant only when it says so itself — a string
+    // with an offset, or an object carrying one under `utc`
+    // ({"timezone","local","utc"}, the ticket platforms' shape). Distinct
+    // ends, so two copies of one record are one answer.
+    findEmbeddedEndForStart(html, startMillis) {
+        const source = String(html || '');
+        if (!source || !Number.isFinite(startMillis)) return [];
+        const instantOf = (value) => {
+            const raw = value && typeof value === 'object' && !Array.isArray(value) ? value.utc : value;
+            if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw.trim())) return null;
+            const parsed = this.parseJsonLdDateValue(raw.trim());
+            return parsed.date && !parsed.timezoneUnresolved ? parsed.date.getTime() : null;
+        };
+        const isStartKey = (key) => /(^|_)starts?(_(at|date|time|datetime))?$/.test(this.normalizeJsonApiKey(key));
+        const isEndKey = (key) => /(^|_)ends?(_(at|date|time|datetime))?$/.test(this.normalizeJsonApiKey(key));
+        const ends = new Set();
+        const visit = (value, depth) => {
+            if (!value || typeof value !== 'object' || depth > 40) return;
+            if (Array.isArray(value)) {
+                for (const item of value) visit(item, depth + 1);
+                return;
+            }
+            const keys = Object.keys(value);
+            if (keys.some(key => isStartKey(key) && instantOf(value[key]) === startMillis)) {
+                for (const key of keys) {
+                    if (!isEndKey(key)) continue;
+                    const endMillis = instantOf(value[key]);
+                    if (endMillis !== null && endMillis > startMillis) ends.add(endMillis);
+                }
+            }
+            for (const key of keys) visit(value[key], depth + 1);
+        };
+        const opening = /<script\b[^>]*(?:type=["']application\/json["']|id=["']__NEXT_DATA__["'])[^>]*>/gi;
+        let match;
+        while ((match = opening.exec(source)) !== null) {
+            const bodyStart = match.index + match[0].length;
+            const close = source.slice(bodyStart).search(/<\/script\b/i);
+            const body = (close === -1 ? source.slice(bodyStart) : source.slice(bodyStart, bodyStart + close)).trim();
+            if (!body || !/end/i.test(body)) continue;
+            try {
+                visit(JSON.parse(body), 0);
+            } catch (_) {
+                // Not JSON after all: it states nothing.
+            }
+        }
+        return Array.from(ends);
     }
 
     // A raw ISO datetime whose explicit NUMERIC offset does not match
@@ -20374,6 +20610,101 @@ class AiWebParser {
             }
         }
         return sourceSegments;
+    }
+
+    // ANOTHER EVENT'S POSTER ON A CARD STATES NOTHING ABOUT THAT CARD.
+    // massbearsandcubs.org (run 20261128-053520) shows "Bears, Brews & Boys"
+    // — November 29, at a brewery — under the picture it also puts on its
+    // membership meeting: last month's contest poster, "OCTOBER 9-10, 2026
+    // … 7PM CONTEST … THE ALLEY BAR | 14 PI ALLEY". The one title word the
+    // poster shares with the card is "bears", the site's own name, so the
+    // pairing counted as corroborated, and the model took the bar, the
+    // address and 7 PM off the poster. The record then beat the site's own
+    // feed row (4 PM, the brewery) in the merge.
+    //
+    // A poster is another event's when ALL are true:
+    //   • the card states one date, and that night is still ahead;
+    //   • every date the poster prints has passed (the year is the one
+    //     printed beside the date — "2027 CONTEST" is a title — else the
+    //     card's), and the card's date, or the night before it for a
+    //     start after midnight, is not among them;
+    //   • it prints none of the card's title words, once the words of the
+    //     site's own name are set aside.
+    // No one of them proves it: a party's old poster still names the
+    // party (its bar and door time are likely still true), a poster that
+    // prints no date may simply be artwork, and a poster for a night still
+    // ahead that is a day or two off the card is as likely a misread digit
+    // (dandyclub.uk: one rendition of the Leeds poster read "16TH", the
+    // other "18TH"). Its WORDS are withheld from the card; the picture
+    // stays where the site put it. Fails closed: a card that states no
+    // date or two, a title that is only the site's name, a poster without
+    // a month and day — nothing happens.
+    applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', htmlData = null) {
+        const sourceSegments = Array.isArray(segments) ? segments : [];
+        const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
+        if (sourceSegments.length === 0 || ocrList.length === 0) return 0;
+        if (!this.core || typeof this.core.getCrossSourceTitleTokens !== 'function') return 0;
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const reference = this.resolvePageReferenceDate(htmlData);
+        if (!(reference instanceof Date)) return 0;
+        const todayMs = Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), reference.getUTCDate());
+        // The year printed right beside a month and day, when there is one.
+        const yearBesideDate = (text) => {
+            const years = [];
+            for (const [, pattern] of FLYER_OCR_MONTH_TOKEN_PATTERNS) {
+                pattern.lastIndex = 0;
+                while (pattern.exec(text) !== null) {
+                    const beside = text.slice(pattern.lastIndex, pattern.lastIndex + 16).match(/^[^\n]*?\b(20\d{2})\b/);
+                    if (beside) years.push(Number(beside[1]));
+                }
+            }
+            return years.length > 0 ? Math.max(...years) : null;
+        };
+        const pageDateContext = this.derivePageDateContext(html);
+        const siteTokens = new Set();
+        for (const name of this.collectPageSiteNameKeys(html)) {
+            for (const token of this.core.getCrossSourceTitleTokens(name)) siteTokens.add(token);
+        }
+        const ordinal = (date) => (date.month * 100) + date.day;
+        let withheld = 0;
+        for (const segment of sourceSegments) {
+            if (!segment || typeof segment !== 'object' || segment._flyerOnlySegment) continue;
+            const card = this.readCardOwnStatedDate(segment.lines, pageDateContext);
+            if (!card) continue;
+            if (Date.UTC(card.year, card.month - 1, card.day) < todayMs) continue;
+            const title = this.deriveSegmentListingTitle(segment);
+            const ownTokens = this.core.getCrossSourceTitleTokens(title).filter(token => !siteTokens.has(token));
+            if (ownTokens.length === 0) continue;
+            const nightBefore = new Date(Date.UTC(card.year, card.month - 1, card.day - 1));
+            const cardDates = [card, { year: nightBefore.getUTCFullYear(), month: nightBefore.getUTCMonth() + 1, day: nightBefore.getUTCDate() }];
+            const keys = this.getSegmentImageUrlKeys(segment, sourceUrl);
+            for (const ocr of ocrList) {
+                if (!ocr || typeof ocr.text !== 'string' || ocr.text.trim() === '') continue;
+                const ocrUrl = this.normalizeHttpUrlValue(ocr.url);
+                const strippedOcrUrl = this.stripSizeParams(ocrUrl);
+                if (!strippedOcrUrl) continue;
+                if (!keys.normalized.has(ocrUrl) && !keys.stripped.has(strippedOcrUrl)) continue;
+                if (segment.ocrExcludedUrlKeys instanceof Set && segment.ocrExcludedUrlKeys.has(strippedOcrUrl)) continue;
+                const printed = readFlyerOcrDates(ocr.text).monthDays;
+                if (printed.length === 0) continue;
+                const first = Math.min(...printed.map(ordinal));
+                const last = Math.max(...printed.map(ordinal));
+                if (cardDates.some(date => ordinal(date) >= first && ordinal(date) <= last)) continue;
+                if (readFlyerDayLookalike(ocr.text, cardDates)) continue;
+                const posterYear = yearBesideDate(ocr.text) || card.year;
+                if (!printed.every(pair => Date.UTC(posterYear, pair.month - 1, pair.day) < todayMs)) continue;
+                const posterTokens = new Set(this.core.getCrossSourceTitleTokens(
+                    `${String(ocr.text || '')} ${String(ocr.eventSummary || '')}`));
+                if (ownTokens.some(token => posterTokens.has(token))) continue;
+                if (!(segment.ocrExcludedUrlKeys instanceof Set)) segment.ocrExcludedUrlKeys = new Set();
+                segment.ocrExcludedUrlKeys.add(strippedOcrUrl);
+                withheld++;
+                const pad = (value) => String(value).padStart(2, '0');
+                const printedText = Array.from(new Set(printed.map(pair => `${pad(pair.month)}-${pad(pair.day)}`))).slice(0, 4).join(', ');
+                console.log(`🖼️ POSTER: ${ocr.url} on "${title}" is another event's poster — it prints ${printedText}, all passed, the card says ${pad(card.month)}-${pad(card.day)}, and it names none of the card's own title words — its words are not read for this card`);
+            }
+        }
+        return withheld;
     }
 
     // ── Repeated-across-segments = site chrome ─────────────────────────────
@@ -31497,7 +31828,8 @@ TEXT:
                 .join('\n');
             text = `${segmentText}\n${ocrText}`;
         }
-        const pageLines = this.stripTags(text).split(/\r?\n/)
+        // Entities are the page's spacing and punctuation (see pageStatesMonthAndDay).
+        const pageLines = this.decodeBasicEntities(this.stripTags(text)).split(/\r?\n/)
             .map(line => String(line || ''))
             // OCR marker lines carry an image URL, whose path words must not
             // read as page text.
@@ -31626,6 +31958,22 @@ TEXT:
         }
         verdict.window = window.window;
         const found = this.findUndatedRowCadence(window.lines, ruleCodes);
+        // ONE NIGHT, NOT A CADENCE. "arrive Oct. 29th ... a delightfully
+        // frightful Thursday night": the card states a date, and its one
+        // weekday phrase is that date's own weekday. The phrase names the
+        // night, it does not repeat it — and once that night has passed, the
+        // row is last month's announcement, not a weekly party
+        // (onlyatthecrown.com "Wave of Terror", shipped as every Thursday,
+        // run 20261128-161815). Words that do repeat — "every", "each", a
+        // plural, an ordinal — are never read this way.
+        const passedNight = found ? this.cadencePhraseIsPassedStatedNight(found, window, aiEvent, htmlData) : '';
+        if (passedNight) {
+            verdict.real = false;
+            verdict.drop = true;
+            verdict.kind = 'none';
+            console.log(`📅 UNDATED ROW: "${title}" is dated ${verdict.derivedDate} by ${rrule}, but "${found.phrase}" in its own card is the weekday of the date that card states, ${passedNight}, which has passed — one night, not a cadence; dropped (shown in results)`);
+            return verdict;
+        }
         if (found) {
             verdict.kind = found.kind;
             verdict.vouchedBy = found.phrase;
@@ -31678,6 +32026,34 @@ TEXT:
         verdict.kind = 'none';
         console.log(`📅 UNDATED ROW: "${title}" is dated ${verdict.derivedDate} by ${rrule}, a rule its own ${verdict.window} never states — no date and no cadence in its words; dropped (shown in results)`);
         return verdict;
+    }
+
+    // The date (YYYY-MM-DD) a weekday phrase stands for, when the phrase only
+    // names the night of a date its own card states and that date has passed;
+    // '' otherwise. See assessUndatedRow. Every condition must hold: the
+    // phrase carries no repeating word, the window is the row's own card, the
+    // model read a date the evidence gate refused, the card prints that month
+    // and day, the date falls on the phrase's weekday, and it lies behind the
+    // page's own date.
+    cadencePhraseIsPassedStatedNight(found, window, aiEvent, htmlData) {
+        if (!found || !window || window.window !== 'card') return '';
+        if (found.kind !== 'cadence' && found.kind !== 'weekday') return '';
+        const phrase = String(found.phrase || '').toLowerCase().trim();
+        const dayWord = `(?:${DAY_PHRASE_DAY_ALTERNATION})`;
+        if (!new RegExp(`^${dayWord}(?:\\s+(?:night|afternoon|morning|evening))?$`).test(phrase)) return '';
+        const stated = String(this.getDroppedStatedStartDateValue(aiEvent) || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!stated) return '';
+        const year = Number(stated[1]), month = Number(stated[2]), dayOfMonth = Number(stated[3]);
+        const statedMs = Date.UTC(year, month - 1, dayOfMonth);
+        if (!Number.isFinite(statedMs)) return '';
+        const weekdayCode = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][new Date(statedMs).getUTCDay()];
+        if (!Array.isArray(found.codes) || !found.codes.includes(weekdayCode)) return '';
+        if (!this.pageStatesMonthAndDay(window.lines.slice(1).join('\n'), month, dayOfMonth)) return '';
+        const reference = this.resolvePageReferenceDate(htmlData);
+        if (!(reference instanceof Date)) return '';
+        const referenceMs = Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), reference.getUTCDate());
+        if (!(statedMs < referenceMs)) return '';
+        return stated[0];
     }
 
     reportPageDateConflict(startDate, htmlData, timezone, title) {
@@ -31753,7 +32129,11 @@ TEXT:
     // an image filename or a URL slug never answers for the page (the same
     // rule sourceStatesValueYear states at length).
     pageStatesMonthAndDay(text, month, day) {
-        const source = this.stripTags(String(text || ''));
+        // Entities are spacing too: a builder that colours each word writes
+        // "NOVEMBER</span><a><span>&nbsp;</span></a><span>28", and a date the
+        // reader sees in one piece must not read as absent here (GRUNT's season
+        // closer, withheld on its own night, run 20261128-053520).
+        const source = this.decodeBasicEntities(this.stripTags(String(text || '')));
         if (!source) return false;
         const monthNumber = parseInt(month, 10);
         const dayNumber = parseInt(day, 10);
