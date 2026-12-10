@@ -17363,7 +17363,10 @@ Rules:
             }
             return { result: 'bear', provenance: `keyword: ${matched.join(', ')}`, keywords: matched.slice() };
         }
-        if (matched.length > 0) {
+        if (matched.length > 0 && keywordTier.source === 'name-only') {
+            const named = keywordTier.names.map(entry => `${entry.keyword} in ${entry.shape}, "${entry.name}"`).filter((line, index, list) => list.indexOf(line) === index);
+            console.log(`🎭 NAME, NOT NIGHT: "${event.title || 'Unknown'}" — keyword ${named.join('; ')} — a name does not say what the night is; deferring to the AI tier`);
+        } else if (matched.length > 0) {
             console.log(`🐻 BEAR CHECK: keyword ${matched.join(', ')} appears only in the description of "${event.title || 'Unknown'}" and names no registry brand — deferring to the AI tier`);
         }
         // A bear word on the poster is never a keyword verdict (see
@@ -17812,11 +17815,22 @@ Rules:
 
     // { bar, words } when the event's own poster carries a bear word and the
     // event is at a bar the owner marked bear; null otherwise.
+    // A word that sits only inside a name on the poster (who hosts, presents
+    // or sponsors, a handle) is not the night's: nine "RuPaul's Drag Race …
+    // Viewing Party" nights were made bear by their host's handle, "@HUFFLE
+    // SCRUFF", and a pop night by "HOSTED BY: GINGERBEAR", over the AI's not
+    // bear (Meeting House Tavern, run 20261210-103600).
     getPosterBearSceneBar(event) {
-        const words = this.matchBearKeywords(this.getFlyerTextEvidence(event));
-        if (words.length === 0) return null;
+        const read = this.readBearKeywordsOutsideNames(this.getFlyerTextEvidence(event), null, { poster: true });
+        if (read.standing.length === 0 && read.named.length === 0) return null;
         const bar = this.getCuratedEventBar(event);
-        return bar && bar.scene === 'bear' ? { bar, words } : null;
+        if (!bar || bar.scene !== 'bear') return null;
+        if (read.standing.length === 0) {
+            const named = read.named.map(entry => `${entry.keyword} in ${entry.shape}, "${entry.name}"`);
+            console.log(`🎭 NAME, NOT NIGHT: "${(event && event.title) || 'Unknown'}" — on its poster at ${bar.name}, a bear bar: ${named.join('; ')} — who hosts or presents a night does not make it bear; the poster rule does not apply`);
+            return null;
+        }
+        return { bar, words: read.standing };
     }
 
     isPosterOnlyTagHit(hit) {
@@ -18202,20 +18216,163 @@ Rules:
         if (!Array.isArray(matched) || matched.length === 0) {
             return { shortCircuit: false, source: 'none', brand: '' };
         }
-        if (this.matchBearKeywords(event && event.title).length > 0) {
+        // A bear word that is only part of a NAME in the title (a performer,
+        // the venue, a handle) is not the night's own word: see
+        // readBearKeywordsOutsideNames.
+        const names = [];
+        const title = this.readBearKeywordsOutsideNames(event && event.title, event);
+        if (title.standing.length > 0) {
             return { shortCircuit: true, source: 'title', brand: '' };
         }
+        names.push(...title.named);
         // The name the page stated is the title too (see statedNameBehindTitle).
-        const statedHit = this.getStatedTitles(event).find(stated => this.matchBearKeywords(stated).length > 0);
-        if (statedHit) {
-            return { shortCircuit: true, source: 'stated-title', brand: '', stated: statedHit };
+        for (const stated of this.getStatedTitles(event)) {
+            const read = this.readBearKeywordsOutsideNames(stated, event);
+            if (read.standing.length > 0) {
+                return { shortCircuit: true, source: 'stated-title', brand: '', stated };
+            }
+            names.push(...read.named);
         }
-        if (this.matchBearKeywords(event && event.bar).length > 0) {
-            return { shortCircuit: true, source: 'venue', brand: '' };
+        const barWords = this.matchBearKeywords(event && event.bar);
+        if (barWords.length > 0) {
+            if (this.isBearNamedVenueIdentity(event)) {
+                return { shortCircuit: true, source: 'venue', brand: '' };
+            }
+            names.push(...barWords.map(keyword => ({ keyword, shape: 'the venue\'s own name', name: String(event.bar).trim() })));
         }
         const brand = this.textNamesBearBrand(event && event.description);
         if (brand) return { shortCircuit: true, source: 'description-brand', brand };
+        if (names.length > 0) return { shortCircuit: false, source: 'name-only', brand: '', names };
         return { shortCircuit: false, source: 'description-generic', brand: '' };
+    }
+
+    // NAME, NOT NIGHT (2026-12-10). A bear word in the title or the venue
+    // field settled the keyword tier wherever it sat, and one run kept
+    // "REMI • A Remi Wolf Drag Tribute" on a singer's surname, "Facebook" on
+    // the bar it was read at (Woofs Atlanta), a male revue on "Hairy Mary's",
+    // two Bollywood nights on "Cubora" and "ZONE 33 PRESENTS: MADGRRL" on
+    // three letters inside a DJ's name (run 20261210-103600). A word that is
+    // only part of a name says who plays or where, not what the night is.
+    // Such a hit does not settle the tier: the AI tier reads the event, with
+    // the venue and the promoter context it always had. Nothing is dropped
+    // here, and with no AI to ask the keyword verdict stands as before.
+    //
+    // Is the bear word at [start, end) of `text` part of a name? Shapes, all
+    // read off the event's own text:
+    //   a handle          "@hufflescruff"
+    //   the venue's name  the event's own `bar` repeated in the title
+    //   a performer       after a credit: "Ft. DJ Papa Bear", "hosted by …"
+    //   a tribute act     "A Remi Wolf Drag Tribute", "Tribute to …"
+    //   inside a word     letters on both sides: "MADGRRL", "Rotterdam"
+    //                     (a brand that starts or ends on the word stands:
+    //                     Cubhouse, Bearracuda, Underbear, MEGAWOOF)
+    //   another sense     "Fur Coat", "faux fur": the garment
+    // options.poster: the text is a poster, where a credit and its name sit
+    // on stacked lines and a sponsor is credited too. Returns the shape's
+    // name, or '' for a plain word.
+    describeBearWordInName(text, start, end, event = null, options = {}) {
+        const source = String(text || '');
+        const word = source.slice(start, end).toLowerCase();
+        const before = source.slice(0, start);
+        const after = source.slice(end);
+        const token = `${(before.match(/\S*$/) || [''])[0]}${source.slice(start, end)}${(after.match(/^\S*/) || [''])[0]}`;
+        if (/^@[\p{L}\p{N}_]/u.test(token)) return 'a handle';
+        for (const venueName of this.getEventVenueNamePhrases(event)) {
+            const lowered = source.toLowerCase();
+            for (let at = lowered.indexOf(venueName); at !== -1; at = lowered.indexOf(venueName, at + 1)) {
+                if (at <= start && end <= at + venueName.length) return 'the venue\'s own name';
+            }
+        }
+        const lettersBefore = (before.match(/[\p{L}\p{N}]*$/u) || [''])[0];
+        const lettersAfter = (after.match(/^[\p{L}\p{N}]*/u) || [''])[0];
+        // "bear" is left out: a pun on it is how bear parties are named
+        // (Hibearnation, CABEARET — both kept in every saved run).
+        if (word !== 'bear' && lettersBefore && lettersAfter && !/^(?:s|z|es|'s|’s)$/i.test(lettersAfter)) return 'inside a longer word';
+        if (word === 'fur' && (/^\s+coats?\b/i.test(after) || /\bfaux\s+$/i.test(before))) return 'the garment';
+        const sameLine = before.split('\n').pop();
+        const restOfLine = after.split('\n')[0];
+        // Up to two more words of the name may stand between the credit and
+        // the word; a joining word ("DJ night for bears") ends the name.
+        const nameWords = '(?:(?!(?:and|at|for|of|the|in|on|to|a|x|with|night|party)\\b)[\\p{L}\\p{N}\'’.]+[ \\t]+){0,2}';
+        const credit = '(?:\\b(?:ft|feat|featuring|starring|dj|mc|vj)\\b\\.?|\\b(?:hosted|music|beats|sounds|performances?)\\s+by\\b)';
+        if (new RegExp(`${credit}[ \\t:]*${nameWords}[\\p{L}\\p{N}@]*$`, 'iu').test(sameLine)) return 'a performer\'s name';
+        if (/^[\p{L}\p{N}]*(?:[ \t]+[\p{L}\p{N}'’.]+){0,2}[ \t]+tribute\b/iu.test(restOfLine)
+            || /\btribute\s+to\s+(?:[\p{L}\p{N}'’.]+[ \t]+){0,2}[\p{L}\p{N}]*$/iu.test(sameLine)) return 'a tribute act\'s name';
+        if (options.poster === true) {
+            // A handle the poster broke in two: a short line that opens on "@".
+            const line = `${sameLine}${source.slice(start, end)}${restOfLine}`.trim();
+            if (/^@\S/.test(line) && line.split(/\s+/).length <= 3) return 'a handle';
+            // A poster stacks its lines: the credit ends one ("HOSTED BY:")
+            // and the name starts the next; a host line may carry two names
+            // ("HOSTED BY: JAIRO REYNA @HUFFLE SCRUFF").
+            const lead = before.split('\n').slice(-2).join('\n');
+            if (new RegExp(`${credit}[ \\t:]*\\n[^\\n.!?]{0,40}$`, 'iu').test(lead)
+                || /\bhosted\s+by\b[^\n.!?]{0,40}$/i.test(sameLine)) return 'a performer\'s name';
+            // Who pays for the night. Who PRESENTS it stands: that is how a
+            // bear promoter signs its poster ("BEARMANIA PRESENTS").
+            if (/\b(?:sponsored|powered)\s+by\b[^\n.!?]{0,40}$/i.test(sameLine)
+                || /\b(?:sponsored|powered)\s+by\b[ \t:]*\n[^\n.!?]{0,40}$/i.test(lead)) return 'a sponsor\'s name';
+        }
+        return '';
+    }
+
+    // The event's venue name as it may be repeated in a title: the whole
+    // `bar`, and its lead when the field carries a tagline ("Cubora - A
+    // luxury nightclub experience"). Lower-cased; none when the venue is
+    // bear identity itself (isBearNamedVenueIdentity).
+    getEventVenueNamePhrases(event) {
+        const bar = String((event && event.bar) || '').trim().toLowerCase();
+        if (bar.length < 4 || this.isBearNamedVenueIdentity(event)) return [];
+        const lead = bar.split(/\s+[-–—|]\s+/)[0].trim();
+        return [...new Set([bar, lead, bar.replace(/^the\s+/, ''), lead.replace(/^the\s+/, '')])].filter(name => name.length >= 4);
+    }
+
+    // A bear word in the venue's name is identity only where something
+    // curated says so: the owner marked the bar bear (data/bars `scene:
+    // bear`), the name is a registry bear brand (CHUNK-PARTY.COM), or the
+    // event is a registry bear promoter's own (Bears Sitges Week's nights
+    // at BEARS DISCO and Bear-Village, read on bearssitges.org). Any other
+    // bar that happens to carry the letters (Hairy Mary's, The Shady Pig,
+    // Black Bear Lodge) is a name, and the AI tier reads the event.
+    isBearNamedVenueIdentity(event) {
+        const bar = String((event && event.bar) || '').trim();
+        if (!bar || this.matchBearKeywords(bar).length === 0) return false;
+        if (this.textNamesBearBrand(bar)) return true;
+        const curated = this.getCuratedEventBar(event);
+        if (curated && curated.scene === 'bear') return true;
+        const match = this.matchEventToPromoter(event);
+        const entry = (match && match.entry) || this.getEventPromoterEntry(event);
+        const parent = entry && typeof entry.parent === 'string' && entry.parent.trim() ? this.getPromoterEntryByName(entry.parent.trim()) : null;
+        const affinity = String((parent && parent.bearAffinity) || (entry && entry.bearAffinity) || '').trim().toLowerCase();
+        return affinity === 'always' || affinity === 'usually';
+    }
+
+    // The bear words of `text`, split by where each sits: `standing` holds
+    // the words with at least one plain occurrence, `named` the words whose
+    // every occurrence is part of a name (describeBearWordInName), each with
+    // the shape and the words around it for the log.
+    readBearKeywordsOutsideNames(text, event = null, options = {}) {
+        const source = String(text || '');
+        const result = { standing: [], named: [] };
+        for (const keyword of this.matchBearKeywords(source)) {
+            const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const pattern = this.bearSubstringKeywords.includes(keyword) ? new RegExp(escaped, 'gi') : new RegExp(`\\b${escaped}\\b`, 'gi');
+            let match;
+            let shape = '';
+            let name = '';
+            let plain = false;
+            while ((match = pattern.exec(source))) {
+                const found = this.describeBearWordInName(source, match.index, match.index + match[0].length, event, options);
+                if (!found) { plain = true; break; }
+                if (!shape) {
+                    shape = found;
+                    name = source.slice(Math.max(0, match.index - 24), match.index + match[0].length + 24).replace(/\s+/g, ' ').trim();
+                }
+            }
+            if (plain || !shape) result.standing.push(keyword);
+            else result.named.push({ keyword, shape, name });
+        }
+        return result;
     }
 
     // True when the event was actually extracted from a page on a DIFFERENT

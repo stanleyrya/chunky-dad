@@ -6007,10 +6007,13 @@ test('bear keyword tier: title and venue-name hits still short-circuit; descript
   assert.deepEqual(classify({ title: 'CLUB CHUB: QUENCHD' }),
     { shortCircuit: true, source: 'title', brand: '' });
 
-  // Venue name — a NAME, not prose. These are the corpus's correct
-  // bar-name-only keyword bears.
-  for (const bar of ['BEARS DISCO', 'Bear-Village', 'CHUNK-PARTY.COM']) {
-    assert.deepEqual(classify({ title: 'Osos en la Playa', bar }).shortCircuit, true, bar);
+  // Venue name — identity where something curated says so: a registry bear
+  // brand here, a bar the owner marked bear in the name-not-night tests.
+  assert.deepEqual(classify({ title: 'Osos en la Playa', bar: 'CHUNK-PARTY.COM' }),
+    { shortCircuit: true, source: 'venue', brand: '' });
+  // Any other bar that carries the letters is a name; the AI tier reads it.
+  for (const bar of ['BEARS DISCO', 'Bear-Village']) {
+    assert.equal(classify({ title: 'Osos en la Playa', bar }).source, 'name-only', bar);
   }
 
   // Description-only GENERIC vocabulary — the two the owner ruled on.
@@ -6176,6 +6179,192 @@ test('bear keyword tier: a description-only hit that NAMES a registry brand keep
   // The brand set is DERIVED, never hardcoded: an empty registry finds none.
   const bare = new SharedCore(CITIES, { eventSchema: EventSchema, promoters: [] });
   assert.equal(bare.textNamesBearBrand('Bearracuda is the biggest bear dance party'), '');
+});
+
+// ---------------------------------------------------------------------------
+// Name, not night (2026-12-10). A bear word that is only part of a NAME — a
+// performer, the venue, a handle — settled the keyword tier and kept general
+// nightlife. Every fixture is verbatim from run 20261210-103600.
+// ---------------------------------------------------------------------------
+function createNameNotNightCore() {
+  return new SharedCore(CITIES, {
+    eventSchema: EventSchema,
+    promoters: REAL_PROMOTERS,
+    bars: {
+      atlanta: [{ name: 'Woofs Atlanta', scene: 'adjacent' }],
+      chicago: [{ name: 'Meeting House Tavern', scene: 'bear' }],
+      sitges: [{ name: 'The Bear Cave', scene: 'bear' }]
+    }
+  });
+}
+
+test('name, not night: a bear word inside a performer, venue or handle name does not settle the keyword tier', () => {
+  const core = createNameNotNightCore();
+  const classify = (event) => core.classifyBearKeywordMatch(
+    event,
+    core.matchBearKeywords(`${event.title || ''} ${event.description || ''} ${event.bar || ''}`)
+  );
+  const nameOnly = [
+    [{ title: 'REMI • A Remi Wolf Drag Tribute', bar: "C'mon Everybody" }, 'wolf', "a tribute act's name"],
+    [{ title: 'Facebook', bar: 'Woofs Atlanta', city: 'atlanta' }, 'woof', "the venue's own name"],
+    [{ title: 'Red Flags Only ft. NY', bar: 'Cubora - A luxury nightclub experience' }, 'cub', "the venue's own name"],
+    [{ title: 'Men At Work - Male Revue | Mermaid Beach | Gold Coast', bar: "Hairy Mary's" }, 'hairy', "the venue's own name"],
+    [{ title: 'The Afters with Jay Moogs', bar: 'The Shady Pig' }, 'pig', "the venue's own name"],
+    [{ title: 'ZONE 33 PRESENTS: MADGRRL [USA]', bar: 'Mansions Potts Point' }, 'grr', 'inside a longer word'],
+    [{ title: 'SCUBA SELEKTS', bar: 'Sooki Lounge' }, 'cub', 'inside a longer word'],
+    [{ title: 'Fridays at 77 x Fur Coat 8th Birthday', bar: 'Club 77' }, 'fur', 'the garment'],
+    // The venue's name repeated in the title is still the venue's name.
+    [{ title: "NYE at Hairy Mary's", bar: "Hairy Mary's" }, 'hairy', "the venue's own name"],
+    [{ title: 'Thursdays at Cubora', bar: 'Cubora - A luxury nightclub experience' }, 'cub', "the venue's own name"],
+    // A performer credit.
+    [{ title: 'Sunday Night Ft. DJ Papa Bear', bar: 'LITT EXPERIENCE' }, 'bear', "a performer's name"],
+    [{ title: 'Disco Brunch hosted by Gingerbear' }, 'bear', "a performer's name"],
+    [{ title: 'Open decks with @hufflescruff' }, 'scruff', 'a handle']
+  ];
+  for (const [event, keyword, shape] of nameOnly) {
+    const tier = classify(event);
+    assert.equal(tier.shortCircuit, false, event.title);
+    assert.equal(tier.source, 'name-only', event.title);
+    assert.ok(tier.names.some(entry => entry.keyword === keyword && entry.shape === shape), `${event.title}: ${JSON.stringify(tier.names)}`);
+  }
+
+  // The night's own word still settles the tier.
+  const title = { shortCircuit: true, source: 'title', brand: '' };
+  for (const event of [
+    { title: 'Bear Happy Hour' },
+    { title: 'Cubhouse' },
+    { title: 'CUBHOUSE: Winter Edition', bar: 'Rockbar' },
+    { title: 'WOOF', bar: 'The Eagle' },
+    { title: 'WOOF', bar: 'Woofs Atlanta', city: 'atlanta' },
+    { title: 'Furball' },
+    { title: 'Underbear' },
+    { title: 'Bearracuda' },
+    { title: 'MEGAWOOF' },
+    { title: 'Polarbears on Ice' },
+    { title: 'Hibearnation: Body at Phoenix', bar: 'Phoenix Bar' },
+    { title: 'CABEARET', bar: 'Reflections' },
+    { title: 'Mr. Bear Chicago Contest' },
+    { title: 'DJ night for bears' },
+    { title: 'Bearracuda ft. DJ Papa Bear' },
+    { title: "Bear Night at Hairy Mary's", bar: "Hairy Mary's" },
+    { title: 'Fur Friday' }
+  ]) {
+    assert.deepEqual(classify(event), title, event.title);
+  }
+  // A bar the owner marked bear keeps its name as identity, title or no title.
+  assert.deepEqual(classify({ title: 'BIG BALL', bar: 'The Bear Cave', city: 'sitges' }), { shortCircuit: true, source: 'venue', brand: '' });
+  assert.deepEqual(classify({ title: 'Saturdays at The Bear Cave', bar: 'The Bear Cave', city: 'sitges' }), title);
+  // ...and so does a bear bar a registry bear promoter's own page names.
+  for (const bar of ['BEARS DISCO', 'Bear-Village']) {
+    assert.deepEqual(classify({ title: 'FAREWELL PINK PARTY', bar, description: 'by Scandal', url: 'https://bearssitges.org/bears-sitges-week/' }),
+      { shortCircuit: true, source: 'venue', brand: '' }, bar);
+  }
+  assert.equal(classify({ title: 'Michael Mayer', bar: 'Black Bear Lodge', url: 'https://whereto.party/brisbane' }).source, 'name-only');
+  // A registry brand in the description still settles it.
+  assert.equal(classify({ title: 'Facebook', bar: 'Woofs Atlanta', city: 'atlanta', description: 'Bearracuda is the biggest bear dance party.' }).source, 'description-brand');
+});
+
+test('name, not night: the AI tier judges a name-only hit; with no AI the keyword verdict stands', async () => {
+  const core = createNameNotNightCore();
+  const lines = [];
+  const originalLog = console.log;
+  const judge = async (event, adapter) => {
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await core.computeBearCheckDecision(event, bearCheckConfig('enforce'), adapter); } finally { console.log = originalLog; }
+  };
+  const notBear = buildTagAwareAdapter({ verdict: 'not_bear', eventEvidence: [], reason: 'a drag tribute to a pop singer' });
+  const remi = await judge({ title: 'REMI • A Remi Wolf Drag Tribute', bar: "C'mon Everybody", description: 'Starring: MissMa\'amShe Lindsay Blowhan. Presented by C’mon Everybody.' }, notBear);
+  assert.equal(remi.result, 'not_bear');
+  assert.equal(remi.provenance, 'ai: a drag tribute to a pop singer');
+  assert.ok(lines.some(line => line.startsWith('🎭 NAME, NOT NIGHT: "REMI • A Remi Wolf Drag Tribute" — keyword wolf in a tribute act\'s name')), lines.join('\n'));
+  const facebook = await judge({ title: 'Facebook', bar: 'Woofs Atlanta', city: 'atlanta' }, notBear);
+  assert.equal(facebook.result, 'not_bear');
+
+  // The AI tier can still say bear, on the event's own words.
+  const bear = buildTagAwareAdapter({ verdict: 'bear', eventEvidence: ['big hairy men'], reason: 'a night for big hairy men' });
+  const kept = await judge({ title: 'Sunday Night Ft. DJ Papa Bear', description: 'A night for big hairy men and their admirers.' }, bear);
+  assert.equal(kept.result, 'bear');
+  assert.match(kept.provenance, /^ai: /);
+
+  // No AI to ask: the legacy keyword verdict stands, nothing is dropped.
+  const down = await judge({ title: 'REMI • A Remi Wolf Drag Tribute', bar: "C'mon Everybody" }, buildTagAwareAdapter({}, {}, { fail: true }));
+  assert.equal(down.result, 'bear');
+  assert.equal(down.provenance, 'keyword: wolf (ai unavailable)');
+
+  // A plain bear title never reaches the AI.
+  const plain = buildTagAwareAdapter({ verdict: 'not_bear', reason: 'never asked' });
+  const happyHour = await judge({ title: 'Bear Happy Hour', bar: 'Woofs Atlanta', city: 'atlanta' }, plain);
+  assert.equal(happyHour.result, 'bear');
+  assert.equal(happyHour.provenance, 'keyword: bear, woof');
+  assert.equal(plain.calls.length, 0);
+});
+
+test('name, not night: the owner\'s stored verdict still answers first, both ways', async () => {
+  const entry = (verdict, title, venue, city) => ({ verdict, stampedAt: '2026-12-01T00:00:00.000Z', title, venue, address: '', location: '', city });
+  // Stored bear on a name-only title: the AI's not bear does not undo it.
+  const core = createNameNotNightCore();
+  core.bearVerdicts = [entry('bear', 'REMI • A Remi Wolf Drag Tribute', "C'mon Everybody", 'nyc')];
+  const remi = await core.computeBearCheckDecision(
+    { title: 'REMI • A Remi Wolf Drag Tribute', bar: "C'mon Everybody", city: 'nyc', startDate: '2030-12-30T01:00:00Z' },
+    bearCheckConfig('enforce'), buildTagAwareAdapter({ verdict: 'not_bear', reason: 'a drag tribute' }));
+  assert.equal(remi.result, 'bear');
+  assert.equal(remi.manualStore, true);
+  assert.match(remi.provenance, /^manual store: bear/);
+  // Stored not bear on a plain bear title: the keyword tier does not undo it.
+  core.bearVerdicts = [entry('not_bear', 'Bear Happy Hour', 'Woofs Atlanta', 'atlanta')];
+  const happyHour = await core.computeBearCheckDecision(
+    { title: 'Bear Happy Hour', bar: 'Woofs Atlanta', city: 'atlanta', startDate: '2030-12-30T01:00:00Z' },
+    bearCheckConfig('enforce'), buildTagAwareAdapter({ verdict: 'bear', eventEvidence: ['Bear Happy Hour'], reason: 'bear' }));
+  assert.equal(happyHour.result, 'not_bear');
+  assert.match(happyHour.provenance, /^manual store: not_bear/);
+});
+
+test('name, not night: a host\'s handle or name on the poster does not make a night bear at a bear bar', async () => {
+  const core = createNameNotNightCore();
+  const posters = {
+    'https://cdn.example/rpdr-a.jpg': 'THE MOTHERSHIP IS CALLING.\n\nSEASON 19 SHOWING EVERY FRIDAY AT 7PM STARTING 1.8.27\n\nHOSTED BY: JAIRO REYNA @HUFFLE SCRUFF\n\nMEETING HOUSE\nWOW PRESENTSPLUS',
+    'https://cdn.example/rpdr-b.jpg': "THE MOTHERSHIP IS CALLING.\n\nSEASON 19 SHOWING EVERY FRIDAY AT 7PM\n\nRuPaul's DRAG RACE\n\nHOSTED BY: JAIRO REYNA\n@HUFFLE SCRUFF\n\nMEETING HOUSE\nWOW PRESENTSPLUS",
+    'https://cdn.example/popd.jpg': "MEETING HOUSE TAVERN\nVOLUME 15\nSATURDAY\nDEC 19TH\nTHE DIVAS.\nTHE GLITTER. 9PM.\nODDYSEE PRESENTS: POP'D!\nPOP'D! HOLIDAY\nGLITTER GIRLS\nDJ: AMAN STER\nHOSTED BY:\nGINGERBEAR &\nLALO JMNZ\nTHIRD SATURDAYS • 9PM-1AM • MEETING HOUSE TAVERN • 5025 N CLARK",
+    'https://cdn.example/underbear.jpg': 'JOE FIORE PRESENTS\nUNDERBEAR',
+    'https://cdn.example/potluck.jpg': 'BIG BEAR POTLUCK\nBEER BUST\nNOV 29TH\nBEST BELLY CONTEST\nMr. Lone Star Leather',
+    'https://cdn.example/both.jpg': 'BEAR NIGHT\nHOSTED BY: GINGERBEAR',
+    'https://cdn.example/presents.jpg': 'BEARMANIA PRESENTS\nHOT FOR YOU\nA BACKROOM DISCO',
+    'https://cdn.example/sponsor.jpg': 'TRIVIA TUESDAY\nSPONSORED BY\nBEAR NAKED GRANOLA'
+  };
+  core.setFlyerEvidenceLookup((url) => (posters[url] ? { text: posters[url], classification: 'event-flyer' } : null));
+  const notBear = { verdict: 'not_bear', reason: 'a drag race viewing party' };
+  const lines = [];
+  const originalLog = console.log;
+  const run = async (event) => {
+    const events = [{ bar: 'Meeting House Tavern', city: 'chicago', ...event }];
+    await core.applyFlyerTextEvidence(events, null);
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await core.filterBearEvents(events, bearCheckConfig('enforce'), buildTagAwareAdapter(notBear)); } finally { console.log = originalLog; }
+  };
+  for (const [title, image] of [
+    ["RuPaul's Drag Race Season 19: Premiere Viewing Party", 'https://cdn.example/rpdr-a.jpg'],
+    ["RuPaul's Drag Race: Season 19 Viewing Party", 'https://cdn.example/rpdr-b.jpg'],
+    ["POP'D! Volume 13: Holiday Glitter Girls", 'https://cdn.example/popd.jpg']
+  ]) {
+    assert.equal((await run({ title, image })).length, 0, title);
+  }
+  assert.ok(lines.some(line => line.startsWith('🎭 NAME, NOT NIGHT: "RuPaul\'s Drag Race: Season 19 Viewing Party" — on its poster at Meeting House Tavern, a bear bar: scruff in a handle')), lines.join('\n'));
+  assert.ok(lines.some(line => /bear in a performer's name, "[^"]*HOSTED BY: GINGERBEAR/.test(line)), lines.join('\n'));
+
+  assert.equal((await run({ title: 'Trivia Tuesday', image: 'https://cdn.example/sponsor.jpg' })).length, 0, 'a sponsor is not the night');
+
+  // The night's own words on the poster still make it bear, and so does
+  // the promoter who presents it.
+  for (const [title, image] of [
+    ['PERV', 'https://cdn.example/underbear.jpg'],
+    ['Sunday Potluck', 'https://cdn.example/potluck.jpg'],
+    ['Third Saturdays', 'https://cdn.example/both.jpg'],
+    ['Hot For You', 'https://cdn.example/presents.jpg']
+  ]) {
+    const kept = await run({ title, image });
+    assert.equal(kept.length, 1, title);
+    assert.equal(kept[0].bearSource, 'poster', title);
+  }
 });
 
 test('bear-check prompt: the brand exemplars come from the registry, not from the prompt text', () => {
