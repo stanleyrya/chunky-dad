@@ -26165,6 +26165,13 @@ test('an end at the start’s own clock whole weeks later is the next night, not
   assert.ok(!event.endDate || (new Date(event.endDate).getTime() - new Date(event.startDate).getTime()) < 24 * 60 * 60 * 1000, `end kept: ${event.endDate}`);
   assert.ok(lines.some(line => line.includes('🔁 NEXT NIGHT:')), `got: ${lines.filter(l => /NEXT|END/.test(l)).join(' | ')}`);
   assert.ok(lines.some(line => line.includes('🔤 ENTITY:')));
+  // A week-long all-day row (no clock, or midnight) keeps its span.
+  for (const row of [{ startDate: '2026-12-12', endDate: '2026-12-19' }, { startDate: '2026-12-12', startTime: '00:00', endDate: '2026-12-19', endTime: '00:00' }]) {
+    let festival;
+    const festivalLines = withCapturedLogs(() => { festival = parser.normalizeAiEvent({ title: 'Winter Bear Week', ...row }, {}, { html: '<html><body><h1>Winter Bear Week</h1><p>12 Dec 2026 to 19 Dec 2026</p></body></html>', url: 'https://club.example/week' }, null); });
+    assert.ok(festival, 'the festival row is read');
+    assert.ok(!festivalLines.some(line => line.includes('🔁 NEXT NIGHT:')), `fired on an all-day week: ${JSON.stringify(row)}`);
+  }
 });
 
 test('coverage audit: shared card notes claim nothing, and a window opening on a card’s closing date is its tail', () => {

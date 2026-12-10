@@ -29883,10 +29883,12 @@ TEXT:
         // came back seven days long (hcbears.com.au via The Bear Calendar,
         // run 20261210-103600: Furry Friday ended a week after it began;
         // beefdip.com's "seven nights" takeover the same). Asked only of
-        // a start with a stated clock — a week-long all-day row keeps its
-        // span.
+        // a start with a stated clock that is not midnight — a week-long
+        // all-day row ("Thu 3 Dec 2026 to Thu 10 Dec 2026") keeps its span.
+        const statedStartClock = String(this.firstNonEmpty(aiEvent.startTime,
+            (/T(\d{2}:\d{2})/.exec(String(aiEvent.start || aiEvent.startDate || '')) || [])[1], '') || '').trim();
         if (startDate instanceof Date && endDate instanceof Date && !isNaN(startDate.getTime()) && !isNaN(endDate.getTime())
-            && /\d/.test(String(this.firstNonEmpty(aiEvent.startTime, /T\d{2}:\d{2}/.test(String(aiEvent.start || '')) ? aiEvent.start : '', '') || ''))) {
+            && /\d/.test(statedStartClock) && !/^(?:0?0[:.h]00|12(?::00)?\s*a\.?m\.?|midnight)/i.test(statedStartClock)) {
             const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
             const spanMs = endDate.getTime() - startDate.getTime();
             if (spanMs >= WEEK_MS && spanMs % WEEK_MS === 0) {
