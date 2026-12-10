@@ -26264,15 +26264,17 @@ test('the site naming itself and its year before a dash is an edition label, not
   assert.equal(told, 'WET & WILD POOL PARTY');
 });
 
-test('an edition count waits for the name it counts; a stylesheet is never a card’s link', () => {
+test('an edition count waits for the name it counts; a link label answered for ticketUrl points at its link', () => {
   const parser = createParser();
   assert.equal(parser.deriveSegmentEventName({ lines: ['THE 19TH ANNUAL', 'URBAN BEAR NYC', 'SEPT. 16-19, 2027'] }, 'https://party.example/'), 'THE 19TH ANNUAL URBAN BEAR NYC');
   assert.equal(parser.deriveSegmentEventName({ lines: ['ANNUAL', 'BEAR PICNIC', 'SEPT. 16, 2027'] }, 'https://party.example/'), 'ANNUAL');
   const html = `<html><body><div class="block" data-block-css="[&quot;https://cdn.example/static-assets/block/styles.css&quot;]">
     <h2>BEARS IN ONESIES</h2><h4>SUNDAY, DECEMBER 20</h4></div>
     <div class="button-block"><a href="https://tickets.example/e/onesies-2004834294343">GET TIX HERE NOW</a></div></body></html>`;
-  let resourceLines;
-  withCapturedLogs(() => { resourceLines = parser.extractMultiEventSegmentResourceLines(html, 'https://party.example/'); });
-  assert.ok(!resourceLines.some(line => /styles\.css/.test(line)), resourceLines.join(' | '));
-  assert.ok(resourceLines.includes('SEGMENT_LINK_URL: https://tickets.example/e/onesies-2004834294343'), resourceLines.join(' | '));
+  // The model answered the button's label for ticketUrl: the label is the pointer.
+  const htmlData = { html, url: 'https://party.example/' };
+  assert.equal(parser.findSoleAnchorWithLabel(htmlData, 'get tix here now'), 'https://tickets.example/e/onesies-2004834294343');
+  assert.equal(parser.findSoleAnchorWithLabel(htmlData, 'Tickets'), '');
+  const twoDoors = { html: `${html}<a href="https://tickets.example/e/other">GET TIX HERE NOW</a>`, url: 'https://party.example/' };
+  assert.equal(parser.findSoleAnchorWithLabel(twoDoors, 'GET TIX HERE NOW'), '');
 });

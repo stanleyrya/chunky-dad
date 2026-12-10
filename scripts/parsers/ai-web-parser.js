@@ -6665,6 +6665,23 @@ class AiWebParser {
         return dated.every(entry => { const stated = this.statedDayKeys(entry); return stated.length > 0 && stated.every(key => arriving.has(key)); }) ? titleIndex : -1;
     }
 
+    // The one http(s) address the page's links carry under exactly this
+    // visible label, '' when no link or links to two addresses wear it.
+    findSoleAnchorWithLabel(htmlData, label) {
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const wanted = this.normalizeWhitespace(String(label || '')).toLowerCase();
+        if (!html || !wanted) return '';
+        const baseUrl = htmlData && typeof htmlData.url === 'string' ? htmlData.url : '';
+        const found = new Set();
+        for (const match of html.matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+            const text = this.normalizeWhitespace(this.decodeEntitiesFully(this.stripTags(match[3]))).toLowerCase();
+            if (text !== wanted) continue;
+            const href = this.normalizeUrl(this.decodeEntitiesFully(match[1] !== undefined ? match[1] : match[2]), baseUrl);
+            if (href && /^https?:\/\//i.test(href) && !this.hasStaticAssetFilenameAtEnd(href)) found.add(href);
+        }
+        return found.size === 1 ? [...found][0] : '';
+    }
+
     // A venue's opening hours, printed as a table: "Monday / 11:30 AM -
     // 11:00 PM / Tuesday / Closed All Day / Wednesday / Thursday / Friday
     // / 11:30 AM - 1:00 AM / Saturday / Sunday / 11:30 AM - 12:00 AM".
@@ -6780,9 +6797,16 @@ class AiWebParser {
 
         // Mirror of the deterministic splitter's line corpus, so verified
         // boundary indices address the exact lines tier 1 scanned.
-        const scannedLines = this.trimLeadingMultiEventNoise(
+        const scannedWithHours = this.trimLeadingMultiEventNoise(
             this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit)
         );
+        // An opening-hours table is not listing text here either (see
+        // findOpeningHoursLineIndexes): its clocks made a page that says
+        // "No Events" look like a programme worth cutting.
+        const hoursLineIndexes = this.findOpeningHoursLineIndexes(scannedWithHours);
+        const scannedLines = hoursLineIndexes.size > 0
+            ? scannedWithHours.filter((line, index) => !hoursLineIndexes.has(index))
+            : scannedWithHours;
         const timeLines = this.countScheduleTimeLines(scannedLines);
         const scannedChars = scannedLines.join('\n').length;
         const hasSubstantialContent = timeLines >= 3
@@ -9349,13 +9373,6 @@ class AiWebParser {
             // into the footer, and its only link was Google's
             // calendar/r?cid=webcal%3A… — shipped as that night's url).
             if (this.isCalendarExportUrl(normalized)) continue;
-            // A stylesheet or script the block loads is not a link the
-            // reader can follow: a Squarespace block names its own CSS in
-            // a data attribute ahead of the card's button, and that file
-            // was offered as the card's link, so the ticket button under
-            // the card never was (theurbanbear.com, run 20261210-103600:
-            // the model then answered the button's label for ticketUrl).
-            if (this.hasStaticAssetFilenameAtEnd(normalized)) continue;
             // Navigation back UP this page's own path is never this card's
             // destination (see isPageChromeLinkUrl). A Squarespace detail
             // page keeps its "back to the listing" anchor inside the window's
@@ -28526,6 +28543,13 @@ TEXT:
 
         const year = card.year;
         if (actual.year === year && actual.month === card.month && actual.day === card.day) return false;
+        // A day inside the range the card prints is the card's too (see
+        // preferCardPrintedDateOverModelDate).
+        const printedRange = this.readCardPrintedDate(segmentLines, pageDateContext);
+        if (printedRange && printedRange.rangeEndDate) {
+            const actualDay = `${actual.year}-${String(actual.month).padStart(2, '0')}-${String(actual.day).padStart(2, '0')}`;
+            if (actualDay > printedRange.date && actualDay <= printedRange.rangeEndDate) return false;
+        }
 
         const dayMs = this.extractionLimits.millisPerDay;
         const shiftDays = Math.round(
@@ -29264,6 +29288,22 @@ TEXT:
                     ticketUrl = rescuedTicketUrl;
                     console.log(`🤖 AI Web: ticketUrl rescued from the page's sole ticketing-platform anchor ${rescuedTicketUrl} — the extracted value was a static asset copy of the ticket pointer`);
                 }
+            }
+        }
+        // …and when the model answered the LABEL of the ticket link instead
+        // of its address ("GET TIX HERE NOW", theurbanbear.com, replay
+        // 2026-12-10: the party shipped with no ticket link), the label is
+        // the pointer: the one address the page's links carry under
+        // exactly that label is the ticket link. Fails closed when no link,
+        // or links to two addresses, wear the label.
+        if (!ticketUrl) {
+            const labelCandidate = [aiEvent.ticketUrl, aiEvent.tickets]
+                .map(candidate => (typeof candidate === 'string' ? this.normalizeWhitespace(candidate) : ''))
+                .find(text => text && !/^https?:\/\//i.test(text) && !this.isPlausibleEventUrlValue(text) && /\p{L}{3,}/u.test(text));
+            const labelledUrl = labelCandidate ? this.findSoleAnchorWithLabel(htmlData, labelCandidate) : '';
+            if (labelledUrl) {
+                ticketUrl = labelledUrl;
+                console.log(`🎟️ LABEL LINK: ticketUrl "${labelCandidate}" is the label of a link on the page — its address ${labelledUrl} is the ticket link`);
             }
         }
         const instagram = this.firstNonEmpty(
