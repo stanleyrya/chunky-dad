@@ -8659,6 +8659,7 @@ function createCrawlHarness(pages) {
         if (page.discoveredSegments) result.discoveredSegments = page.discoveredSegments;
         if (page.discoveredSocialLinks) result.discoveredSocialLinks = page.discoveredSocialLinks;
         if (page.discoveredOrganizer) result.discoveredOrganizer = page.discoveredOrganizer;
+        if (page.doorProblems) result.doorProblems = page.doorProblems;
         return result;
       }
     }
@@ -31990,6 +31991,54 @@ test('processParser: a configured URL the run could not read is named in result.
     {}, createCrawlHarness({ 'https://fine.example/events': pages['https://fine.example/events'] }).httpAdapter, createDisplayAdapterStub(), parsers
   );
   assert.equal(clean.unreadUrls, undefined, 'no field at all when every configured url was read');
+});
+
+// 2026-12-10 — a door that yields nothing is a source problem, never a quiet
+// empty page. Black Eagle Toronto and The Boatslip read 0 events with no
+// error and no log line when their calendar widget moved its events to a
+// feed the reader did not know. The parser now names such a door on the page
+// result (`doorProblems`); the crawl counts each as a run error, and a door
+// that could not be read at all on a configured url makes the source NOT READ.
+test('processParser: a door problem the parser reports is a run error with a warning line; an unread door on a configured url makes the source NOT READ, an empty one does not', async () => {
+  const core = createCore();
+  const soon = (days) => new Date(Date.now() + days * 86400000);
+  const run = async (pages, urls) => {
+    const display = createDisplayAdapterStub();
+    const { httpAdapter, parsers } = createCrawlHarness(pages);
+    const result = await core.processParser({ name: 'Widget Bar', urls, alwaysBear: true, ai: CRAWL_AI }, {}, httpAdapter, display, parsers);
+    return { result, display };
+  };
+
+  const unreadDoor = await run({
+    'https://widget.example/': { doorProblems: [{ door: 'elfsight', url: 'https://widget.example/', unread: true, message: 'Elfsight calendar widget read 0 events — widget w1: its event feed (source s1) could not be read (HTTP 500)' }] }
+  }, ['https://widget.example/']);
+  assert.equal((unreadDoor.result.crawlErrors || []).length, 1, 'the door problem is a run error');
+  assert.match(unreadDoor.result.crawlErrors[0], /^SYSTEM: Door problem on URL https:\/\/widget\.example\/: Elfsight calendar widget read 0 events/);
+  assert.deepEqual((unreadDoor.result.unreadUrls || []).map(entry => entry.url), ['https://widget.example/'], 'and the configured url counts as NOT READ');
+  assert.match(unreadDoor.result.unreadUrls[0].reason, /Elfsight calendar widget read 0 events/);
+  assert.equal(unreadDoor.display.logs.filter(line => line.includes('🚨 DOOR PROBLEM: https://widget.example/')).length, 1, 'one warning line names the page and the problem');
+  assert.equal(unreadDoor.display.logs.filter(line => line.includes('NOT READ') && /never as empty/.test(line)).length, 1);
+
+  // A calendar that answered with nothing was read: an error, not NOT READ.
+  const emptyDoor = await run({
+    'https://widget.example/': { doorProblems: [{ door: 'elfsight', url: 'https://widget.example/', unread: false, message: 'Elfsight calendar widget read 0 events — widget w1: it published no event' }] }
+  }, ['https://widget.example/']);
+  assert.equal((emptyDoor.result.crawlErrors || []).length, 1);
+  assert.equal(emptyDoor.result.unreadUrls, undefined, 'an empty calendar is not an unread source');
+
+  // On a crawl page the problem is a page error; only configured urls are NOT READ.
+  const deeper = await run({
+    'https://widget.example/': { events: [{ title: 'Bear Night', startDate: soon(6), bar: 'The Den' }], additionalLinks: ['https://widget.example/calendar'] },
+    'https://widget.example/calendar': { doorProblems: [{ door: 'elfsight', url: 'https://widget.example/calendar', unread: true, message: 'Elfsight calendar widget read 0 events — widget w1: its boot payload carries neither events nor an event source this reader knows' }] }
+  }, ['https://widget.example/']);
+  assert.equal((deeper.result.crawlErrors || []).length, 1);
+  assert.match(deeper.result.crawlErrors[0], /^SYSTEM: Door problem on crawl page https:\/\/widget\.example\/calendar: /);
+  assert.equal(deeper.result.unreadUrls, undefined);
+
+  // No problem, no field, no line.
+  const clean = await run({ 'https://widget.example/': { events: [{ title: 'Bear Night', startDate: soon(6), bar: 'The Den' }] } }, ['https://widget.example/']);
+  assert.equal(clean.result.crawlErrors, undefined);
+  assert.equal(clean.display.logs.filter(line => line.includes('DOOR PROBLEM')).length, 0);
 });
 
 // ── Crawl scope (2026-11-09): entity-encoded addresses, aliases that fail closed ──

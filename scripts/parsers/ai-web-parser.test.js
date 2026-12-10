@@ -18345,6 +18345,222 @@ test('a failed or odd-shaped Elfsight boot leaves the page unchanged', async () 
     { html: '<div/>', url: 'https://bar.example/calendar' }, parserConfig, boom), []);
 });
 
+// 2026-12-10 — source-backed Elfsight calendars. The boot payload of Black
+// Eagle Toronto's and The Boatslip's widget stopped carrying the events
+// (settings.events) and names a source instead (settings.source: "<uuid>");
+// the widget's own script then asks widget-data.service.elfsight.com for the
+// upcoming occurrences (…/query, paged by cursor) and for their entries
+// (…/items?ids=…), sending the payload's public token. Both sources read 0
+// events with no error and no log line. Fixtures below are cut down from the
+// real answers (blackeagletoronto.com, 2026-12-10); the token is made up.
+const ELFSIGHT_SOURCE_ID = '7700dcb3-0c89-456d-9cdf-342d103a714e';
+function elfsightPublicToken(expSeconds) {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ type: 'PUBLIC', widgetPid: ELFSIGHT_WIDGET_ID, app: 'event-calendar', iat: expSeconds - 172800, exp: expSeconds })}.c2lnbmF0dXJl`;
+}
+function elfsightSourceBootPayload({ token = elfsightPublicToken(4102444800), settings = { source: ELFSIGHT_SOURCE_ID, demoEvents: [] }, app = 'event-calendar' } = {}) {
+  return JSON.stringify({ status: 1, data: { widgets: { [ELFSIGHT_WIDGET_ID]: { status: 1, data: { app, settings: { ...settings, widgetId: ELFSIGHT_WIDGET_ID }, public_widget_token: token } } }, assets: [] } });
+}
+const ELFSIGHT_SOURCE_ITEMS = [
+  { id: '27e85c0c-8a96-40e9-91ea-429d0661045b', name: 'G.L.U.E .', start: { date: '2026-12-10', time: '19:00:00', type: 'datetime' }, end: { date: '2026-12-10', time: '19:00:00', type: 'datetime' }, isAllDay: true, isHidden: false, description: '<div>An evening of SOCIAL, PLAY AND GEAR NIGHT&nbsp;- Monthly on the 2nd Thursday </div>', timeZone: 'America/Toronto', repeatPeriod: 'nthDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['th'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [{ id: '2fa8b0ec-d040-4f75-946c-dfe146b45cef', name: 'A GEAR & LEATHER UNTIED EVENT' }, { id: 'f21eddce-b529-4281-b45d-7f3df5c77aff', name: '7PM SOCIAL / 8PM PLAY / NO COVER' }], coverImage: { url: 'https://files.elfsightcdn.com/eafe4a4d-3436-495d-b748-5bdce62d911d/bfc616f2-278f-40ba-b4cb-dc409fdb30f6/G-L-U-E-every-2nd-thurs-900px-square.jpg' } },
+  { id: 'e7ad2f3c-c536-4a6b-9042-0333bad182ca', name: 'EROTIC LIFE DRAWING', start: { date: '2026-12-12', time: '16:00:00', type: 'datetime' }, end: { date: '2026-12-12', time: '19:00:00', type: 'datetime' }, isAllDay: false, isHidden: false, description: '', timeZone: 'America/Toronto', repeatPeriod: 'noRepeat', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['sa'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [{ id: '3f5a6dac-904c-4fa4-9a1d-4c9544995dfd', name: '4PM-7PM / NO COVER' }], coverImage: { url: 'https://files.elfsightcdn.com/eafe4a4d-3436-495d-b748-5bdce62d911d/60416d52-bb1e-4192-8098-34e691ad1f9e/Black-Eagle-round-logo-transparent-1200-square.png' } },
+  { id: 'da1325c2-629d-414f-b0c4-20e8d87cf368', name: 'WANKER', start: { date: '2026-04-22', time: '20:00:00', type: 'datetime' }, end: { date: '2026-04-22', time: '20:00:00', type: 'datetime' }, isAllDay: true, isHidden: false, description: '', timeZone: 'America/Toronto', repeatPeriod: 'nthDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['we'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [{ id: '6a4c5885-b463-4d08-bddf-0cf5f70cb0b2', type: 'skip', originalDate: 1782345600000 }], tags: [{ id: '9a222107-75be-4c65-9b48-ea1804f22e33', name: 'STARTS 8PM TO CLOSE' }], coverImage: null },
+  { id: 'af4a98ed-9c96-4aca-aa51-013ee898841e', name: 'NORTHERN BEAR BASH', start: { date: '2027-01-30', time: '21:00:00', type: 'datetime' }, end: { date: '2027-01-30', time: '21:45:00', type: 'datetime' }, isAllDay: false, isHidden: false, description: '<div>an evening for bears and their admirers</div>', timeZone: 'America/Toronto', repeatPeriod: 'lastDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['sa'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [], coverImage: null },
+  // Not in the real answer: the feed's spelling of a hidden entry.
+  { id: '00000000-0000-4000-8000-000000000001', name: 'STAFF ONLY', start: { date: '2026-12-20', time: '10:00:00', type: 'datetime' }, end: { date: '2026-12-20', time: '11:00:00', type: 'datetime' }, isAllDay: false, isHidden: true, timeZone: 'America/Toronto', repeatPeriod: 'noRepeat', exceptions: [], tags: [] }
+];
+// The feed as the service answers it: page 1 names three occurrences (one
+// entry twice — its next two nights) and a cursor, page 2 the rest.
+function createElfsightSourceAdapter({ boot = elfsightSourceBootPayload(), failFeed = null } = {}) {
+  const requests = [];
+  const occurrence = (item, date) => ({ eventId: item.id, occurrenceId: `${item.id}-${date}`, start: { date, time: '00:00:00', type: 'datetime' }, end: { date, time: '00:00:00', type: 'datetime' }, timeZone: item.timeZone });
+  const [glue, drawing, wanker, bash, hidden] = ELFSIGHT_SOURCE_ITEMS;
+  const adapter = {
+    requests,
+    fetchData: async (url, options = {}) => {
+      requests.push({ url, options });
+      if (url.startsWith('https://core.service.elfsight.com/p/boot/')) return { html: typeof boot === 'function' ? boot(options) : boot };
+      const base = `https://widget-data.service.elfsight.com/api/event-calendar/v1/sources/${ELFSIGHT_SOURCE_ID}`;
+      if (!url.startsWith(`${base}/`)) throw new Error(`unexpected request ${url}`);
+      if (failFeed) {
+        const failure = failFeed(url, options);
+        if (failure) throw failure;
+      }
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/query')) {
+        const second = parsed.searchParams.get('cursor') === 'CURSOR+2/=';
+        return { html: JSON.stringify({ payload: second
+          ? { upcoming: { none: [occurrence(wanker, '2026-12-23'), occurrence(bash, '2027-01-30'), occurrence(hidden, '2026-12-20')] }, past: [], pageInfo: { nextCursor: null, hasNextPage: false }, counts: { upcoming: 6, past: 255, total: 261 } }
+          : { upcoming: { none: [occurrence(glue, '2026-12-10'), occurrence(drawing, '2026-12-12'), occurrence(glue, '2027-01-14')] }, past: [], pageInfo: { nextCursor: 'CURSOR+2/=', hasNextPage: true }, counts: { upcoming: 6, past: 255, total: 261 } } }) };
+      }
+      if (parsed.pathname.endsWith('/items')) {
+        const ids = String(parsed.searchParams.get('ids') || '').split(',');
+        return { html: JSON.stringify({ payload: ELFSIGHT_SOURCE_ITEMS.filter(item => ids.includes(item.id)) }) };
+      }
+      throw new Error(`unexpected request ${url}`);
+    }
+  };
+  return adapter;
+}
+async function captureElfsightConsole(run) {
+  const lines = [];
+  const original = { log: console.log, warn: console.warn };
+  console.log = (...args) => lines.push(args.join(' '));
+  console.warn = (...args) => lines.push(args.join(' '));
+  try {
+    return { value: await run(), lines };
+  } finally {
+    console.log = original.log;
+    console.warn = original.warn;
+  }
+}
+
+test('Elfsight: a calendar whose boot payload names a source is read from the source feed — same rows, same readers', async () => {
+  const parser = createParser();
+  parser.core = new SharedCore({}, { eventSchema: EventSchema });
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const adapter = createElfsightSourceAdapter();
+  const { value: rows, lines } = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/' }, parserConfig, adapter));
+
+  assert.deepEqual(rows.map(row => row.name), ['G.L.U.E .', 'EROTIC LIFE DRAWING', 'WANKER', 'NORTHERN BEAR BASH'],
+    'one row per ENTRY (an entry listed for two nights is one row), the hidden entry left out');
+  const feed = adapter.requests.filter(request => request.url.includes('widget-data.service.elfsight.com'));
+  assert.deepEqual(feed.map(request => new URL(request.url).pathname.split('/').pop()), ['query', 'query', 'items'], 'two pages of occurrences, then one items call');
+  assert.equal(new URL(feed[1].url).searchParams.get('cursor'), 'CURSOR+2/=', 'the cursor is sent back exactly');
+  assert.equal(new URL(feed[0].url).searchParams.get('selection[limit]'), '100');
+  assert.equal(new URL(feed[0].url).searchParams.get('selection[repeatsAfterNow]'), '1');
+  assert.ok(feed.every(request => request.options.headers['x-widget-token'] === elfsightPublicToken(4102444800)), 'every feed request shows the payload\'s public token');
+  assert.equal(new URL(feed[2].url).searchParams.get('ids').split(',').length, 5);
+  assert.ok(lines.some(line => line.includes('keeps its events in a source feed') && line.includes('6 upcoming occurrence(s) of 5 entries')), 'the feed read is logged');
+  assert.equal((parser.doorProblems || []).length, 0);
+
+  // The rows read exactly as boot-payload rows do: clocks without seconds,
+  // tag labels where the clock reader looks for them.
+  const [glue, drawing, wanker, bash] = rows;
+  assert.deepEqual([drawing.start.time, drawing.end.time], ['16:00', '19:00']);
+  const drawn = parser.buildEventFromElfsightRow(drawing, 'https://bar.example/');
+  assert.equal(drawn.startDate.toISOString(), '2026-12-12T21:00:00.000Z', '4 PM in Toronto');
+  assert.equal(drawn.endDate.toISOString(), '2026-12-13T00:00:00.000Z');
+  assert.match(drawn.image, /Black-Eagle-round-logo/);
+  assert.equal(parser.elfsightTextStatesClock(glue, glue.start.time), true, 'its tag says 7PM');
+  const glueEvent = parser.buildEventFromElfsightRow(glue, 'https://bar.example/');
+  assert.equal(glueEvent.startDate.toISOString(), '2026-12-11T00:00:00.000Z', 'flagged all-day, typed 7 PM: a timed night');
+  assert.equal(glueEvent.recurrenceRule, 'FREQ=MONTHLY;BYDAY=2TH');
+  const bashEvent = parser.buildEventFromElfsightRow(bash, 'https://bar.example/');
+  assert.equal(bashEvent.recurrenceRule, 'FREQ=MONTHLY;BYDAY=-1SA');
+  const nights = parser.expandElfsightSeriesEvent(bashEvent, bash, Date.parse('2026-12-10T12:00:00Z'));
+  assert.equal(nights[0].startDate.toISOString(), '2027-01-31T02:00:00.000Z', 'the entry\'s own first night');
+  assert.ok(nights.length >= 2 && nights.every(night => night.cadence === 'FREQ=MONTHLY;BYDAY=-1SA' && !night.recurrenceRule));
+  // A skipped night is honoured from the feed's exceptions as before.
+  const wankerEvent = parser.buildEventFromElfsightRow(wanker, 'https://bar.example/');
+  const wankerNights = parser.expandElfsightSeriesEvent(wankerEvent, wanker, Date.parse('2026-06-01T12:00:00Z')).map(night => night.startDate.toISOString().slice(0, 10));
+  assert.ok(!wankerNights.includes('2026-06-25') && !wankerNights.includes('2026-06-24'), `the skipped June night is left out (${wankerNights.slice(0, 3).join(', ')})`);
+
+  // The door is claimed like the older shape's: the embed on another page is not read again.
+  const before = adapter.requests.length;
+  assert.deepEqual(await parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/about' }, parserConfig, adapter), []);
+  assert.equal(adapter.requests.length, before);
+
+  // The older shape never asks the feed.
+  const old = createElfsightSourceAdapter({ boot: elfsightBootPayload([{ name: 'MEGA BEAR BLAST!', start: { date: '2037-09-20', time: '18:00' }, timeZone: 'America/New_York' }]) });
+  const oldRows = await createParser().collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/' }, parserConfig, old);
+  assert.equal(oldRows.length, 1);
+  assert.deepEqual(old.requests.map(request => new URL(request.url).hostname), ['core.service.elfsight.com']);
+});
+
+test('Elfsight: a cached token past its expiry gets a fresh boot payload; a refused token gets one more; a feed that is down is not asked twice', async () => {
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const htmlData = { html: ELFSIGHT_HTML, url: 'https://bar.example/' };
+  const stale = elfsightPublicToken(1700000000);
+  const live = elfsightPublicToken(4102444800);
+
+  const expired = createElfsightSourceAdapter({ boot: (options) => elfsightSourceBootPayload({ token: options.fresh ? live : stale }) });
+  const { value: rows } = await captureElfsightConsole(() => createParser().collectElfsightCalendarEvents(htmlData, parserConfig, expired));
+  assert.equal(rows.length, 4);
+  const boots = expired.requests.filter(request => request.url.includes('/p/boot/'));
+  assert.deepEqual(boots.map(request => request.options.fresh === true), [false, true], 'the cached payload, then a fresh one');
+  assert.ok(expired.requests.filter(request => request.url.includes('widget-data')).every(request => request.options.headers['x-widget-token'] === live));
+
+  // A token with no readable expiry that the feed refuses: one fresh payload, one retry.
+  const refused = createElfsightSourceAdapter({
+    boot: (options) => elfsightSourceBootPayload({ token: options.fresh ? live : 'opaque-token' }),
+    failFeed: (url, options) => (options.headers['x-widget-token'] === 'opaque-token' ? new Error(`HTTP request failed for ${url}: HTTP 401: Unauthorized`) : null)
+  });
+  const { value: retried } = await captureElfsightConsole(() => createParser().collectElfsightCalendarEvents(htmlData, parserConfig, refused));
+  assert.equal(retried.length, 4);
+  assert.equal(refused.requests.filter(request => request.url.includes('/p/boot/')).length, 2);
+
+  const down = createElfsightSourceAdapter({ failFeed: (url) => new Error(`HTTP request failed for ${url}: HTTP 503: Service Unavailable`) });
+  const downParser = createParser();
+  const { value: none } = await captureElfsightConsole(() => downParser.collectElfsightCalendarEvents(htmlData, parserConfig, down));
+  assert.deepEqual(none, []);
+  assert.equal(down.requests.filter(request => request.url.includes('widget-data')).length, 1, 'one request, no retry');
+  assert.equal(down.requests.filter(request => request.url.includes('/p/boot/')).length, 1);
+  assert.equal(downParser.doorProblems.length, 1);
+});
+
+test('Elfsight: a page that embeds a calendar widget and reads 0 rows says so loudly and reports a door problem — once', async () => {
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const htmlData = { html: ELFSIGHT_HTML, url: 'https://bar.example/' };
+  const check = async (adapter, { unread, reason }) => {
+    const parser = createParser();
+    const { value, lines } = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents(htmlData, parserConfig, adapter));
+    assert.deepEqual(value, []);
+    const loud = lines.filter(line => line.startsWith('🚨 ELFSIGHT: calendar widget on https://bar.example/ read 0 events'));
+    assert.equal(loud.length, 1, `one warning line (${lines.join(' | ')})`);
+    assert.match(loud[0], reason);
+    assert.equal(parser.doorProblems.length, 1);
+    assert.equal(parser.doorProblems[0].door, 'elfsight');
+    assert.equal(parser.doorProblems[0].url, 'https://bar.example/');
+    assert.equal(parser.doorProblems[0].unread, unread);
+    assert.match(parser.doorProblems[0].message, reason);
+    // The claim went back, so the embed on the next page asks again — and
+    // the problem is not reported a second time.
+    const again = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/calendar' }, parserConfig, adapter));
+    assert.equal(again.lines.filter(line => line.startsWith('🚨 ELFSIGHT')).length, 0);
+    assert.equal(parser.doorProblems.length, 1);
+  };
+
+  // The feed cannot be read: the source was NOT read.
+  await check(createElfsightSourceAdapter({ failFeed: (url) => new Error(`HTTP request failed for ${url}: HTTP 500: Internal Server Error`) }),
+    { unread: true, reason: new RegExp(`widget ${ELFSIGHT_WIDGET_ID}: its event feed \\(source ${ELFSIGHT_SOURCE_ID}\\) could not be read \\(.*HTTP 500`) });
+  // A shape this reader does not know (the next time the payload changes).
+  await check(createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ settings: { provider: 'somewhere-new' } }) }),
+    { unread: true, reason: /its boot payload carries neither events nor an event source this reader knows/ });
+  // A source named with no token to show for it is the same unknown shape.
+  await check(createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ token: '' }) }),
+    { unread: true, reason: /neither events nor an event source/ });
+  // Read, and empty: the calendar publishes nothing.
+  await check(createElfsightSourceAdapter({ boot: elfsightBootPayload([]) }), { unread: false, reason: /it published no event/ });
+  // Read, and everything it published is the archive.
+  await check(createElfsightSourceAdapter({ boot: elfsightBootPayload([{ name: 'OLD NIGHT', start: { date: '2020-01-01', time: '21:00' }, end: { date: '2020-01-01', time: '23:00' }, repeatPeriod: 'noRepeat' }]) }),
+    { unread: false, reason: /all 1 event\(s\) it published ended more than 30 days ago/ });
+
+  // The page's other Elfsight widgets are not calendars: nothing to report.
+  const feedWidget = createParser();
+  const quiet = await captureElfsightConsole(() => feedWidget.collectElfsightCalendarEvents(htmlData, parserConfig,
+    createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ app: 'instagram-feed', settings: { source: [], sourceType: 'mixed' } }) })));
+  assert.deepEqual(quiet.value, []);
+  assert.equal(quiet.lines.filter(line => line.includes('🚨')).length, 0);
+  assert.equal((feedWidget.doorProblems || []).length, 0);
+});
+
+test('parseEvents hands a page\'s door problems back on its result', async () => {
+  const parser = createParser();
+  parser.core = new SharedCore({}, { eventSchema: EventSchema });
+  const adapter = createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ settings: { provider: 'somewhere-new' } }) });
+  const { value: result } = await captureElfsightConsole(() => parser.parseEvents(
+    { html: ELFSIGHT_HTML, url: 'https://bar.example/' },
+    { name: 'Widget Bar', urls: ['https://bar.example/'], ai: { enabled: false } }, null, null, adapter));
+  assert.equal(result.doorProblems.length, 1);
+  assert.equal(result.doorProblems[0].unread, true);
+  // The next page starts clean.
+  const { value: next } = await captureElfsightConsole(() => parser.parseEvents(
+    { html: '<html><body><p>No widget here.</p></body></html>', url: 'https://bar.example/about' },
+    { name: 'Widget Bar', urls: ['https://bar.example/'], ai: { enabled: false } }, null, null, adapter));
+  assert.deepEqual(next.doorProblems, []);
+});
+
 // ---------------------------------------------------------------------------
 // Curated-social venue identity. applyCuratedWebsiteIdentityFills links a host
 // to a curated bar by the bar's `website` — but only 16 of 100 curated bars

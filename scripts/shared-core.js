@@ -13664,6 +13664,29 @@ Rules:
                     await displayAdapter.logInfo(`SYSTEM: ${url} → ${parseResult.undatedRowDrops.length} undated row(s) dropped (no date or cadence on the page): ${parseResult.undatedRowDrops.map(drop => `"${drop && drop.title || 'Unknown'}"`).join(', ')}`);
                 }
 
+                // Doors this page carries that the parser could not read, or
+                // that answered with nothing (AiWebParser.noteDoorProblem — a
+                // calendar widget whose feed moved reads as an empty page
+                // otherwise: Black Eagle Toronto and The Boatslip, 0 events
+                // and no error, run 20261210-103600). Each is a run error
+                // for the page, like a page that failed; a door that could
+                // not be read at all on a CONFIGURED url also makes the
+                // source NOT READ — never empty (see unreadUrlCollector).
+                if (parseResult && Array.isArray(parseResult.doorProblems) && parseResult.doorProblems.length > 0) {
+                    for (const problem of parseResult.doorProblems) {
+                        if (!problem || typeof problem !== 'object' || !problem.message) continue;
+                        const message = String(problem.message).replace(/\s+/g, ' ').trim();
+                        await displayAdapter.logWarn(`SYSTEM: 🚨 DOOR PROBLEM: ${url} — ${message}`);
+                        if (Array.isArray(crawlErrorCollector)) {
+                            crawlErrorCollector.push(`SYSTEM: Door problem on ${currentDepth === 0 ? 'URL' : 'crawl page'} ${url}: ${message}`);
+                        }
+                        if (problem.unread === true && currentDepth === 0 && Array.isArray(unreadUrlCollector)) {
+                            unreadUrlCollector.push({ url: String(url), reason: message.slice(0, 120) });
+                            await displayAdapter.logWarn(`SYSTEM: 🚫 NOT READ: configured URL ${url} carries a door that could not be read this run — the source counts as NOT READ, never as empty`);
+                        }
+                    }
+                }
+
                 if (discoveryTreeCollector && segmentCount > 0) {
                     discoveryTreeCollector.segmentsByUrl[url] = parseResult.discoveredSegments;
                 }

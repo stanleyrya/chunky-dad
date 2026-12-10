@@ -277,6 +277,9 @@ const JSON_API_SERIES_MAX_OCCURRENCES = Math.ceil(JSON_API_FEED_HORIZON_DAYS / 7
 // An Elfsight calendar entry that ended more than this many days ago is the
 // widget's archive, not an event (see collectElfsightCalendarEvents).
 const ELFSIGHT_ARCHIVE_DAYS = 30;
+// A source-backed Elfsight calendar is read 100 upcoming occurrences a page
+// (see collectElfsightSourceRows); this many pages at most.
+const ELFSIGHT_SOURCE_MAX_PAGES = 10;
 // Distinct MEC event pages read per grid for their wall-clock times.
 const MEC_EVENT_PAGE_ENRICH_CAP = 60;
 // The words a site uses to name its own listing page — in a nav link's last
@@ -1295,6 +1298,10 @@ class AiWebParser {
             // Rows this page's assembly dropped as undated (assessUndatedRow),
             // handed back on the result so SharedCore can show them.
             this.undatedRowDrops = [];
+            // Doors this page carries that could not be read, or answered
+            // with nothing (noteDoorProblem) — handed back on the result so
+            // SharedCore counts them as the source's problem.
+            this.doorProblems = [];
             // The object the CALLER holds. A page is parsed through COPIES of
             // it (a linearized JSON payload, an html-augmented twin, the
             // per-segment spreads), so a page-level determination resolved on
@@ -1874,6 +1881,7 @@ class AiWebParser {
                 return {
                     events: structuredSessionEvents,
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments: null,
                     ocrResults: [],
                     // ocrImages is no longer structurally 0 on this route: the
@@ -1903,6 +1911,7 @@ class AiWebParser {
                 return {
                     events: [],
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments: null,
                     ocrResults: [],
                     extractionSummary: { source: 'eventon', aiPasses: this.aiPromptHistory.length, ocrImages: 0 },
@@ -2017,6 +2026,7 @@ class AiWebParser {
                 return {
                     events: [],
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments,
                     discoveredSocialLinks,
                     discoveredOrganizer,
@@ -2118,6 +2128,7 @@ class AiWebParser {
             return {
                 events: foldedEvents,
                 undatedRowDrops: this.undatedRowDrops,
+                doorProblems: this.doorProblems,
                 additionalLinks,
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -2133,6 +2144,7 @@ class AiWebParser {
             return {
                 events: [],
                 undatedRowDrops: Array.isArray(this.undatedRowDrops) ? this.undatedRowDrops : [],
+                doorProblems: Array.isArray(this.doorProblems) ? this.doorProblems : [],
                 additionalLinks: this.extractAdditionalUrls(html, sourceUrl, parserConfig),
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -10651,6 +10663,12 @@ class AiWebParser {
     // browser, no rendering. Generic by construction: the widget id comes from
     // the page's own markup and the host is Elfsight's fixed service endpoint,
     // so any site embedding this widget is read the same way.
+    //
+    // A calendar may keep its events in a source feed instead (the payload
+    // then names the source and carries a public token): the same rows, read
+    // from Elfsight's data service the way the widget's script reads them
+    // (collectElfsightSourceRows). A calendar widget that ends with no row is
+    // reported, never passed over (noteDoorProblem).
     async collectElfsightCalendarEvents(htmlData, parserConfig, httpAdapter) {
         const html = htmlData && htmlData.html ? htmlData.html : '';
         const sourceUrl = htmlData && htmlData.url ? htmlData.url : '';
@@ -10672,21 +10690,43 @@ class AiWebParser {
         }
 
         const events = [];
+        // Calendar widgets on this page that ended with no row, each with
+        // its reason (see noteDoorProblem below).
+        const emptyCalendars = [];
         for (const widgetId of widgetIds) {
-            const bootUrl = `https://core.service.elfsight.com/p/boot/?w=${widgetId}`;
             let payload = null;
             try {
-                const response = await httpAdapter.fetchData(bootUrl, { headers: { Referer: sourceUrl } });
-                const body = response && typeof response.html === 'string'
-                    ? response.html
-                    : (typeof response === 'string' ? response : '');
-                payload = body ? JSON.parse(body) : null;
+                payload = await this.fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter);
             } catch (error) {
                 console.warn(`🤖 AI Web: Elfsight widget ${widgetId} could not be read (${error.message}) — page left unchanged`);
                 continue;
             }
-            const published = this.readElfsightWidgetEvents(payload, widgetId);
-            if (published.length === 0) continue;
+            const isCalendar = this.isElfsightCalendarWidget(payload, widgetId);
+            let published = this.readElfsightWidgetEvents(payload, widgetId);
+            // A calendar's boot payload may name a SOURCE instead of
+            // carrying the events (settings.source: "<uuid>", no
+            // settings.events): the widget then asks Elfsight's data service
+            // for the rows. Black Eagle Toronto and The Boatslip went from
+            // 127 and 146 rows (2026-11-30) to 0 that way, with no error and
+            // no log line (run 20261210-103600). Same rows, one hop further —
+            // read the way the widget's own script reads them.
+            let unreadReason = '';
+            if (published.length === 0 && isCalendar) {
+                const sourceRef = this.readElfsightSourceRef(payload, widgetId);
+                if (sourceRef) {
+                    try {
+                        published = await this.collectElfsightSourceRows(sourceRef, widgetId, sourceUrl, httpAdapter);
+                    } catch (error) {
+                        unreadReason = `its event feed (source ${sourceRef.sourceId}) could not be read (${error.message})`;
+                    }
+                } else if (!this.elfsightBootCarriesEvents(payload, widgetId)) {
+                    unreadReason = 'its boot payload carries neither events nor an event source this reader knows';
+                }
+            }
+            if (published.length === 0) {
+                if (isCalendar) emptyCalendars.push({ widgetId, unread: Boolean(unreadReason), reason: unreadReason || 'it published no event' });
+                continue;
+            }
             // The boot payload is the widget's whole history (Black Eagle
             // Toronto: 253 entries, 213 of them over — 408 bear checks for
             // nights nobody can attend). A one-off that ended more than a
@@ -10703,8 +10743,32 @@ class AiWebParser {
                 }
             }
             console.log(`🗓️ ELFSIGHT: widget ${widgetId} on ${sourceUrl} published ${published.length} event(s)${rows.length < published.length ? ` — ${published.length - rows.length} ended more than ${ELFSIGHT_ARCHIVE_DAYS} days ago (the calendar's archive), ${rows.length} read` : ''}`);
-            if (rows.length === 0) continue;
+            if (rows.length === 0) {
+                emptyCalendars.push({ widgetId, unread: false, reason: `all ${published.length} event(s) it published ended more than ${ELFSIGHT_ARCHIVE_DAYS} days ago` });
+                continue;
+            }
             events.push(...rows);
+        }
+        // FAIL LOUDLY: a page that embeds a calendar widget and yields no
+        // row is a source problem, never a quiet empty page — whether the
+        // feed could not be read (the source then counts as NOT READ) or the
+        // calendar answered with nothing. Said once per source and widget:
+        // the embed rides on every page and the released claim lets each
+        // one ask again.
+        if (events.length === 0 && emptyCalendars.length > 0) {
+            if (!(this.elfsightEmptyReported instanceof Set)) this.elfsightEmptyReported = new Set();
+            const reportKey = `${String((parserConfig && parserConfig.name) || '').toLowerCase()}|${elfsightDoorId}`;
+            if (!this.elfsightEmptyReported.has(reportKey)) {
+                this.elfsightEmptyReported.add(reportKey);
+                const detail = emptyCalendars.map(entry => `widget ${entry.widgetId}: ${entry.reason}`).join('; ');
+                console.warn(`🚨 ELFSIGHT: calendar widget on ${sourceUrl} read 0 events — ${detail}. The page embeds a calendar and nothing came out of it: a source problem, not an empty page`);
+                this.noteDoorProblem({
+                    door: 'elfsight',
+                    url: sourceUrl,
+                    unread: emptyCalendars.some(entry => entry.unread),
+                    message: `Elfsight calendar widget read 0 events — ${detail}`
+                });
+            }
         }
         if (events.length === 0) this.releaseHostDoor('elfsight', sourceUrl, elfsightDoorId);
         return events;
@@ -10903,14 +10967,202 @@ class AiWebParser {
         return String(html || '').replace(/<!--[\s\S]*?-->/g, ' ');
     }
 
+    // A door this page carries that yielded nothing it should have. Collected
+    // per page (parseEvents resets the list and returns it as
+    // `doorProblems`); SharedCore records each as a run error for the page,
+    // and — `unread: true`, the door could not be read at all — the
+    // configured URL as NOT READ, so the source is never taken for empty.
+    noteDoorProblem(problem) {
+        if (!problem || typeof problem !== 'object' || !problem.message) return;
+        if (!Array.isArray(this.doorProblems)) this.doorProblems = [];
+        this.doorProblems.push({
+            door: String(problem.door || ''),
+            url: String(problem.url || ''),
+            unread: problem.unread === true,
+            message: String(problem.message)
+        });
+    }
+
+    // The widget's boot payload: ONE public GET keyed by the widget id.
+    // `fresh` asks the site again past the page cache — the payload carries a
+    // short-lived public token (see readElfsightSourceRef) a cached copy can
+    // outlive.
+    async fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter, { fresh = false } = {}) {
+        const bootUrl = `https://core.service.elfsight.com/p/boot/?w=${widgetId}`;
+        const response = await httpAdapter.fetchData(bootUrl, { headers: { Referer: sourceUrl }, ...(fresh ? { fresh: true } : {}) });
+        const body = response && typeof response.html === 'string'
+            ? response.html
+            : (typeof response === 'string' ? response : '');
+        return body ? JSON.parse(body) : null;
+    }
+
+    // The widget's own block of the boot payload ({ app, settings,
+    // public_widget_token, … }), or null.
+    getElfsightWidgetData(payload, widgetId) {
+        const widgets = payload && payload.data && payload.data.widgets;
+        const widget = widgets && typeof widgets === 'object' ? widgets[widgetId] : null;
+        return widget && widget.data && typeof widget.data === 'object' ? widget.data : null;
+    }
+
+    // Is this widget an Event Calendar? The payload names its app; a payload
+    // that carries an events list is one whatever it is called. The page's
+    // other Elfsight widgets (an Instagram feed, a countdown) are not, and
+    // an empty answer from them says nothing about the calendar.
+    isElfsightCalendarWidget(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        if (!data) return false;
+        return String(data.app || '').trim().toLowerCase() === 'event-calendar' || this.elfsightBootCarriesEvents(payload, widgetId);
+    }
+
+    // Does the boot payload carry the events itself (the older shape)?
+    elfsightBootCarriesEvents(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        return Boolean(data && data.settings && Array.isArray(data.settings.events));
+    }
+
     // The boot payload nests the settings under the widget's own id. Anything
     // absent or oddly shaped yields [] — never a partial guess.
     readElfsightWidgetEvents(payload, widgetId) {
-        const widgets = payload && payload.data && payload.data.widgets;
-        const widget = widgets && typeof widgets === 'object' ? widgets[widgetId] : null;
-        const settings = widget && widget.data && widget.data.settings;
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        const settings = data && data.settings;
         const rows = settings && Array.isArray(settings.events) ? settings.events : [];
         return rows.filter(row => row && typeof row === 'object' && row.visible !== false && row.name);
+    }
+
+    // The newer shape: settings.source names the calendar's event source and
+    // the payload carries the public token the widget sends with every data
+    // request. Both must be there; null otherwise. `expiresAtMs` is the
+    // token's own stated expiry (a JWT's `exp`), 0 when it states none.
+    readElfsightSourceRef(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        const settings = data && data.settings && typeof data.settings === 'object' ? data.settings : null;
+        const sourceId = settings && typeof settings.source === 'string' ? settings.source.trim().toLowerCase() : '';
+        const token = data && typeof data.public_widget_token === 'string' ? data.public_widget_token.trim() : '';
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sourceId) || !token) return null;
+        let expiresAtMs = 0;
+        try {
+            const claims = token.split('.')[1] || '';
+            const padded = claims.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((claims.length + 3) % 4);
+            const json = typeof atob === 'function'
+                ? atob(padded)
+                : (typeof Buffer !== 'undefined' ? Buffer.from(padded, 'base64').toString('binary') : '');
+            const exp = Number(json ? JSON.parse(json).exp : NaN);
+            if (Number.isFinite(exp) && exp > 0) expiresAtMs = exp * 1000;
+        } catch (_) {
+            expiresAtMs = 0;
+        }
+        return { sourceId, token, expiresAtMs };
+    }
+
+    // The rows of a source-backed calendar, in the shape the boot payload
+    // used to carry them. Two calls, the ones the widget's own script makes
+    // (its print view walks the whole calendar this way):
+    //   1. …/sources/<source>/query — the upcoming occurrences, 100 a page,
+    //      each naming its entry (`eventId`); `pageInfo.nextCursor` pages on.
+    //      One repeat per entry is asked for: the entry is what is read, its
+    //      own repeat fields date the nights (expandElfsightSeriesEvent).
+    //   2. …/sources/<source>/items?ids=… — those entries, 100 a call: the
+    //      same fields settings.events held (start, end, timeZone, repeat*,
+    //      exceptions, coverImage, …).
+    // The token in a cached boot payload can be past its own expiry (it
+    // lives two days, the page cache three): the payload is then read fresh
+    // — also, once, when the feed refuses the token (HTTP 401/403). Throws
+    // when the feed cannot be read — the caller reports it; a feed that
+    // answers with nothing returns [].
+    async collectElfsightSourceRows(sourceRef, widgetId, sourceUrl, httpAdapter, now = Date.now()) {
+        let ref = sourceRef;
+        let refreshed = false;
+        const refresh = async (why) => {
+            refreshed = true;
+            console.log(`🗓️ ELFSIGHT: widget ${widgetId} — ${why}; reading its boot payload fresh for a new token`);
+            const fresh = this.readElfsightSourceRef(await this.fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter, { fresh: true }), widgetId);
+            if (!fresh) throw new Error('the fresh boot payload names no event source');
+            ref = fresh;
+        };
+        if (ref.expiresAtMs && ref.expiresAtMs <= now + 60 * 1000) {
+            // A fresh payload that cannot be had is not the end: the feed's
+            // pages may all be cached, and the token is only shown at the door.
+            try {
+                await refresh('the cached public token is past its expiry');
+            } catch (error) {
+                console.warn(`🗓️ ELFSIGHT: widget ${widgetId} — no fresh boot payload (${error.message}); the feed is asked with the token in hand`);
+            }
+        }
+        const read = async () => {
+            const base = `https://widget-data.service.elfsight.com/api/event-calendar/v1/sources/${ref.sourceId}`;
+            const get = async (url) => {
+                const response = await httpAdapter.fetchData(url, { headers: { 'x-widget-token': ref.token, Accept: 'application/json', Referer: sourceUrl } });
+                const body = response && typeof response.html === 'string' ? response.html : (typeof response === 'string' ? response : '');
+                const parsed = body ? JSON.parse(body) : null;
+                if (!parsed || typeof parsed !== 'object' || parsed.payload === undefined || parsed.payload === null) throw new Error('the answer carries no payload');
+                return parsed.payload;
+            };
+            const ids = [];
+            const seen = new Set();
+            let occurrences = 0;
+            let cursor = '';
+            for (let page = 0; page < ELFSIGHT_SOURCE_MAX_PAGES; page++) {
+                const query = `${base}/query?timeZone=UTC&selection%5Bmode%5D=count&selection%5Blimit%5D=100&selection%5BpastLimit%5D=0&selection%5BgroupBy%5D=none&selection%5BrepeatsAfterNow%5D=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+                const payload = await get(query);
+                const upcoming = payload.upcoming && typeof payload.upcoming === 'object' ? payload.upcoming : null;
+                if (!upcoming) throw new Error('the query answer has no upcoming block');
+                const pageRows = Array.isArray(upcoming) ? upcoming : Object.values(upcoming).filter(Array.isArray).flat();
+                for (const occurrence of pageRows) {
+                    const id = occurrence && typeof occurrence.eventId === 'string' ? occurrence.eventId : '';
+                    if (!id) continue;
+                    occurrences++;
+                    if (!seen.has(id)) { seen.add(id); ids.push(id); }
+                }
+                const pageInfo = payload.pageInfo && typeof payload.pageInfo === 'object' ? payload.pageInfo : {};
+                cursor = pageInfo.hasNextPage && typeof pageInfo.nextCursor === 'string' ? pageInfo.nextCursor : '';
+                if (!cursor) break;
+                if (page === ELFSIGHT_SOURCE_MAX_PAGES - 1) console.warn(`🗓️ ELFSIGHT: widget ${widgetId} — the source feed still had pages after ${ELFSIGHT_SOURCE_MAX_PAGES}; ${ids.length} entr${ids.length === 1 ? 'y' : 'ies'} read, the rest left`);
+            }
+            const rows = [];
+            for (let offset = 0; offset < ids.length; offset += 100) {
+                const items = await get(`${base}/items?ids=${encodeURIComponent(ids.slice(offset, offset + 100).join(','))}`);
+                if (!Array.isArray(items)) throw new Error('the items answer is not a list');
+                rows.push(...items);
+            }
+            console.log(`🗓️ ELFSIGHT: widget ${widgetId} on ${sourceUrl} keeps its events in a source feed (${ref.sourceId}) — ${occurrences} upcoming occurrence(s) of ${ids.length} entr${ids.length === 1 ? 'y' : 'ies'}, ${rows.length} read`);
+            return rows;
+        };
+        let rows;
+        try {
+            rows = await read();
+        } catch (error) {
+            // Only a refusal of the token is worth a second try; a feed
+            // that is down is not asked twice.
+            if (refreshed || !/HTTP\s+40[13]\b/i.test(String(error && error.message))) throw error;
+            await refresh(`the source feed refused the cached public token (${error.message})`);
+            rows = await read();
+        }
+        return rows
+            .map(row => this.normalizeElfsightSourceRow(row))
+            .filter(row => row && row.visible !== false && row.name);
+    }
+
+    // A source-feed entry → the boot-payload row every reader below was
+    // written for. The fields are the same; three spellings differ: clocks
+    // carry seconds ("21:00:00" for "21:00"), a hidden entry says
+    // `isHidden: true` (for `visible: false`), and a tag's label is `name`
+    // (for `tagName`).
+    normalizeElfsightSourceRow(row) {
+        if (!row || typeof row !== 'object') return null;
+        const clock = (entry) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const match = typeof entry.time === 'string' ? entry.time.match(/^(\d{1,2}:\d{2}):\d{2}$/) : null;
+            return match ? { ...entry, time: match[1] } : { ...entry };
+        };
+        const normalized = { ...row, start: clock(row.start), end: clock(row.end) };
+        if (row.repeatEndsDate && typeof row.repeatEndsDate === 'object') normalized.repeatEndsDate = clock(row.repeatEndsDate);
+        if (row.isHidden === true) normalized.visible = false;
+        if (Array.isArray(row.tags)) {
+            normalized.tags = row.tags.map(tag => (tag && typeof tag === 'object' && typeof tag.tagName !== 'string' && typeof tag.name === 'string'
+                ? { ...tag, tagName: tag.name }
+                : tag));
+        }
+        return normalized;
     }
 
     // One Elfsight row -> one parser event, built deterministically (no AI, no
