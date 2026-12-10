@@ -23032,10 +23032,17 @@ Rules:
         if (scrapedStartMs === null) return null;
         if (fieldName === 'endDate' && (scrapedEndMs === null || scrapedEndMs <= scrapedStartMs)) return null;
         if (!this.recordStatesClockStart(scraperObject)) return null;
-        if (this.isAllDayShapedRecord(scraperObject) || this.isAllDayShapedRecord(calendarObject)) return null;
-        if (SharedCore.isWholeDayEvent(scraperObject) || SharedCore.isWholeDayEvent(calendarObject)) return null;
+        // A saved record that names no zone (a series occurrence carries
+        // none: Rockbar's "Bears Night Out", replay 2026-12-10) is read in
+        // the zone of the record it is being merged with: one event, one
+        // place.
+        const calendarView = calendarObject.timezone
+            ? calendarObject
+            : { ...calendarObject, timezone: scraperObject.timezone, city: calendarObject.city || scraperObject.city };
+        if (this.isAllDayShapedRecord(scraperObject) || this.isAllDayShapedRecord(calendarView)) return null;
+        if (SharedCore.isWholeDayEvent(scraperObject) || SharedCore.isWholeDayEvent(calendarView)) return null;
         const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
-        const calendarLocal = this.getMergeLocalStartParts(calendarObject);
+        const calendarLocal = this.getMergeLocalStartParts(calendarView);
         if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
         const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
         return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;

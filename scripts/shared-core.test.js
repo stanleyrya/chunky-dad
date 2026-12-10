@@ -35826,6 +35826,10 @@ test('the source\'s own clock stands: a feed-stated start and end replace the sa
   assert.equal(stands({ startDate: new Date('2027-01-03T05:00:00.000Z'), endDate: new Date('2027-01-04T04:59:59.000Z') }), null, 'a date-only row states no clock');
   assert.equal(stands({ startDate: new Date('2027-01-04T22:00:00.000Z'), endDate: new Date('2027-01-05T03:00:00.000Z') }), null, 'another local day is not this rule\'s call');
   assert.equal(stands({}, calendarSide, 'title'), null);
+  // A saved series occurrence names no zone: it is read in the scraped record's.
+  const zoneless = { title: 'Beer Blast', startDate: calendarSide.startDate, endDate: calendarSide.endDate };
+  assert.match(stands({}, zoneless), /states this end/);
+  assert.equal(stands({}, { ...zoneless, startDate: new Date('2027-01-03T05:00:00.000Z'), endDate: new Date('2027-01-04T04:59:59.000Z') }), null, 'a saved whole day stays a whole day');
 });
 
 test('merge arbitration: date conflicts carry the event\'s local wall clock beside the UTC instants; no zone, no legend', async () => {
