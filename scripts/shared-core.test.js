@@ -35786,6 +35786,42 @@ test('slot takeover: the taking party keeps its own stated end; with no stated e
   assert.ok(!defaulted.logs.some((line) => /🪑🕓 SLOT/.test(line)), 'a defaulted end is not a stated one: the rule stays out of it');
 });
 
+test('the source\'s own clock stands: a feed-stated start and end replace the saved ones by rule; an AI read, an aggregator, a date-only or other-day record do not', async () => {
+  const core = w1210Core();
+  const priorities = { endDate: { merge: 'clobber' }, startDate: { merge: 'clobber' } };
+  // Eagle NYC, run 20261210-103600: the feed says 17:00 to 22:00, the saved weekly night ended 04:00.
+  const saved = (overrides = {}) => buildSavedTysNight({ name: 'Beer Blast', startDate: new Date('2027-01-03T22:00:00.000Z'), endDate: new Date('2027-01-04T09:00:00.000Z'), ...overrides }, ['cadence: FREQ=WEEKLY;BYDAY=SU']);
+  const row = (overrides = {}) => buildTysNight({ title: 'BEER BLAST | NO COVER TILL 9PM | $20 COVER AT 9PM', startDate: new Date('2027-01-03T22:00:00.000Z'), endDate: new Date('2027-01-04T03:00:00.000Z'), _extractionSource: 'json-api', _parserConfig: W1210_EAGLE, _fieldPriorities: priorities, ...overrides });
+
+  const { result: stated, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), row(), {}));
+  assert.equal(new Date(stated.endDate).toISOString(), '2027-01-04T03:00:00.000Z', 'the party ends at 10 PM, as the feed says');
+  assert.ok(logs.some((line) => /🕰️ MERGE: ".*" field=endDate takes the source's stated clock "2027-01-04T03:00:00.000Z" over the saved "2027-01-04T09:00:00.000Z"/.test(line)));
+  assert.ok((stated._mergeDecisions || []).some((decision) => decision.field === 'endDate' && decision.source === 'deterministic' && /states this end/.test(decision.reason)), 'decided by rule, never by the model');
+  assert.ok(!logs.some((line) => /AI MERGE/.test(line)), 'nothing was sent to arbitration');
+
+  // "BEAR HAPPY HOUR": the feed says 18:00 to 22:00, the saved weekly night 17:00 to 21:00. Both come from the feed.
+  const happy = await w1210Quiet(() => core.createFinalEventObject(
+    saved({ name: 'Bear Happy Hour', startDate: new Date('2027-01-28T22:00:00.000Z'), endDate: new Date('2027-01-29T02:00:00.000Z') }),
+    row({ title: 'BEAR HAPPY HOUR', startDate: new Date('2027-01-28T23:00:00.000Z'), endDate: new Date('2027-01-29T03:00:00.000Z') }), {}));
+  assert.equal(new Date(happy.result.startDate).toISOString(), '2027-01-28T23:00:00.000Z');
+  assert.equal(new Date(happy.result.endDate).toISOString(), '2027-01-29T03:00:00.000Z');
+  assert.equal(happy.logs.filter((line) => /🕰️ MERGE/.test(line)).length, 2);
+
+  const calendarSide = { title: 'Beer Blast', startDate: new Date('2027-01-03T22:00:00.000Z'), endDate: new Date('2027-01-04T09:00:00.000Z'), timezone: 'America/New_York', city: 'nyc' };
+  const stands = (overrides = {}, calendar = calendarSide, field = 'endDate') => { const record = row(overrides); return core.sourceStatedClockStands(field, record, calendar, record); };
+  assert.match(stands(), /json-api/);
+  assert.equal(stands({ _extractionSource: 'ai' }), null, 'a model\'s read of the page is an opinion: arbitration as before');
+  assert.equal(stands({ _extractionSource: 'ocr' }), null);
+  assert.equal(stands({ _extractionSource: undefined }), null, 'unknown pathway: fails closed');
+  assert.equal(stands({ _parserConfig: W1210_THOTYSSEY }), null, 'an aggregator never changes a saved field');
+  assert.equal(stands({ endDate: new Date('2027-01-03T22:00:00.000Z') }), null, 'no positive span, no stated end');
+  assert.equal(stands({ _endDateDefaulted: true }), null);
+  assert.equal(stands({ _timezoneUnresolved: true }), null);
+  assert.equal(stands({ startDate: new Date('2027-01-03T05:00:00.000Z'), endDate: new Date('2027-01-04T04:59:59.000Z') }), null, 'a date-only row states no clock');
+  assert.equal(stands({ startDate: new Date('2027-01-04T22:00:00.000Z'), endDate: new Date('2027-01-05T03:00:00.000Z') }), null, 'another local day is not this rule\'s call');
+  assert.equal(stands({}, calendarSide, 'title'), null);
+});
+
 test('merge arbitration: date conflicts carry the event\'s local wall clock beside the UTC instants; no zone, no legend', async () => {
   const core = w1210Core();
   const run = async (timezone) => {

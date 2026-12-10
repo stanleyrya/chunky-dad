@@ -26575,3 +26575,94 @@ test('a closure notice behind decoration is still a closure notice, and the venu
   assert.equal(drop.event.startDate, '2026-12-24');
   assert.equal(drop.event.bar, 'Eagle NYC');
 });
+
+// ---- Wave 2026-12-10b: bear-week schedule page leftovers (beefdip.com/planned-events) ----
+const W1210B_WEEK_URL = 'https://bearweek.example/planned-events/';
+const W1210B_WEEK_HTML = `<html><body>
+  <div class="card"><p>🖤 WHEN DARKNESS BECOMES DESIRE.</p><p>BEARWEEK 2027 — THE BLACK BALL</p><p>Saturday, January 30 • 10 PM – Late</p><p>Harbour Nightclub</p></div>
+  <div class="card"><p>🌸 PEACE, LOVE &amp; DISCO BEARS! 🪩</p><p>BEARWEEK 2027 — FLOWER POWER DISCO</p><p>Monday, January 25 • 10 PM – 4 AM</p><p>Harbour Nightclub</p></div>
+  <div class="card"><p>🌊 GOOD TIMES NEVER GO OUT OF STYLE.</p><p>BEARWEEK 2027 — SPLASH POOL PARTY</p><p>Tuesday, January 26 • Noon – 7 PM</p></div>
+  <div class="card"><h3>SPECIAL EVENT AT HARBOUR NIGHTCLUB</h3><div><p>Thu Jan 28 • 10PM–5AM • Harbour Nightclub</p><p>🎟️ Included with Tag<br />🕺🏻 Dance Party<br />🎭 Theme Night<br />👕 DRESSCODE: Glitter</p></div>
+    <div class="card"><h3>BEARWEEK TAKEOVER AT THE ANCHOR</h3><div>Mon Jan 25 • 10PM • The Anchor</div><p>Seven nights of leather vibes and DJ sets.</p></div></div>
+</body></html>`;
+
+test('OCR consistency gate: a slogan-headed card keeps the poster that prints its name; the venue\'s name on it moves it nowhere', () => {
+  const parser = createParser();
+  const flyer = 'https://bearweek.example/uploads/blackball.webp';
+  const build = () => [
+    { lines: ['🖤 WHEN DARKNESS BECOMES DESIRE.', 'BEARWEEK 2027 — THE BLACK BALL', 'Saturday, January 30 • 10 PM – Late', 'Harbour Nightclub'], html: '', imageHintUrls: [flyer] },
+    { lines: ['SPECIAL EVENT AT HARBOUR NIGHTCLUB', 'Thu Jan 28 • 10PM–5AM • Harbour Nightclub', '🎟️ Included with Tag'], html: '', imageHintUrls: [] }
+  ];
+  const ocrResults = [{ url: flyer, text: 'THE BLACK BALL\nLEATHER & FETISH PARTY\nSATURDAY JAN 30 10 PM - 4 AM\nHARBOUR NIGHTCLUB', eventSummary: '' }];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  const segments = build();
+  const shout = build();
+  shout[0].lines[0] = '🖤 DARKNESS BECOMES DESIRE!';
+  const otherPoster = build();
+  try {
+    parser.applySegmentOcrConsistencyGate(segments, ocrResults, W1210B_WEEK_URL, W1210B_WEEK_HTML);
+    parser.applySegmentOcrConsistencyGate(shout, ocrResults, W1210B_WEEK_URL, W1210B_WEEK_HTML);
+    // A poster that prints neither the slogan nor the name under it is still re-homed by the listing titles.
+    parser.applySegmentOcrConsistencyGate(otherPoster, [{ url: flyer, text: 'SPECIAL EVENT\nHARBOUR NIGHTCLUB\nTHURSDAY', eventSummary: '' }], W1210B_WEEK_URL, W1210B_WEEK_HTML);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(segments[0].ocrExcludedUrlKeys, undefined, 'the Black Ball card keeps its own poster');
+  assert.deepEqual(segments[1].imageHintUrls, [], 'the placeholder two days earlier adopts nothing');
+  assert.ok(logs.some((line) => /🖼️💬 POSTER HOME: .*blackball\.webp stays on its card.*"THE BLACK BALL"/.test(line)), 'named without the site\'s edition label');
+  assert.equal(shout[0].ocrExcludedUrlKeys, undefined, 'a shout may be the name: the line under it corroborates too');
+  assert.deepEqual(otherPoster[1].imageHintUrls, [flyer], 'a poster naming a sibling and not its card still moves');
+  assert.deepEqual(parser.getCardOwnNameCandidates({ lines: ['RED BALL', 'Tuesday, January 26 • 10 PM – 4 AM'] }, 'RED BALL', W1210B_WEEK_URL, W1210B_WEEK_HTML), [], 'no slogan: the listing title is the name');
+});
+
+test('edition lead: a title the model copied from a card line that wears the site\'s label is that line\'s bare name', () => {
+  const parser = createParser();
+  const segment = { lines: ['🌸 PEACE, LOVE &amp; DISCO BEARS! 🪩', 'BEARWEEK 2027 — FLOWER POWER DISCO', 'Monday, January 25 • 10 PM – 4 AM', 'Harbour Nightclub'] };
+  const names = parser.collectSegmentEditionLeadNames(segment, W1210B_WEEK_URL, W1210B_WEEK_HTML);
+  assert.deepEqual(names, [{ full: 'BEARWEEK 2027 — FLOWER POWER DISCO', bare: 'FLOWER POWER DISCO' }]);
+  const htmlData = { segmentEditionLeadNames: names };
+  assert.equal(parser.stripSiteEditionLeadFromExtractedTitle('BEARWEEK 2027 — FLOWER POWER DISCO', htmlData), 'FLOWER POWER DISCO');
+  assert.equal(parser.stripSiteEditionLeadFromExtractedTitle('Bearweek 2027 – Flower Power Disco', htmlData), 'FLOWER POWER DISCO', 'case and dash style are spelling');
+  assert.equal(parser.stripSiteEditionLeadFromExtractedTitle('FLOWER POWER DISCO', htmlData), 'FLOWER POWER DISCO');
+  assert.equal(parser.stripSiteEditionLeadFromExtractedTitle('BEARWEEK 2027 — OPENING NIGHT', htmlData), 'BEARWEEK 2027 — OPENING NIGHT', 'not a line of this card: left alone');
+  assert.equal(parser.stripSiteEditionLeadFromExtractedTitle('BEARWEEK 2027 — FLOWER POWER DISCO', {}), 'BEARWEEK 2027 — FLOWER POWER DISCO');
+  // One headline in that shape names its own subject: the page must wear the label on three or more parties.
+  const lone = '<html><body><h1>BEARWEEK 2027 — men at work</h1><p>Saturday, January 30 • 10 PM</p></body></html>';
+  assert.deepEqual(parser.collectSegmentEditionLeadNames({ lines: ['BEARWEEK 2027 — men at work', 'Saturday, January 30 • 10 PM'] }, W1210B_WEEK_URL, lone), []);
+  assert.deepEqual(parser.collectSegmentEditionLeadNames(segment, 'https://otherhost.example/', W1210B_WEEK_HTML), [], 'the label is the host\'s own name, or nothing');
+});
+
+test('paragraph rule: lines that share a <br> paragraph with the end of a window go back to it; the next window opens at its own heading', () => {
+  const parser = createParser();
+  const build = () => [
+    { lines: ['SPECIAL EVENT AT HARBOUR NIGHTCLUB', 'Thu Jan 28 • 10PM–5AM • Harbour Nightclub', '🎟️ Included with Tag'], html: '' },
+    { lines: ['🕺🏻 Dance Party', '🎭 Theme Night', '👕 DRESSCODE: Glitter', 'BEARWEEK TAKEOVER AT THE ANCHOR', 'Mon Jan 25 • 10PM • The Anchor', 'Seven nights of leather vibes and DJ sets.'], html: '' }
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  const segments = build();
+  const noBreaks = build();
+  const dateless = build();
+  dateless[1].lines = ['🕺🏻 Dance Party', '🎭 Theme Night', '👕 DRESSCODE: Glitter', 'Seven nights of leather vibes and DJ sets.'];
+  let moved;
+  let movedNoBreaks;
+  let movedDateless;
+  try {
+    moved = parser.returnParagraphTailLines(W1210B_WEEK_HTML, segments);
+    movedNoBreaks = parser.returnParagraphTailLines(W1210B_WEEK_HTML.replace(/<br \/>/g, '</p><p>'), noBreaks);
+    movedDateless = parser.returnParagraphTailLines(W1210B_WEEK_HTML, dateless);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(moved, 3);
+  assert.deepEqual(segments[0].lines.slice(-3), ['🕺🏻 Dance Party', '🎭 Theme Night', '👕 DRESSCODE: Glitter']);
+  assert.deepEqual(segments[1].lines, ['BEARWEEK TAKEOVER AT THE ANCHOR', 'Mon Jan 25 • 10PM • The Anchor', 'Seven nights of leather vibes and DJ sets.']);
+  assert.equal(parser.deriveSegmentListingTitle(segments[1]), 'BEARWEEK TAKEOVER AT THE ANCHOR', 'the card is told by its own heading, not by a badge of the card before');
+  assert.ok(logs.some((line) => /🧵 PARAGRAPH: 3 line\(s\) \("🕺🏻 Dance Party".*returned to it; the next window opens at "BEARWEEK TAKEOVER AT THE ANCHOR"/.test(line)));
+  assert.equal(movedNoBreaks, 0, 'separate paragraphs are separate blocks: nothing moves');
+  assert.deepEqual(noBreaks[1].lines.length, 6);
+  assert.equal(movedDateless, 0, 'a window is never left without its date line');
+});
