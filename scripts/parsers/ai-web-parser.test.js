@@ -26243,3 +26243,36 @@ test('a record dropped as a button hands its ticket link to the card the button 
   withCapturedLogs(() => { kept = parser.dropPageFurnitureTitledEvents(own, html, 'https://party.example/'); });
   assert.equal(kept[0].ticketUrl, 'https://tickets.example/e/own');
 });
+
+test('the site naming itself and its year before a dash is an edition label, not part of the party’s name', () => {
+  const parser = createParser();
+  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'), 'WET & WILD POOL PARTY');
+  assert.equal(parser.stripSiteEditionLead('Beef Dip 2027: SWEAT: THE LOCKER ROOM', 'https://www.beefdip.com/planned-events/'), 'SWEAT: THE LOCKER ROOM');
+  // Another name before the year, no year, no dash, no page address: unchanged.
+  for (const [title, url] of [
+    ['FURBALL 2027 — GEAR NIGHT', 'https://beefdip.com/planned-events/'],
+    ['BEEFDIP — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'],
+    ['BEEFDIP 2027 WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'],
+    ['BEEFDIP 2027 — WET & WILD POOL PARTY', null]
+  ]) assert.equal(parser.stripSiteEditionLead(title, url), title);
+  // Through the name the model is told, under a slogan.
+  let told;
+  withCapturedLogs(() => {
+    told = parser.deriveSegmentEventName({ lines: ['🌴 WILD BY NATURE. UNAPOLOGETIC BY CHOICE.', 'BEEFDIP 2027 — WET & WILD POOL PARTY', 'Saturday, January 30 • Noon – 7 PM'] },
+      'https://beefdip.com/planned-events/', { refuseProse: true });
+  });
+  assert.equal(told, 'WET & WILD POOL PARTY');
+});
+
+test('an edition count waits for the name it counts; a stylesheet is never a card’s link', () => {
+  const parser = createParser();
+  assert.equal(parser.deriveSegmentEventName({ lines: ['THE 19TH ANNUAL', 'URBAN BEAR NYC', 'SEPT. 16-19, 2027'] }, 'https://party.example/'), 'THE 19TH ANNUAL URBAN BEAR NYC');
+  assert.equal(parser.deriveSegmentEventName({ lines: ['ANNUAL', 'BEAR PICNIC', 'SEPT. 16, 2027'] }, 'https://party.example/'), 'ANNUAL');
+  const html = `<html><body><div class="block" data-block-css="[&quot;https://cdn.example/static-assets/block/styles.css&quot;]">
+    <h2>BEARS IN ONESIES</h2><h4>SUNDAY, DECEMBER 20</h4></div>
+    <div class="button-block"><a href="https://tickets.example/e/onesies-2004834294343">GET TIX HERE NOW</a></div></body></html>`;
+  let resourceLines;
+  withCapturedLogs(() => { resourceLines = parser.extractMultiEventSegmentResourceLines(html, 'https://party.example/'); });
+  assert.ok(!resourceLines.some(line => /styles\.css/.test(line)), resourceLines.join(' | '));
+  assert.ok(resourceLines.includes('SEGMENT_LINK_URL: https://tickets.example/e/onesies-2004834294343'), resourceLines.join(' | '));
+});

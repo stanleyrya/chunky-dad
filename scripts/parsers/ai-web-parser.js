@@ -4345,10 +4345,31 @@ class AiWebParser {
         if (named && options.refuseProse === true) {
             console.log(`💬 TAGLINE: "${listingTitle}" is a sentence over its card's name — ${named.name ? `"${named.name}" is told as the listing title` : 'no listing title is told, the model reads the card'}`);
         }
-        return this.stripPageSiteNameTail(
+        return this.stripSiteEditionLead(this.stripPageSiteNameTail(
             this.completeDanglingListingTitle(segment, named ? named.name : listingTitle),
             sourceUrl
-        );
+        ), sourceUrl);
+    }
+
+    // "BEEFDIP 2027 — WET & WILD POOL PARTY" on beefdip.com is "WET & WILD
+    // POOL PARTY": the site naming itself and its edition year, then a
+    // dash, then the party. Told whole, the model copied the label onto
+    // every card of the week and the saved night ("WET & WILD – POOL &
+    // BEACH PARTY") no longer matched its own card (replay 2026-12-10).
+    // The site's name is read from the page's own address, never from a
+    // list: the words before the year, letters only, are the host's first
+    // label. The mirror of stripPageSiteNameTail, and like it the result
+    // is verbatim page text. Returns the title unchanged otherwise.
+    stripSiteEditionLead(title, sourceUrl = null) {
+        const text = String(title || '');
+        const match = /^(.{2,40}?)\s+(?:19|20)\d{2}\s*(?:[—–|:]|\s-)\s+(\S.*)$/u.exec(text);
+        if (!match || !sourceUrl) return text;
+        let hostLabel = '';
+        try { hostLabel = new URL(String(sourceUrl)).hostname.replace(/^www\./i, '').split('.')[0]; } catch (_) { return text; }
+        const fold = (value) => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        if (!hostLabel || fold(hostLabel).length < 4 || fold(match[1]) !== fold(hostLabel)) return text;
+        const rest = match[2].trim();
+        return /\p{L}{3,}/u.test(rest) ? rest : text;
     }
 
     // A slogan printed over a card's name is not the name. A card that
@@ -4444,6 +4465,9 @@ class AiWebParser {
     // "with", "feat.", "ft.", "featuring", "presents", "x", "vs", "&", "+",
     // "and".
     endsWithDanglingConnective(text) {
+        // "THE 19TH ANNUAL" over "URBAN BEAR NYC": an edition count waits
+        // for the thing it counts (theurbanbear.com, replay 2026-12-10).
+        if (/\b\d{1,3}(?:st|nd|rd|th)\s+annual\s*$/i.test(String(text || ''))) return true;
         return /(?::|\bw\/|\bwith|\bfeat\.?|\bft\.?|\bfeaturing|\bpresents?|\bpresenta|\bx|\bvs\.?|&|\+|\band)\s*$/i.test(String(text || ''));
     }
 
@@ -9325,6 +9349,13 @@ class AiWebParser {
             // into the footer, and its only link was Google's
             // calendar/r?cid=webcal%3A… — shipped as that night's url).
             if (this.isCalendarExportUrl(normalized)) continue;
+            // A stylesheet or script the block loads is not a link the
+            // reader can follow: a Squarespace block names its own CSS in
+            // a data attribute ahead of the card's button, and that file
+            // was offered as the card's link, so the ticket button under
+            // the card never was (theurbanbear.com, run 20261210-103600:
+            // the model then answered the button's label for ticketUrl).
+            if (this.hasStaticAssetFilenameAtEnd(normalized)) continue;
             // Navigation back UP this page's own path is never this card's
             // destination (see isPageChromeLinkUrl). A Squarespace detail
             // page keeps its "back to the listing" anchor inside the window's
