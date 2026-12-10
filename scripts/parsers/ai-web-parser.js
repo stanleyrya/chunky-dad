@@ -16154,7 +16154,7 @@ class AiWebParser {
         }
 
         const place = this.pickJsonLdPlace(node.location);
-        const address = place ? this.formatJsonLdAddress(place.address, clean) : '';
+        let address = place ? this.formatJsonLdAddress(place.address, clean) : '';
         let bar = place ? clean(place.name) : '';
         // Ticketing JSON-LD sometimes fills the venue NAME with the street
         // address (observed 2026-07-17: Eventbrite location.name was "10-90
@@ -16165,6 +16165,19 @@ class AiWebParser {
         if (bar && this.venueNameLooksLikeStreetAddress(bar, address)) {
             console.log(`🤖 AI Web: JSON-LD venue name "${bar}" looks like a street address — not using it as bar`);
             bar = '';
+        }
+        // The other half of the same habit: the venue's name AND its street
+        // typed into the one name field ("Red Eye NY- 355 W 41st, NY, NY",
+        // streetAddress empty — redeyeny.com/events/, read 2026-12-10). The
+        // whole string became the bar, beat the curated "Red Eye NY" in the
+        // merge with the ticket page's copy and shipped on a bear night. The
+        // name is what stands before the street; the street fills a blank
+        // address and never replaces a stated one.
+        const namedStreet = bar ? this.splitVenueNameFromTrailingStreet(bar) : null;
+        if (namedStreet) {
+            console.log(`🪧 VENUE NAME: JSON-LD venue name "${bar}" carries its street — bar "${namedStreet.name}"${address ? '' : `, address "${namedStreet.street}"`}`);
+            bar = namedStreet.name;
+            if (!address) address = namedStreet.street;
         }
 
         const offer = Array.isArray(node.offers) ? node.offers[0] : node.offers;
@@ -16477,6 +16490,26 @@ class AiWebParser {
         const needle = tokenize(part);
         if (!needle) return false;
         return ` ${tokenize(builtSoFar)} `.includes(` ${needle} `);
+    }
+
+    // A venue NAME with the venue's street typed after it: "<name>- 355 W
+    // 41st, NY, NY", "<name>, 10-90 Wyckoff Ave". { name, street } when a
+    // dash, comma, pipe or "@" is followed by a house number and what comes
+    // after it is a street (shared-core's looksLikeStreetAddress, or a
+    // numbered street: "355 W 41st"); null otherwise. The head must be a
+    // name of its own — letters, and not itself an address.
+    splitVenueNameFromTrailingStreet(name) {
+        const text = String(name || '').trim();
+        const match = text.match(/^(.*?[A-Za-z].*?)\s*(?:[-–—|,@]|\bat\b)\s*(\d{1,6}(?:-\d{1,6})?\s+\S.*)$/);
+        if (!match) return null;
+        const head = match[1].trim();
+        const street = match[2].trim();
+        if (!head || this.venueNameLooksLikeStreetAddress(head, '')) return null;
+        const coreSaysStreet = Boolean(this.core && typeof this.core.looksLikeStreetAddress === 'function'
+            && this.core.looksLikeStreetAddress(street));
+        const numberedStreet = /^\d{1,6}(?:-\d{1,6})?\s+(?:(?:N|S|E|W|North|South|East|West)\.?\s+)?\d{1,3}(?:st|nd|rd|th)\b/i.test(street);
+        if (!coreSaysStreet && !numberedStreet) return null;
+        return { name: head, street };
     }
 
     // True when a JSON-LD venue NAME is really a street address: either shaped
