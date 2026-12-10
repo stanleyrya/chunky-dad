@@ -2041,6 +2041,73 @@ test('run-once: the network is waited for, then the run aborts before any parser
   assert.equal((await runOnce.waitForNetwork({ env: {}, fetch: async () => ({ ok: false, status: 404 }), sleep: async () => {} })).attempts, 1);
 });
 
+test('run-once: a tailnet name that does not resolve — the same port is asked on this Mac\'s own addresses and serves the run; the config keeps the name; a hung lookup cannot hold the check', async () => {
+  // 2026-12-01 → 12-09: Tailscale logged out, the name did not resolve, both
+  // servers were running on the machine the job ran on, every run aborted.
+  const config = { config: { ai: { enabled: true, endpoint: 'http://rybook.pumpkinseed-rainbow.ts.net:8000/v1/chat/completions', provider: 'openai' }, ocr: { enabled: true, endpoint: 'http://rybook.pumpkinseed-rainbow.ts.net:8001/v1/chat/completions', provider: 'openai' } } };
+  const before = JSON.stringify(config);
+  const asked = []; const logs = []; const routes = [];
+  // The servers bind the tailnet ADDRESS (tools/serve-ai.sh), so loopback refuses and the machine's own address answers.
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    if (url.includes('ts.net')) throw new TypeError('fetch failed');
+    if (url.startsWith('http://127.0.0.1')) throw new TypeError('fetch failed');
+    return { ok: true, status: 200 };
+  };
+  const options = { env: {}, fetch: fetchImpl, sleep: async () => assert.fail('no waiting when this Mac answers'), attempts: 3, gapMs: 1, log: (l) => logs.push(l), localAddresses: () => ['127.0.0.1', '100.107.118.60'], reroute: (from, to) => routes.push([from, to]) };
+  const up = await runOnce.waitForAiServers(config, options);
+  assert.deepEqual(routes, [
+    ['http://rybook.pumpkinseed-rainbow.ts.net:8000', 'http://100.107.118.60:8000'],
+    ['http://rybook.pumpkinseed-rainbow.ts.net:8001', 'http://100.107.118.60:8001']
+  ]);
+  assert.equal(up.attempts, 1);
+  assert.deepEqual(up.rerouted.map((r) => r.label), ['text', 'vision']);
+  assert.equal(JSON.stringify(config), before, 'the config (and so the saved run and the phone) keeps the tailnet name');
+  assert.deepEqual(asked.slice(0, 3), ['http://rybook.pumpkinseed-rainbow.ts.net:8000/health', 'http://127.0.0.1:8000/health', 'http://100.107.118.60:8000/health']);
+  assert.equal(logs[0], 'run-once: 🏠 AI text server — http://rybook.pumpkinseed-rainbow.ts.net:8000 is unreachable (fetch failed) but the same port answers healthy on this Mac at http://100.107.118.60:8000; this run\'s calls to it go there (config and saved run keep the configured name)');
+
+  // A server that ANSWERS (503 while its model loads) is waited for, never looked for elsewhere.
+  const loadingAsked = [];
+  let n = 0;
+  await runOnce.waitForAiServers(config, { ...options, sleep: async () => {}, fetch: async (url) => { loadingAsked.push(url); return ++n <= 2 ? { ok: false, status: 503 } : { ok: true, status: 200 }; }, reroute: () => assert.fail('an answering server is not rerouted') });
+  assert.ok(loadingAsked.every((url) => url.includes('ts.net')), loadingAsked.join(' '));
+
+  // A config that already names this machine is not asked twice.
+  const localConfig = { config: { ai: { enabled: true, endpoint: 'http://127.0.0.1:8000/v1/chat/completions' } } };
+  let localAsks = 0;
+  await assert.rejects(runOnce.waitForAiServers(localConfig, { ...options, sleep: async () => {}, attempts: 2, fetch: async () => { localAsks++; throw new TypeError('fetch failed'); } }), /unreachable after 2 attempts/);
+  assert.equal(localAsks, 2);
+
+  // A lookup that never answers (2026-12-09: stalled 30 minutes): the deadline ends it.
+  const startedAt = Date.now();
+  await assert.rejects(runOnce.fetchWithDeadline(() => new Promise(() => {}), 'http://rybook.pumpkinseed-rainbow.ts.net:8000/health', 40), /no answer in 0 s/);
+  assert.ok(Date.now() - startedAt < 2000);
+  await assert.rejects(
+    runOnce.waitForAiServers(config, { ...options, sleep: async () => {}, attempts: 2, deadlineMs: 30, localDeadlineMs: 30, fetch: () => new Promise(() => {}), reroute: () => assert.fail('nothing answered') }),
+    /unreachable after 2 attempts — text: no answer in 0 s/);
+
+  // The reroute itself: this process's requests for the configured origin go to the other one, nothing else moves.
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (input, init) => { sent.push([String(input), init && init.method]); return { ok: true }; };
+  try {
+    runOnce.installAiReroute('http://ai-name.example:8000', 'http://100.107.118.60:8000');
+    await globalThis.fetch('http://ai-name.example:8000/v1/chat/completions', { method: 'POST' });
+    await globalThis.fetch(new URL('http://ai-name.example:8000/health'));
+    await globalThis.fetch('http://ai-name.example:80001/v1');
+    await globalThis.fetch('https://chunky.dad/data/bars.json');
+    assert.deepEqual(sent, [
+      ['http://100.107.118.60:8000/v1/chat/completions', 'POST'],
+      ['http://100.107.118.60:8000/health', undefined],
+      ['http://ai-name.example:80001/v1', undefined],
+      ['https://chunky.dad/data/bars.json', undefined]
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(runOnce.localMachineAddresses().includes('127.0.0.1'));
+});
+
 test('run-once: the AI servers the config names must answer before any parser work — a model still loading is waited for, a dead name aborts loudly, replays and disabled AI ask nothing', async () => {
   const config = { config: { ai: { enabled: true, endpoint: 'http://rybook.pumpkinseed-rainbow.ts.net:8000/v1/chat/completions', provider: 'openai' }, ocr: { enabled: true, endpoint: 'http://rybook.pumpkinseed-rainbow.ts.net:8001/v1/chat/completions', provider: 'openai' } } };
   assert.deepEqual(runOnce.aiHealthUrls(config).map((s) => [s.label, s.health]), [['text', 'http://rybook.pumpkinseed-rainbow.ts.net:8000/health'], ['vision', 'http://rybook.pumpkinseed-rainbow.ts.net:8001/health']]);
@@ -2058,10 +2125,10 @@ test('run-once: the AI servers the config names must answer before any parser wo
   // A name that no longer resolves: every attempt fails fast, then the run aborts.
   let dead = 0;
   await assert.rejects(
-    runOnce.waitForAiServers(config, { env: {}, fetch: async () => { dead++; throw new TypeError('fetch failed'); }, sleep: async () => {}, attempts: 3, gapMs: 1, log: () => {} }),
-    /AI server\(s\) unreachable after 3 attempts — text: fetch failed \(http:\/\/rybook[^)]*:8000\/health\); vision: fetch failed .* — ABORTING before any parser work \(no partial runs/
+    runOnce.waitForAiServers(config, { env: {}, fetch: async () => { dead++; throw new TypeError('fetch failed'); }, sleep: async () => {}, attempts: 3, gapMs: 1, log: () => {}, localAddresses: () => ['127.0.0.1'], reroute: () => assert.fail('nothing to reroute to') }),
+    /AI server\(s\) unreachable after 3 attempts — text: fetch failed \(http:\/\/rybook[^)]*:8000\/health\), nor on this Mac's own addresses; vision: fetch failed .* — ABORTING before any parser work \(no partial runs/
   );
-  assert.equal(dead, 6);
+  assert.equal(dead, 12, 'each attempt asks the configured name and this machine, per server');
   let skipped = 0;
   assert.deepEqual(await runOnce.waitForAiServers(config, { env: { CHUNKY_SKIP_NETWORK_PREFLIGHT: '1' }, fetch: async () => { skipped++; } }), { skipped: true, servers: [] });
   assert.deepEqual(await runOnce.waitForAiServers({ config: { ai: { enabled: false, endpoint: 'http://x:8000/v1' } } }, { env: {}, fetch: async () => { skipped++; } }), { skipped: true, servers: [] });
@@ -2834,4 +2901,54 @@ test('metrics: the off-the-site card lists each tag and party, and says so when 
   assert.match(html, /<h3>Kink · 1<\/h3>/);
   assert.match(html, /Gear Night &lt;b&gt;/);
   assert.match(html, /href="https:\/\/example.com\/gear"/);
+});
+
+test('stale runs: when no run has completed for 48 hours the deck and the metrics page say so — when the last one finished, how many attempts failed since, and why the last one died', () => {
+  // 2026-12-01 → 12-09: nine days without a completed run and no page said a word.
+  const serve = require('../tools/serve-results');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-stale-'));
+  try {
+    fs.mkdirSync(path.join(root, 'runs'));
+    fs.mkdirSync(path.join(root, 'logs'));
+    fs.writeFileSync(path.join(root, 'runs', '20261130-060025.json'), JSON.stringify({ parserResults: [] }));
+    fs.writeFileSync(path.join(root, 'logs', '20261130-060025.log'), 'fine\n');
+    const at = (y, m, d, h = 12) => new Date(y, m - 1, d, h).getTime();
+    // Fresh: nothing to say.
+    assert.equal(serve.describeRunStaleness(root, { now: at(2026, 12, 1, 5) }), null);
+    assert.equal(serve.renderRunStalenessBanner(null), '');
+    // Stale with no attempt logged (the Mac slept).
+    const asleep = serve.describeRunStaleness(root, { now: at(2026, 12, 3) });
+    assert.equal(asleep.lastRunId, '20261130-060025');
+    assert.equal(asleep.failedAttempts, 0);
+    assert.match(serve.renderRunStalenessBanner(asleep), /No scraper run has completed for 3 days\. The last one finished Mon, Nov 30, 6:00 AM; what this page shows is from then\. No attempt since then left a log/);
+    // Failed attempts leave a log and no run JSON; the newest one's reason is shown, without the home path.
+    fs.writeFileSync(path.join(root, 'logs', '20261204-051751.log'), '05:17:51 🌐 Web: Bear Event Scraper Error - Error: run-once: AI server(s) unreachable after 12 attempts — text: fetch failed (http://ai.example:8000/health) — ABORTING before any parser work\n\nCheck console for full details.\n');
+    fs.writeFileSync(path.join(root, 'logs', '20261209-055130.log'), 'run-once: shared storage root /Users/someone/Library/x\n⛔ STALL: no output for 30 min — last line: run-once: AI server(s) not answering yet — waiting on: GetAddrInfoReqWrap×1 in /Users/someone/workspace\n🟢 Node.js: Shared storage root active: /Users/someone/Library\n');
+    fs.writeFileSync(path.join(root, 'logs', 'phone-display-errors.ndjson'), '{}\n');
+    const stale = serve.describeRunStaleness(root, { now: at(2026, 12, 9, 18) });
+    assert.equal(stale.failedAttempts, 2);
+    assert.equal(stale.lastFailureId, '20261209-055130');
+    assert.equal(stale.lastFailureReason, 'STALL: no output for 30 min — last line: run-once: AI server(s) not answering yet — waiting on: GetAddrInfoReqWrap×1 in ~/workspace');
+    assert.equal(serve.readRunFailureReason(path.join(root, 'logs', '20261204-051751.log')), 'AI server(s) unreachable after 12 attempts — text: fetch failed (http://ai.example:8000/health) — ABORTING before any parser work');
+    const banner = serve.renderRunStalenessBanner(stale);
+    assert.match(banner, /^<div class="run-stale-banner" role="alert"/);
+    assert.match(banner, /No scraper run has completed for 9 days\. The last one finished Mon, Nov 30, 6:00 AM; what this page shows is from then\. 2 attempts since then failed, the latest Wed, Dec 9, 5:51 AM:/);
+    assert.match(banner, /STALL: no output for 30 min/);
+    assert.ok(!/someone|\/Users\//.test(banner), 'no account name or home path on the page');
+    // On the pages: the deck, the metrics page — and never the friend's page.
+    const deck = { runId: 'r', cards: [], decided: [], counts: {}, friends: [] };
+    const deckHtml = serve.renderReviewPage(deck, { runs: [], scriptName: 'display-saved-run', runStaleBanner: banner });
+    assert.ok(deckHtml.includes(`</header>\n${banner}<div class="subbar">`));
+    assert.ok(!serve.renderReviewPage(deck, { runs: [], scriptName: 'display-saved-run' }).includes('run-stale-banner'));
+    assert.ok(!serve.renderReviewPage(deck, { runs: [], scriptName: 'display-saved-run', friendMode: true, runStaleBanner: banner }).includes('run-stale-banner'));
+    assert.ok(serve.renderMetricsPage({ health: null, records: [] }, { runStaleBanner: banner }).includes(`</header>\n${banner}<div class="wrap">`));
+    assert.ok(!serve.renderMetricsPage({ health: null, records: [] }).includes('run-stale-banner'));
+    // A new completed run clears it.
+    fs.writeFileSync(path.join(root, 'runs', '20261210-103600.json'), JSON.stringify({ parserResults: [] }));
+    assert.equal(serve.describeRunStaleness(root, { now: at(2026, 12, 10, 18) }), null);
+    // No runs and no logs at all: nothing can be told.
+    assert.equal(serve.describeRunStaleness(path.join(root, 'nowhere'), { now: at(2026, 12, 10) }), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

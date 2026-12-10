@@ -2074,6 +2074,17 @@ class ScriptableAdapter {
   // bytes this returns, which are the shrunken rendition — without this the
   // real shape is lost and every OCR'd image records as <=maxDimension wide.
   async fetchImageAsBase64(url, timeoutSeconds = 30, maxDimension = 1024, imageMeta = null) {
+    // A picture download is a request too: the never-requested hosts (the
+    // social networks and their picture hosts — the core's one rule) are
+    // refused before anything goes on the wire, and never retried.
+    const neverReason = typeof SharedCore !== "undefined" && SharedCore.FetchPoliteness
+      && typeof SharedCore.FetchPoliteness.neverRequestReason === "function"
+      ? SharedCore.FetchPoliteness.neverRequestReason(url) : "";
+    if (neverReason) {
+      const refusal = new Error(`Failed to fetch image as base64: ${neverReason}`);
+      refusal.retryable = false;
+      throw refusal;
+    }
     return this.withNetworkResilience("image download", url, () =>
       this.fetchImageAsBase64Once(url, timeoutSeconds, maxDimension, imageMeta),
     );

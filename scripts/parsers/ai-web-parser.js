@@ -277,6 +277,9 @@ const JSON_API_SERIES_MAX_OCCURRENCES = Math.ceil(JSON_API_FEED_HORIZON_DAYS / 7
 // An Elfsight calendar entry that ended more than this many days ago is the
 // widget's archive, not an event (see collectElfsightCalendarEvents).
 const ELFSIGHT_ARCHIVE_DAYS = 30;
+// A source-backed Elfsight calendar is read 100 upcoming occurrences a page
+// (see collectElfsightSourceRows); this many pages at most.
+const ELFSIGHT_SOURCE_MAX_PAGES = 10;
 // Distinct MEC event pages read per grid for their wall-clock times.
 const MEC_EVENT_PAGE_ENRICH_CAP = 60;
 // The words a site uses to name its own listing page — in a nav link's last
@@ -1295,6 +1298,14 @@ class AiWebParser {
             // Rows this page's assembly dropped as undated (assessUndatedRow),
             // handed back on the result so SharedCore can show them.
             this.undatedRowDrops = [];
+            // Doors this page carries that could not be read, or answered
+            // with nothing (noteDoorProblem) — handed back on the result so
+            // SharedCore counts them as the source's problem.
+            this.doorProblems = [];
+            // The venue's own "closed" rows (isVenueClosureNoticeTitle): not
+            // events, but a statement about that day — handed back the same
+            // way so SharedCore can hold it against saved nights there.
+            this.closureNoticeDrops = [];
             // The object the CALLER holds. A page is parsed through COPIES of
             // it (a linearized JSON payload, an html-augmented twin, the
             // per-segment spreads), so a page-level determination resolved on
@@ -1772,6 +1783,7 @@ class AiWebParser {
                     const event = structuredEvents[index];
                     if (event && this.isVenueClosureNoticeTitle(event.title)) {
                         console.log(`🚪 CLOSED: "${event.title}" is a closure notice, not an event — dropped`);
+                        this.noteClosureNotice(event, sourceUrl);
                         structuredEvents.splice(index, 1);
                     }
                 }
@@ -1873,7 +1885,9 @@ class AiWebParser {
                     : keptStructuredEvents;
                 return {
                     events: structuredSessionEvents,
+                    closureNoticeDrops: this.closureNoticeDrops,
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments: null,
                     ocrResults: [],
                     // ocrImages is no longer structurally 0 on this route: the
@@ -1903,6 +1917,7 @@ class AiWebParser {
                 return {
                     events: [],
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments: null,
                     ocrResults: [],
                     extractionSummary: { source: 'eventon', aiPasses: this.aiPromptHistory.length, ocrImages: 0 },
@@ -2017,6 +2032,7 @@ class AiWebParser {
                 return {
                     events: [],
                     additionalLinks: additionalLinks,
+                    doorProblems: this.doorProblems,
                     discoveredSegments,
                     discoveredSocialLinks,
                     discoveredOrganizer,
@@ -2118,6 +2134,8 @@ class AiWebParser {
             return {
                 events: foldedEvents,
                 undatedRowDrops: this.undatedRowDrops,
+                doorProblems: this.doorProblems,
+                closureNoticeDrops: this.closureNoticeDrops,
                 additionalLinks,
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -2133,6 +2151,7 @@ class AiWebParser {
             return {
                 events: [],
                 undatedRowDrops: Array.isArray(this.undatedRowDrops) ? this.undatedRowDrops : [],
+                doorProblems: Array.isArray(this.doorProblems) ? this.doorProblems : [],
                 additionalLinks: this.extractAdditionalUrls(html, sourceUrl, parserConfig),
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -3607,7 +3626,10 @@ class AiWebParser {
     // calendar widget carries nine such rows (one on a monthly rule) and a
     // real party merged INTO one of them (audit 2026-09-12).
     isVenueClosureNoticeTitle(title) {
-        const text = String(title || '').replace(/&#?[0-9a-z]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+        // A notice often opens on decoration ("🎄 CLOSED FOR CHRISTMAS EVE |
+        // HAPPY HOLIDAYS", eagle-ny.com, run 20261210-103600 — proposed as a
+        // party): what the title SAYS starts at its first letter or digit.
+        const text = String(title || '').replace(/&#?[0-9a-z]+;/gi, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ').trim();
         if (!text) return false;
         // "CLOSED CIRCUIT: a leather party" is a name; "CLOSED FOR …",
         // "CLOSED X-MAS EVE", "Bar closed" are notices.
@@ -3620,6 +3642,36 @@ class AiWebParser {
         // EVENT"). A private party with a name is still a name.
         if (/^(?:a\s+)?private\s+(?:event|party|function|hire|booking)\s*[!.]*$/i.test(text)) return true;
         return false;
+    }
+
+    // Is the closure for the whole day? "CLOSED FOR CHRISTMAS EVE", "Closed
+    // for Labor Day", "Bar closed" say so; a private hire, or a notice that
+    // names an hour ("CLOSED UNTIL 9PM", "closed after 10pm"), covers only
+    // part of it.
+    static isWholeDayClosureTitle(title) {
+        const text = String(title || '').toLowerCase();
+        if (/\bprivate\b|\buntil\b|\btill\b|\bafter\b|\bbefore\b|\bre-?open/.test(text)) return false;
+        return !/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/.test(text);
+    }
+
+    // A venue's own closure row, kept for the caller (parseEvents returns
+    // the list as `closureNoticeDrops`): never an event, but the venue's
+    // statement about that day.
+    noteClosureNotice(event, pageUrl) {
+        if (!event || typeof event !== 'object') return;
+        if (!Array.isArray(this.closureNoticeDrops)) this.closureNoticeDrops = [];
+        const hostMatch = String(pageUrl || event.url || '').match(/^https?:\/\/([^/?#]+)/i);
+        this.closureNoticeDrops.push({
+            title: event.title,
+            startDate: event.startDate,
+            venue: event.bar || '',
+            reason: 'closed: the venue\'s own closure notice',
+            detail: AiWebParser.isWholeDayClosureTitle(event.title) ? 'whole day' : 'part of the day',
+            wholeDay: AiWebParser.isWholeDayClosureTitle(event.title),
+            host: hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, '') : '',
+            sourcePageUrl: String(pageUrl || ''),
+            event: { ...event }
+        });
     }
 
     // One card, two "events": the model split a listing card into the event
@@ -3816,6 +3868,7 @@ class AiWebParser {
             .replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
         const prose = ` ${fold(furniture.prose)} `;
         const kept = [];
+        const buttonTitled = [];
         for (const event of list) {
             const title = fold(this.pageStatedTitle(event));
             if (!title || prose.includes(` ${title} `)) { kept.push(event); continue; }
@@ -3827,8 +3880,40 @@ class AiWebParser {
             }
             if (!reason) { kept.push(event); continue; }
             console.log(`🪑 FURNITURE: "${event.title}" is ${reason} on ${sourceUrl || 'this page'} and appears nowhere else on the page — not an event`);
+            if (reason === 'the label of a button') buttonTitled.push(event);
         }
+        for (const dropped of buttonTitled) this.handButtonTicketLinkToItsCard(dropped, kept, html);
         return kept;
+    }
+
+    // A record named after a button is no event, but the link it carries
+    // is the button's own — the ticket link of the card the button stands
+    // under. "GET TIX HERE NOW" (theurbanbear.com, run 20261210-103600)
+    // was dropped with the holiday party's Eventbrite link on it, and the
+    // party shipped with no ticket link. The link goes to the kept event
+    // whose name the page prints nearest above the button, when that
+    // event has no ticket link of its own. Only the link: the dropped
+    // record's dates were read from the window around the button and may
+    // be the next card's (they were). Fails closed when the page's markup
+    // places neither the button nor a name above it.
+    handButtonTicketLinkToItsCard(dropped, kept, html) {
+        const ticketUrl = dropped && typeof dropped.ticketUrl === 'string' ? dropped.ticketUrl.trim() : '';
+        const source = String(html || '').toLowerCase();
+        if (!/^https?:\/\//i.test(ticketUrl) || !source || !Array.isArray(kept) || kept.length === 0) return false;
+        const label = this.normalizeWhitespace(String(this.pageStatedTitle(dropped) || '')).toLowerCase();
+        const buttonAt = label ? source.search(new RegExp(`>\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*<`)) : -1;
+        if (buttonAt < 0) return false;
+        let owner = null;
+        let ownerAt = -1;
+        for (const event of kept) {
+            const name = this.normalizeWhitespace(String(this.pageStatedTitle(event) || '')).toLowerCase();
+            const nameAt = name.length >= 4 ? source.lastIndexOf(name, buttonAt) : -1;
+            if (nameAt > ownerAt) { owner = event; ownerAt = nameAt; }
+        }
+        if (!owner || String(owner.ticketUrl || '').trim()) return false;
+        owner.ticketUrl = ticketUrl;
+        console.log(`🎟️ BUTTON LINK: "${owner.title}" takes ticket link ${ticketUrl} — the link of the button "${dropped.title}", which stands under its name on the page`);
+        return true;
     }
 
     // Page furniture by the SHAPE of the name, when the page's markup does
@@ -3880,6 +3965,17 @@ class AiWebParser {
         // front: "June 25, 2021 / Stud SF" → "/ Stud SF" (studsf.com/podcast,
         // run 20261109-053706, thirteen "events"). No name opens with a slash.
         if (/^[\/\\]\s*\S/.test(line)) return 'a byline fragment';
+        // What is left of a day heading once its date is read off the
+        // end: "Weds Apr 14th" → "Weds" (bearworldmag.com's festival
+        // programme, run 20261210-103600: the heading over that day's
+        // parties, dated and proposed as one of them). A weekday on its
+        // own, in any of its short forms, heads a day; it names no party.
+        if (/^(?:mon|tues?|wed(?:s|nes)?|thu(?:r|rs)?|fri|sat(?:ur)?|sun)(?:day)?\.?:?$/i.test(line)) return 'a weekday heading';
+        // A site's own test record: "Test Bear-Me (bear-névoles)" sat in
+        // bearitmtl.com's event list beside its one real night and was
+        // proposed as new (same run). A name that opens with the bare
+        // word and goes on is the record someone made to try the form.
+        if (words >= 2 && /^(?:test|testing|teste|prueba|essai)\s+\S/i.test(line) && !/^test\s+(?:of|your|the|drive|kitchen|match|flight)\b/i.test(line)) return 'a test record';
         return '';
     }
 
@@ -4296,10 +4392,99 @@ class AiWebParser {
     // Segmentation keeps the page's own strings; what the model is TOLD the
     // event is called is the event's name.
     deriveSegmentEventName(segment, sourceUrl = null, options = {}) {
-        return this.stripPageSiteNameTail(
-            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment, options)),
+        const listingTitle = this.deriveSegmentListingTitle(segment, options);
+        const named = this.nameUnderTaglineLine(segment, listingTitle);
+        if (named && options.refuseProse === true) {
+            console.log(`💬 TAGLINE: "${listingTitle}" is a sentence over its card's name — ${named.name ? `"${named.name}" is told as the listing title` : 'no listing title is told, the model reads the card'}`);
+        }
+        return this.stripSiteEditionLead(this.stripPageSiteNameTail(
+            this.completeDanglingListingTitle(segment, named ? named.name : listingTitle),
             sourceUrl
-        );
+        ), sourceUrl, options.pageHtml);
+    }
+
+    // "BEEFDIP 2027 — WET & WILD POOL PARTY" on beefdip.com is "WET & WILD
+    // POOL PARTY": the site naming itself and its edition year, then a
+    // dash, then the party. Told whole, the model copied the label onto
+    // every card of the week and the saved night ("WET & WILD – POOL &
+    // BEACH PARTY") no longer matched its own card (replay 2026-12-10).
+    // The site's name is read from the page's own address, never from a
+    // list: the words before the year, letters only, are the host's first
+    // label. And it is a label only when the page wears it on three or
+    // more differently named parties — one headline in that shape names
+    // its own subject ("BEAR CARNIVAL 2027: men at work" on
+    // bearcarnival.com is the carnival, not a party called "men at
+    // work"). The mirror of stripPageSiteNameTail, and like it the result
+    // is verbatim page text. Returns the title unchanged otherwise.
+    stripSiteEditionLead(title, sourceUrl = null, pageHtml = '') {
+        const text = String(title || '');
+        const match = /^(.{2,40}?)\s+((?:19|20)\d{2})\s*(?:[—–|:]|\s-)\s+(\S.*)$/u.exec(text);
+        if (!match || !sourceUrl || !pageHtml) return text;
+        const labelPattern = new RegExp(`${match[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s+${match[2]}\\s*(?:[—–|:]|\\s-|&mdash;|&ndash;|&#8212;|&#8211;)\\s*([^<]{3,14})`, 'giu');
+        const labelledNames = new Set(Array.from(String(pageHtml).matchAll(labelPattern), found => found[1].toLowerCase().replace(/\s+/g, ' ').trim()));
+        if (labelledNames.size < 3) return text;
+        let hostLabel = '';
+        try { hostLabel = new URL(String(sourceUrl)).hostname.replace(/^www\./i, '').split('.')[0]; } catch (_) { return text; }
+        const fold = (value) => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        if (!hostLabel || fold(hostLabel).length < 4 || fold(match[1]) !== fold(hostLabel)) return text;
+        const rest = match[3].trim();
+        return /\p{L}{3,}/u.test(rest) ? rest : text;
+    }
+
+    // A slogan printed over a card's name is not the name. A card that
+    // opens "Big Boys. Tight Fleece. Stiff Drinks. Naughty Decisions." over
+    // "BEARS IN ONESIES" over its date shipped under the slogan
+    // (theurbanbear.com); "🌊 GOOD TIMES NEVER GO OUT OF STYLE." over
+    // "BEEFDIP 2027 — SPLASH! CLASSIC ANTHEMS POOL PARTY", "🐻 LET’S GET
+    // DOWN AND DIRTY!" over "BEEFDIP 2027 — BEARS ON ALL 4’S" did the same
+    // (beefdip.com/planned-events, run 20261210-103600: the first line of
+    // a window is told to the model as the page's own listing title).
+    //
+    // Read from the card's shape, never its wording: the first line is a
+    // SENTENCE (it closes on a full stop, "!" or "?"), another short line
+    // that is no sentence, date, clock, place or call to action stands
+    // right under it, and the card's date line comes after both. A line
+    // closed by a full stop names nothing, so the line under it is the
+    // name. A shout can be a name ("BEARS IN SPACE!!" over "with DJ …"),
+    // so there nothing is told and the model reads the card itself.
+    // Returns null (no change), or { name } where name may be ''.
+    //
+    // Like the prose refusal, applied to the EVENT NAME only: the listing
+    // title stays the window's identity (see deriveSegmentEventName).
+    nameUnderTaglineLine(segment, listingTitle) {
+        const title = this.normalizeWhitespace(String(listingTitle || ''));
+        if (!title) return null;
+        // Emoji and other symbols around the words are decoration.
+        const bare = title.replace(/[^\p{L}\p{N}.!?…'’"”)]+$/u, '');
+        const closer = /([.!?…]+)$/.exec(bare);
+        if (!closer) return null;
+        const words = bare.split(/\s+/).filter(word => /\p{L}/u.test(word));
+        if (words.length < 2) return null;
+        const fullStop = !/[!?]/.test(closer[1]);
+        if (fullStop) {
+            // "Bears Inc.", "Mr.", "feat.", "N.Y.C.", "9 p.m.": a full
+            // stop that closes an abbreviation closes no sentence.
+            const last = words[words.length - 1].replace(/[.…]+$/, '');
+            if (last.length <= 2 || /\./.test(last)
+                || /^(?:inc|co|corp|ltd|llc|jr|sr|st|ave|blvd|rd|mr|mrs|ms|dr|vs|ft|feat|no|vol|pt|ed|est|etc|dept|bros|intl|approx)$/i.test(last)) return null;
+        } else if (words.length < 3) {
+            return null;
+        }
+        const lines = (segment && Array.isArray(segment.lines) ? segment.lines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(line => line && !/^(SEGMENT_[A-Z_]+|OCR_IMAGE_TEXT)/i.test(line));
+        const index = lines.findIndex(line => line === title);
+        if (index < 0 || index + 1 >= lines.length) return null;
+        const next = lines[index + 1];
+        const dateIndex = lines.findIndex((line, at) => at > index && this.hasMultiEventDateSignal(line) && !this.isNameCarryingMonthWord(line));
+        if (dateIndex < 0 || dateIndex <= index + 1) return null;
+        if (next.length > this.extractionLimits.multiEventTitleMaxChars || !/\p{L}{2,}/u.test(next)) return null;
+        if (/[.!?…]["'’”)]*$/.test(next.replace(/[^\p{L}\p{N}.!?…'’"”)]+$/u, ''))) return null;
+        if (this.isTimeOnlyLineText(next) || this.isBareWeekdayLine(next) || this.isPageChromeLine(next)
+            || /^https?:\/\//i.test(next) || this.isMultiEventCallToActionLine(next)
+            || AiWebParser.furnitureTitleShape(next)) return null;
+        if (!fullStop || this.isLikelyMultiEventLocationLine(next)) return { name: '' };
+        return { name: next };
     }
 
     // A listing title that ENDS on a connective is a name cut mid-phrase by
@@ -4339,6 +4524,9 @@ class AiWebParser {
     // "with", "feat.", "ft.", "featuring", "presents", "x", "vs", "&", "+",
     // "and".
     endsWithDanglingConnective(text) {
+        // "THE 19TH ANNUAL" over "URBAN BEAR NYC": an edition count waits
+        // for the thing it counts (theurbanbear.com, replay 2026-12-10).
+        if (/\b\d{1,3}(?:st|nd|rd|th)\s+annual\s*$/i.test(String(text || ''))) return true;
         return /(?::|\bw\/|\bwith|\bfeat\.?|\bft\.?|\bfeaturing|\bpresents?|\bpresenta|\bx|\bvs\.?|&|\+|\band)\s*$/i.test(String(text || ''));
     }
 
@@ -5314,7 +5502,10 @@ class AiWebParser {
             aiEvent: null,
             aiExtraction: null,
             ocrResults: segmentOcrResults,
-            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, { refuseProse: true }),
+            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, {
+                refuseProse: true,
+                pageHtml: htmlData && typeof htmlData.html === 'string' ? htmlData.html : ''
+            }),
             segmentDateContext: segmentDateContextLine,
             // The card's own lines and the page's date anchor, for the
             // printed-date fallback (see readCardPrintedDate).
@@ -5672,10 +5863,29 @@ class AiWebParser {
                 .filter(line => !this.isMultiEventCallToActionLine(line))
                 .map(lineKey)
                 .filter(Boolean);
+            // …and neither are the notes a page prints under more than
+            // one card ("👯 Special drag opening show at 11 PM.", "🧥 Coat
+            // check available."): two of them in common claimed FLOWER
+            // POWER DISCO for FURBALL GEAR NIGHT's card and the party was
+            // never read (beefdip.com/planned-events, run 20261210-103600).
+            // The card that claims a window holds the window's name or one
+            // of its dated lines; a card that holds neither only shares
+            // its furniture. Asked only of a window that states a clocked
+            // date line of its own under a name.
+            const ownDateKeys = lines.filter(line => this.hasMultiEventDateSignal(line)).map(lineKey).filter(Boolean);
+            const ownTitleKey = lineKey(this.deriveSegmentListingTitle({ lines }));
+            const anchored = ownTitleKey && lines.some(line => this.isCardDateLine(line));
+            const holdsAnAnchor = (keySet) => !anchored || keySet.has(ownTitleKey) || ownDateKeys.some(key => keySet.has(key));
+            let furnitureOnly = false;
             const claimed = structuredKeySets.some(keySet => {
                 const sharedContent = contentKeys.filter(key => keySet.has(key)).length;
-                return sharedContent >= 2 || sharedContent >= Math.ceil(contentKeys.length * 0.6);
+                const overlaps = sharedContent >= 2 || sharedContent >= Math.ceil(contentKeys.length * 0.6);
+                if (overlaps && !holdsAnAnchor(keySet)) { furnitureOnly = true; return false; }
+                return overlaps;
             });
+            if (furnitureOnly && !claimed) {
+                console.log(`🧷 CARD NOTES: "${ownTitleKey}" shares only repeated card notes with a structured card that holds neither its name nor its date line — not that card's text, judged as a listing of its own`);
+            }
             // A window whose every TIMED date line is already inside one
             // structured card is that card's spillover — the card's title
             // came before its date line and stayed with the previous
@@ -5767,6 +5977,37 @@ class AiWebParser {
             const dateKeys = lines.filter(line => this.hasMultiEventDateSignal(line)).map(lineKey).filter(Boolean);
             const borrowsItsDate = dateKeys.length > 0
                 && dateKeys.every(key => structuredKeySets.some(keySet => keySet.has(key)));
+            // …and a window that OPENS on the line a structured card closes
+            // its dates with is that card's tail. A Squarespace list card
+            // prints "Sat, Dec 26, 2026 / 9:00 PM / Sun, Dec 27, 2026 /
+            // 12:00 AM"; the text window cut at the second date line was
+            // "Sun, Dec 27, 2026" + the card's blurb + the next card's
+            // name, and shipped as a second "Alley Bears" a day late
+            // (massbearsandcubs.org/new-dropdown, run 20261210-103600).
+            // Asked only when that bare date line is the window's one date
+            // and the card states another day before it.
+            // The card must also hold the text under that line (its blurb,
+            // whole or cut short): the next card can open on the same day
+            // (studsf.com/calendar: "DORK" closes on "Fri, Nov 20, 2026",
+            // the day THE MUSCLE MOMMY PAGEANT opens on).
+            if (borrowsItsDate && dateKeys.length === 1 && lineKey(lines[0]) === dateKeys[0]
+                && lines.length >= 2
+                && this.collectCardStatedDates([lines[0]]).length > 0
+                && !this.statesListingClockTime(lines[0])) {
+                const blurbHead = lineKey(lines[1]).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 40);
+                const owner = blurbHead.length < 20 ? null : structured.find(segment => {
+                    const ownerKeys = (Array.isArray(segment.lines) ? segment.lines : []).map(lineKey);
+                    const at = ownerKeys.indexOf(dateKeys[0]);
+                    return at > 0 && ownerKeys.slice(0, at).some((key, index) => key !== dateKeys[0]
+                        && this.hasMultiEventDateSignal(segment.lines[index])
+                        && this.collectCardStatedDates([segment.lines[index]]).length > 0)
+                        && ownerKeys.some(key => key.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 40) === blurbHead);
+                });
+                if (owner) {
+                    console.log(`🧩 CARD TAIL: "${lines[0]}" is the date "${this.deriveSegmentListingTitle(owner) || owner.lines[0]}" closes on, and the text under it is that card's — not a listing of its own`);
+                    continue;
+                }
+            }
             if (borrowsItsDate) {
                 const otherLines = lines.filter(line => !this.hasMultiEventDateSignal(line));
                 const statesTime = otherLines.some(line => /\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\b\d{1,2}:\d{2}\b/i.test(line));
@@ -6233,7 +6474,15 @@ class AiWebParser {
             rawSegments.push(closed);
         };
 
+        // A venue's opening-hours table is not listing text (see
+        // findOpeningHoursLineIndexes).
+        const hoursLineIndexes = this.findOpeningHoursLineIndexes(bodyParts);
+        if (hoursLineIndexes.size > 0 && recordStats) {
+            console.log(`🕰️ HOURS: ${hoursLineIndexes.size} line(s) of an opening-hours table ("${bodyParts[Math.min(...hoursLineIndexes)]}" … "${bodyParts[Math.max(...hoursLineIndexes)]}") are not listing text — left out of every window`);
+        }
+
         for (let lineIndex = 0; lineIndex < bodyParts.length; lineIndex++) {
+            if (hoursLineIndexes.has(lineIndex)) continue;
             const line = this.trimToMaxLength(this.normalizeWhitespace(bodyParts[lineIndex]), this.extractionLimits.multiEventLineMaxChars);
             if (!line) continue;
             // Compact event lines (date + event name in one line) can start a new segment
@@ -6288,6 +6537,10 @@ class AiWebParser {
                 if (precedingEnd > 0) closeLeading(precedingEnd);
                 currentLines = currentLines.slice(headingTitleIndex);
                 headingTitledWindows.add(currentLines);
+            } else if (startsNewByDate && this.windowAwaitsItsCardDateLine(currentLines, line)) {
+                // The open window is this card's day heading and name; the
+                // arriving line is the card's own date line (see
+                // windowAwaitsItsCardDateLine). No cut.
             } else if (startsNewByDate) {
                 const trailingStartIndex = this.findTrailingMultiEventStartIndex(currentLines);
                 if (trailingStartIndex > 0) {
@@ -6474,6 +6727,81 @@ class AiWebParser {
         return dated.every(entry => { const stated = this.statedDayKeys(entry); return stated.length > 0 && stated.every(key => arriving.has(key)); }) ? titleIndex : -1;
     }
 
+    // The one http(s) address the page's links carry under exactly this
+    // visible label, '' when no link or links to two addresses wear it.
+    findSoleAnchorWithLabel(htmlData, label) {
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const wanted = this.normalizeWhitespace(String(label || '')).toLowerCase();
+        if (!html || !wanted) return '';
+        const baseUrl = htmlData && typeof htmlData.url === 'string' ? htmlData.url : '';
+        const found = new Set();
+        for (const match of html.matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+            const text = this.normalizeWhitespace(this.decodeEntitiesFully(this.stripTags(match[3]))).toLowerCase();
+            if (text !== wanted) continue;
+            const href = this.normalizeUrl(this.decodeEntitiesFully(match[1] !== undefined ? match[1] : match[2]), baseUrl);
+            if (href && /^https?:\/\//i.test(href) && !this.hasStaticAssetFilenameAtEnd(href)) found.add(href);
+        }
+        return found.size === 1 ? [...found][0] : '';
+    }
+
+    // A venue's opening hours, printed as a table: "Monday / 11:30 AM -
+    // 11:00 PM / Tuesday / Closed All Day / Wednesday / Thursday / Friday
+    // / 11:30 AM - 1:00 AM / Saturday / Sunday / 11:30 AM - 12:00 AM".
+    // Each weekday over a clock range is the shape of a "this week" card
+    // (see findWeekdayTagIndex), so the table became a window, and the
+    // first line after it its event: "Facebook", every Sunday at 11:30
+    // (woofsatlanta.com/calendar, whose page says "No Events"; runs
+    // 20261011 to 20261210). A table differs from a board by what stands
+    // between its days: nothing. Returns the indexes of a run of lines
+    // that are each a bare weekday, a clock or a "closed" note, when the
+    // run names at least four different weekdays and one clock. A board's
+    // card puts a name under its clock, which ends the run at one day.
+    findOpeningHoursLineIndexes(bodyLines) {
+        const lines = (Array.isArray(bodyLines) ? bodyLines : []).map(line => this.normalizeWhitespace(String(line || '')));
+        const found = new Set();
+        const isClosedNote = (line) => /^(?:closed|cerrado|ferm[ée]|geschlossen|chiuso|fechado)(?:\s+\S+){0,2}\.?$/i.test(line);
+        let index = 0;
+        while (index < lines.length) {
+            let end = index;
+            const weekdays = new Set();
+            let clocks = 0;
+            while (end < lines.length) {
+                const line = lines[end];
+                if (this.isBareWeekdayLine(line)) weekdays.add(this.bareWeekdayLineIndex(line));
+                else if (this.isTimeOnlyLineText(line)) clocks++;
+                else if (!isClosedNote(line)) break;
+                end++;
+            }
+            if (weekdays.size >= 4 && clocks >= 1) {
+                for (let at = index; at < end; at++) found.add(at);
+            }
+            index = Math.max(end, index + 1);
+        }
+        return found;
+    }
+
+    // A day section's FIRST card whose name is no heading element:
+    // "MONDAY JANUARY 25, 2027" (the section's day heading), "A LITTLE LESS
+    // CLOTHING. A LOT MORE FOAM.", "BEEFDIP 2027 — FOAM POOL PARTY" (bold
+    // paragraphs), then "Monday, January 25 , 2027 • Noon – 6 PM". The day
+    // heading dated the open window, so the card's own date line cut it:
+    // the name stayed behind in a window the coverage audit rejected and
+    // the card reached the model as "2027 • Noon – 6 PM" (beefdip.com
+    // /planned-events, run 20261210-103600; the site had dropped its <h3>
+    // names, which findHeadingTitleAboveDateLine read). The open window
+    // is still waiting for its card's date line when all it holds is a
+    // bare day heading for that same day and, under it, at most three
+    // short lines that state no date and no clock.
+    windowAwaitsItsCardDateLine(currentLines, dateLine) {
+        const lines = Array.isArray(currentLines) ? currentLines : [];
+        if (lines.length < 2 || lines.length > 4) return false;
+        if (!this.isCardDateLine(dateLine) || !this.isBareDayHeadingFor(lines[0], dateLine)) return false;
+        return lines.slice(1).every(entry => !this.hasMultiEventDateSignal(entry)
+            && !this.statesListingClockTime(entry)
+            && entry.length <= this.extractionLimits.multiEventTitleMaxChars
+            && !this.isMultiEventCallToActionLine(entry));
+    }
+
     // "Monday, January 25 • Noon – 6 PM", "Sunday, Jan 31 • 11AM / 1PM •
     // The Tryst Hotel": a day and then a clock, nothing named before the
     // clock. What follows the clock (a venue) is the card's too.
@@ -6531,9 +6859,16 @@ class AiWebParser {
 
         // Mirror of the deterministic splitter's line corpus, so verified
         // boundary indices address the exact lines tier 1 scanned.
-        const scannedLines = this.trimLeadingMultiEventNoise(
+        const scannedWithHours = this.trimLeadingMultiEventNoise(
             this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit)
         );
+        // An opening-hours table is not listing text here either (see
+        // findOpeningHoursLineIndexes): its clocks made a page that says
+        // "No Events" look like a programme worth cutting.
+        const hoursLineIndexes = this.findOpeningHoursLineIndexes(scannedWithHours);
+        const scannedLines = hoursLineIndexes.size > 0
+            ? scannedWithHours.filter((line, index) => !hoursLineIndexes.has(index))
+            : scannedWithHours;
         const timeLines = this.countScheduleTimeLines(scannedLines);
         const scannedChars = scannedLines.join('\n').length;
         const hasSubstantialContent = timeLines >= 3
@@ -8600,6 +8935,14 @@ class AiWebParser {
         if (!line) return false;
         if (this.isMultiEventCallToActionLine(line)) return false;
         if (this.hasMultiEventDateSignal(line)) return false;
+        // A card's clock is not the next card's name: "4PM–10PM" is all
+        // capitals and read as a strong title, so the window was cut
+        // between a party's address and its hours, and the hours, the
+        // ticket button under them and the NEXT party's name and dates
+        // became one window titled by the button (theurbanbear.com, run
+        // 20261210-103600: the holiday party shipped all day with no
+        // ticket link, the 2027 weekend was dropped as "GET TIX HERE NOW").
+        if (this.isTimeOnlyLineText(line)) return false;
         if (/^@/.test(line)) return false;
         if (/[.!?]$/.test(line)) return false;
         if (line.includes('|')) return false;
@@ -10651,6 +10994,12 @@ class AiWebParser {
     // browser, no rendering. Generic by construction: the widget id comes from
     // the page's own markup and the host is Elfsight's fixed service endpoint,
     // so any site embedding this widget is read the same way.
+    //
+    // A calendar may keep its events in a source feed instead (the payload
+    // then names the source and carries a public token): the same rows, read
+    // from Elfsight's data service the way the widget's script reads them
+    // (collectElfsightSourceRows). A calendar widget that ends with no row is
+    // reported, never passed over (noteDoorProblem).
     async collectElfsightCalendarEvents(htmlData, parserConfig, httpAdapter) {
         const html = htmlData && htmlData.html ? htmlData.html : '';
         const sourceUrl = htmlData && htmlData.url ? htmlData.url : '';
@@ -10672,21 +11021,43 @@ class AiWebParser {
         }
 
         const events = [];
+        // Calendar widgets on this page that ended with no row, each with
+        // its reason (see noteDoorProblem below).
+        const emptyCalendars = [];
         for (const widgetId of widgetIds) {
-            const bootUrl = `https://core.service.elfsight.com/p/boot/?w=${widgetId}`;
             let payload = null;
             try {
-                const response = await httpAdapter.fetchData(bootUrl, { headers: { Referer: sourceUrl } });
-                const body = response && typeof response.html === 'string'
-                    ? response.html
-                    : (typeof response === 'string' ? response : '');
-                payload = body ? JSON.parse(body) : null;
+                payload = await this.fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter);
             } catch (error) {
                 console.warn(`🤖 AI Web: Elfsight widget ${widgetId} could not be read (${error.message}) — page left unchanged`);
                 continue;
             }
-            const published = this.readElfsightWidgetEvents(payload, widgetId);
-            if (published.length === 0) continue;
+            const isCalendar = this.isElfsightCalendarWidget(payload, widgetId);
+            let published = this.readElfsightWidgetEvents(payload, widgetId);
+            // A calendar's boot payload may name a SOURCE instead of
+            // carrying the events (settings.source: "<uuid>", no
+            // settings.events): the widget then asks Elfsight's data service
+            // for the rows. Black Eagle Toronto and The Boatslip went from
+            // 127 and 146 rows (2026-11-30) to 0 that way, with no error and
+            // no log line (run 20261210-103600). Same rows, one hop further —
+            // read the way the widget's own script reads them.
+            let unreadReason = '';
+            if (published.length === 0 && isCalendar) {
+                const sourceRef = this.readElfsightSourceRef(payload, widgetId);
+                if (sourceRef) {
+                    try {
+                        published = await this.collectElfsightSourceRows(sourceRef, widgetId, sourceUrl, httpAdapter);
+                    } catch (error) {
+                        unreadReason = `its event feed (source ${sourceRef.sourceId}) could not be read (${error.message})`;
+                    }
+                } else if (!this.elfsightBootCarriesEvents(payload, widgetId)) {
+                    unreadReason = 'its boot payload carries neither events nor an event source this reader knows';
+                }
+            }
+            if (published.length === 0) {
+                if (isCalendar) emptyCalendars.push({ widgetId, unread: Boolean(unreadReason), reason: unreadReason || 'it published no event' });
+                continue;
+            }
             // The boot payload is the widget's whole history (Black Eagle
             // Toronto: 253 entries, 213 of them over — 408 bear checks for
             // nights nobody can attend). A one-off that ended more than a
@@ -10703,8 +11074,32 @@ class AiWebParser {
                 }
             }
             console.log(`🗓️ ELFSIGHT: widget ${widgetId} on ${sourceUrl} published ${published.length} event(s)${rows.length < published.length ? ` — ${published.length - rows.length} ended more than ${ELFSIGHT_ARCHIVE_DAYS} days ago (the calendar's archive), ${rows.length} read` : ''}`);
-            if (rows.length === 0) continue;
+            if (rows.length === 0) {
+                emptyCalendars.push({ widgetId, unread: false, reason: `all ${published.length} event(s) it published ended more than ${ELFSIGHT_ARCHIVE_DAYS} days ago` });
+                continue;
+            }
             events.push(...rows);
+        }
+        // FAIL LOUDLY: a page that embeds a calendar widget and yields no
+        // row is a source problem, never a quiet empty page — whether the
+        // feed could not be read (the source then counts as NOT READ) or the
+        // calendar answered with nothing. Said once per source and widget:
+        // the embed rides on every page and the released claim lets each
+        // one ask again.
+        if (events.length === 0 && emptyCalendars.length > 0) {
+            if (!(this.elfsightEmptyReported instanceof Set)) this.elfsightEmptyReported = new Set();
+            const reportKey = `${String((parserConfig && parserConfig.name) || '').toLowerCase()}|${elfsightDoorId}`;
+            if (!this.elfsightEmptyReported.has(reportKey)) {
+                this.elfsightEmptyReported.add(reportKey);
+                const detail = emptyCalendars.map(entry => `widget ${entry.widgetId}: ${entry.reason}`).join('; ');
+                console.warn(`🚨 ELFSIGHT: calendar widget on ${sourceUrl} read 0 events — ${detail}. The page embeds a calendar and nothing came out of it: a source problem, not an empty page`);
+                this.noteDoorProblem({
+                    door: 'elfsight',
+                    url: sourceUrl,
+                    unread: emptyCalendars.some(entry => entry.unread),
+                    message: `Elfsight calendar widget read 0 events — ${detail}`
+                });
+            }
         }
         if (events.length === 0) this.releaseHostDoor('elfsight', sourceUrl, elfsightDoorId);
         return events;
@@ -10903,14 +11298,202 @@ class AiWebParser {
         return String(html || '').replace(/<!--[\s\S]*?-->/g, ' ');
     }
 
+    // A door this page carries that yielded nothing it should have. Collected
+    // per page (parseEvents resets the list and returns it as
+    // `doorProblems`); SharedCore records each as a run error for the page,
+    // and — `unread: true`, the door could not be read at all — the
+    // configured URL as NOT READ, so the source is never taken for empty.
+    noteDoorProblem(problem) {
+        if (!problem || typeof problem !== 'object' || !problem.message) return;
+        if (!Array.isArray(this.doorProblems)) this.doorProblems = [];
+        this.doorProblems.push({
+            door: String(problem.door || ''),
+            url: String(problem.url || ''),
+            unread: problem.unread === true,
+            message: String(problem.message)
+        });
+    }
+
+    // The widget's boot payload: ONE public GET keyed by the widget id.
+    // `fresh` asks the site again past the page cache — the payload carries a
+    // short-lived public token (see readElfsightSourceRef) a cached copy can
+    // outlive.
+    async fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter, { fresh = false } = {}) {
+        const bootUrl = `https://core.service.elfsight.com/p/boot/?w=${widgetId}`;
+        const response = await httpAdapter.fetchData(bootUrl, { headers: { Referer: sourceUrl }, ...(fresh ? { fresh: true } : {}) });
+        const body = response && typeof response.html === 'string'
+            ? response.html
+            : (typeof response === 'string' ? response : '');
+        return body ? JSON.parse(body) : null;
+    }
+
+    // The widget's own block of the boot payload ({ app, settings,
+    // public_widget_token, … }), or null.
+    getElfsightWidgetData(payload, widgetId) {
+        const widgets = payload && payload.data && payload.data.widgets;
+        const widget = widgets && typeof widgets === 'object' ? widgets[widgetId] : null;
+        return widget && widget.data && typeof widget.data === 'object' ? widget.data : null;
+    }
+
+    // Is this widget an Event Calendar? The payload names its app; a payload
+    // that carries an events list is one whatever it is called. The page's
+    // other Elfsight widgets (an Instagram feed, a countdown) are not, and
+    // an empty answer from them says nothing about the calendar.
+    isElfsightCalendarWidget(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        if (!data) return false;
+        return String(data.app || '').trim().toLowerCase() === 'event-calendar' || this.elfsightBootCarriesEvents(payload, widgetId);
+    }
+
+    // Does the boot payload carry the events itself (the older shape)?
+    elfsightBootCarriesEvents(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        return Boolean(data && data.settings && Array.isArray(data.settings.events));
+    }
+
     // The boot payload nests the settings under the widget's own id. Anything
     // absent or oddly shaped yields [] — never a partial guess.
     readElfsightWidgetEvents(payload, widgetId) {
-        const widgets = payload && payload.data && payload.data.widgets;
-        const widget = widgets && typeof widgets === 'object' ? widgets[widgetId] : null;
-        const settings = widget && widget.data && widget.data.settings;
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        const settings = data && data.settings;
         const rows = settings && Array.isArray(settings.events) ? settings.events : [];
         return rows.filter(row => row && typeof row === 'object' && row.visible !== false && row.name);
+    }
+
+    // The newer shape: settings.source names the calendar's event source and
+    // the payload carries the public token the widget sends with every data
+    // request. Both must be there; null otherwise. `expiresAtMs` is the
+    // token's own stated expiry (a JWT's `exp`), 0 when it states none.
+    readElfsightSourceRef(payload, widgetId) {
+        const data = this.getElfsightWidgetData(payload, widgetId);
+        const settings = data && data.settings && typeof data.settings === 'object' ? data.settings : null;
+        const sourceId = settings && typeof settings.source === 'string' ? settings.source.trim().toLowerCase() : '';
+        const token = data && typeof data.public_widget_token === 'string' ? data.public_widget_token.trim() : '';
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sourceId) || !token) return null;
+        let expiresAtMs = 0;
+        try {
+            const claims = token.split('.')[1] || '';
+            const padded = claims.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((claims.length + 3) % 4);
+            const json = typeof atob === 'function'
+                ? atob(padded)
+                : (typeof Buffer !== 'undefined' ? Buffer.from(padded, 'base64').toString('binary') : '');
+            const exp = Number(json ? JSON.parse(json).exp : NaN);
+            if (Number.isFinite(exp) && exp > 0) expiresAtMs = exp * 1000;
+        } catch (_) {
+            expiresAtMs = 0;
+        }
+        return { sourceId, token, expiresAtMs };
+    }
+
+    // The rows of a source-backed calendar, in the shape the boot payload
+    // used to carry them. Two calls, the ones the widget's own script makes
+    // (its print view walks the whole calendar this way):
+    //   1. …/sources/<source>/query — the upcoming occurrences, 100 a page,
+    //      each naming its entry (`eventId`); `pageInfo.nextCursor` pages on.
+    //      One repeat per entry is asked for: the entry is what is read, its
+    //      own repeat fields date the nights (expandElfsightSeriesEvent).
+    //   2. …/sources/<source>/items?ids=… — those entries, 100 a call: the
+    //      same fields settings.events held (start, end, timeZone, repeat*,
+    //      exceptions, coverImage, …).
+    // The token in a cached boot payload can be past its own expiry (it
+    // lives two days, the page cache three): the payload is then read fresh
+    // — also, once, when the feed refuses the token (HTTP 401/403). Throws
+    // when the feed cannot be read — the caller reports it; a feed that
+    // answers with nothing returns [].
+    async collectElfsightSourceRows(sourceRef, widgetId, sourceUrl, httpAdapter, now = Date.now()) {
+        let ref = sourceRef;
+        let refreshed = false;
+        const refresh = async (why) => {
+            refreshed = true;
+            console.log(`🗓️ ELFSIGHT: widget ${widgetId} — ${why}; reading its boot payload fresh for a new token`);
+            const fresh = this.readElfsightSourceRef(await this.fetchElfsightBootPayload(widgetId, sourceUrl, httpAdapter, { fresh: true }), widgetId);
+            if (!fresh) throw new Error('the fresh boot payload names no event source');
+            ref = fresh;
+        };
+        if (ref.expiresAtMs && ref.expiresAtMs <= now + 60 * 1000) {
+            // A fresh payload that cannot be had is not the end: the feed's
+            // pages may all be cached, and the token is only shown at the door.
+            try {
+                await refresh('the cached public token is past its expiry');
+            } catch (error) {
+                console.warn(`🗓️ ELFSIGHT: widget ${widgetId} — no fresh boot payload (${error.message}); the feed is asked with the token in hand`);
+            }
+        }
+        const read = async () => {
+            const base = `https://widget-data.service.elfsight.com/api/event-calendar/v1/sources/${ref.sourceId}`;
+            const get = async (url) => {
+                const response = await httpAdapter.fetchData(url, { headers: { 'x-widget-token': ref.token, Accept: 'application/json', Referer: sourceUrl } });
+                const body = response && typeof response.html === 'string' ? response.html : (typeof response === 'string' ? response : '');
+                const parsed = body ? JSON.parse(body) : null;
+                if (!parsed || typeof parsed !== 'object' || parsed.payload === undefined || parsed.payload === null) throw new Error('the answer carries no payload');
+                return parsed.payload;
+            };
+            const ids = [];
+            const seen = new Set();
+            let occurrences = 0;
+            let cursor = '';
+            for (let page = 0; page < ELFSIGHT_SOURCE_MAX_PAGES; page++) {
+                const query = `${base}/query?timeZone=UTC&selection%5Bmode%5D=count&selection%5Blimit%5D=100&selection%5BpastLimit%5D=0&selection%5BgroupBy%5D=none&selection%5BrepeatsAfterNow%5D=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+                const payload = await get(query);
+                const upcoming = payload.upcoming && typeof payload.upcoming === 'object' ? payload.upcoming : null;
+                if (!upcoming) throw new Error('the query answer has no upcoming block');
+                const pageRows = Array.isArray(upcoming) ? upcoming : Object.values(upcoming).filter(Array.isArray).flat();
+                for (const occurrence of pageRows) {
+                    const id = occurrence && typeof occurrence.eventId === 'string' ? occurrence.eventId : '';
+                    if (!id) continue;
+                    occurrences++;
+                    if (!seen.has(id)) { seen.add(id); ids.push(id); }
+                }
+                const pageInfo = payload.pageInfo && typeof payload.pageInfo === 'object' ? payload.pageInfo : {};
+                cursor = pageInfo.hasNextPage && typeof pageInfo.nextCursor === 'string' ? pageInfo.nextCursor : '';
+                if (!cursor) break;
+                if (page === ELFSIGHT_SOURCE_MAX_PAGES - 1) console.warn(`🗓️ ELFSIGHT: widget ${widgetId} — the source feed still had pages after ${ELFSIGHT_SOURCE_MAX_PAGES}; ${ids.length} entr${ids.length === 1 ? 'y' : 'ies'} read, the rest left`);
+            }
+            const rows = [];
+            for (let offset = 0; offset < ids.length; offset += 100) {
+                const items = await get(`${base}/items?ids=${encodeURIComponent(ids.slice(offset, offset + 100).join(','))}`);
+                if (!Array.isArray(items)) throw new Error('the items answer is not a list');
+                rows.push(...items);
+            }
+            console.log(`🗓️ ELFSIGHT: widget ${widgetId} on ${sourceUrl} keeps its events in a source feed (${ref.sourceId}) — ${occurrences} upcoming occurrence(s) of ${ids.length} entr${ids.length === 1 ? 'y' : 'ies'}, ${rows.length} read`);
+            return rows;
+        };
+        let rows;
+        try {
+            rows = await read();
+        } catch (error) {
+            // Only a refusal of the token is worth a second try; a feed
+            // that is down is not asked twice.
+            if (refreshed || !/HTTP\s+40[13]\b/i.test(String(error && error.message))) throw error;
+            await refresh(`the source feed refused the cached public token (${error.message})`);
+            rows = await read();
+        }
+        return rows
+            .map(row => this.normalizeElfsightSourceRow(row))
+            .filter(row => row && row.visible !== false && row.name);
+    }
+
+    // A source-feed entry → the boot-payload row every reader below was
+    // written for. The fields are the same; three spellings differ: clocks
+    // carry seconds ("21:00:00" for "21:00"), a hidden entry says
+    // `isHidden: true` (for `visible: false`), and a tag's label is `name`
+    // (for `tagName`).
+    normalizeElfsightSourceRow(row) {
+        if (!row || typeof row !== 'object') return null;
+        const clock = (entry) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const match = typeof entry.time === 'string' ? entry.time.match(/^(\d{1,2}:\d{2}):\d{2}$/) : null;
+            return match ? { ...entry, time: match[1] } : { ...entry };
+        };
+        const normalized = { ...row, start: clock(row.start), end: clock(row.end) };
+        if (row.repeatEndsDate && typeof row.repeatEndsDate === 'object') normalized.repeatEndsDate = clock(row.repeatEndsDate);
+        if (row.isHidden === true) normalized.visible = false;
+        if (Array.isArray(row.tags)) {
+            normalized.tags = row.tags.map(tag => (tag && typeof tag === 'object' && typeof tag.tagName !== 'string' && typeof tag.name === 'string'
+                ? { ...tag, tagName: tag.name }
+                : tag));
+        }
+        return normalized;
     }
 
     // One Elfsight row -> one parser event, built deterministically (no AI, no
@@ -20400,8 +20983,39 @@ class AiWebParser {
         if (nameWords.length === 0) return '';
         const flyerWords = new Set(this.getListingNameWords(
             `${String(ocrResult.text || '')} ${String(ocrResult.eventSummary || '')}`));
-        if (!nameWords.every(word => flyerWords.has(word))) return '';
-        return `the flyer carries the card's own name "${eventName}"`;
+        if (nameWords.every(word => flyerWords.has(word))) return `the flyer carries the card's own name "${eventName}"`;
+        // …or the page says so itself: the picture stands in the card's
+        // own markup under a caption (its alt text) that carries the
+        // card's name. sf-eagle.com/events/ prints <img alt="Beer Bust
+        // poster"> inside the Beer Bust card; the poster's words are the
+        // week's beneficiary ("BHPI Beverage Benefits!"), next Sunday's
+        // poster matched the name better, and this one was opened as a
+        // second, all-day event beside its own Beer Bust (run
+        // 20261210-103600).
+        const altWords = new Set(this.getListingNameWords(this.readSegmentImageAltText(segment, ocrResult.url)));
+        if (altWords.size > 0 && nameWords.every(word => altWords.has(word))) {
+            return `the card's own markup captions the picture with the card's name "${eventName}"`;
+        }
+        return '';
+    }
+
+    // The alt text the segment's own markup gives this image, '' when the
+    // image is not in that markup (matched by file name, any rendition).
+    readSegmentImageAltText(segment, imageUrl) {
+        const markup = segment && typeof segment.html === 'string' ? segment.html : '';
+        const fileName = (() => {
+            try { return decodeURIComponent(new URL(String(imageUrl || '')).pathname.split('/').pop() || ''); } catch (_) { return ''; }
+        })();
+        if (!markup || fileName.length < 4) return '';
+        for (const match of markup.matchAll(/<img\b[^>]*>/gi)) {
+            const tag = match[0];
+            let decodedTag = tag;
+            try { decodedTag = decodeURIComponent(tag); } catch (_) { /* a literal % in the tag */ }
+            if (!tag.includes(fileName) && !decodedTag.includes(fileName)) continue;
+            const alt = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+            if (alt) return this.normalizeWhitespace(this.decodeEntitiesFully(alt[1] !== undefined ? alt[1] : alt[2]));
+        }
+        return '';
     }
 
     // The name a window gives ITS EVENT: the page's listing title (site-name
@@ -21153,12 +21767,38 @@ class AiWebParser {
     // still-salvaged fresh result and suppresses the negative-cache write (a
     // context-overflow verdict must not clobber a cache entry that already
     // holds legitimate salvaged text).
+    // A PICTURE ON A HOST THIS PIPELINE NEVER REQUESTS (the social networks
+    // and their picture hosts — the core's one rule,
+    // FetchPoliteness.neverRequestReason). A venue page that embeds its
+    // Instagram feed lists scontent-*.cdninstagram.com pictures as plain
+    // <img> tags; picture downloads do not pass the page gate, so eight of
+    // them were requested (all 403) in run 20261210-103600. Every picture
+    // download in this parser asks here first. The address may stay on the
+    // event as text — it is only never fetched. One log line per address
+    // per run; '' when the picture may be downloaded.
+    getNeverRequestedImageReason(imageUrl) {
+        const Core = this.core && this.core.constructor;
+        const gate = Core && Core.FetchPoliteness;
+        const reason = gate && typeof gate.neverRequestReason === 'function' ? gate.neverRequestReason(imageUrl) : '';
+        if (!reason) return '';
+        if (!this.neverRequestedImageUrls) this.neverRequestedImageUrls = new Set();
+        if (!this.neverRequestedImageUrls.has(imageUrl)) {
+            this.neverRequestedImageUrls.add(imageUrl);
+            console.log(`📵 AI Web: Picture not downloaded — ${reason}: ${String(imageUrl).split('?')[0]}`);
+        }
+        return reason;
+    }
+
     async requestAndCacheOcrResult(imageUrl, ocrConfig = {}, passLabel = 'ocr', httpAdapter = null, healContext = null) {
         const rawUrl = String(imageUrl || '').trim();
         const normalizedUrl = this.normalizeHttpUrlValue(this.unwrapImageProxyUrl(rawUrl) || rawUrl);
         if (!normalizedUrl) {
             throw new Error('Missing image URL');
         }
+        // Never requested, never cached as a failure: nothing was learned
+        // about the picture, only that it is not ours to fetch.
+        const neverReason = this.getNeverRequestedImageReason(normalizedUrl);
+        if (neverReason) throw new Error(`${neverReason} — not downloading the picture`);
         // PER-RUN MEMORY OF DEAD IMAGES. A site's chrome (a masthead, a
         // "buy tickets" badge) is on every page it serves, so a broken one is
         // re-downloaded once per page — sickeningevents.com/ticket2.png 404'd
@@ -28000,6 +28640,17 @@ TEXT:
         const modelDay = /^(\d{4})-(\d{2})-(\d{2})/.exec(modelDateText);
         if (modelDay && htmlData && Array.isArray(htmlData.segmentCardLines)) {
             const printed = this.readCardPrintedDate(htmlData.segmentCardLines, htmlData.segmentPageDateContext);
+            // A card that prints a RANGE ("JAN 24-31, 2027") states every
+            // day in it. The model read the party's own night off the
+            // card's flyer (Jan 29, FURBALL's night of Beef Dip week) and
+            // was overruled by the first day of the week it is part of:
+            // the row shipped all day on Jan 24 beside the real night
+            // already saved (furball.nyc, run 20261210-103600). A day
+            // inside the printed range does not contradict the card.
+            if (printed && printed.rangeEndDate && modelDay[0] > printed.date && modelDay[0] <= printed.rangeEndDate) {
+                console.log(`📅 RANGE: "${title || 'Unknown'}" — the model read ${modelDay[0]}, a day inside the range the card prints ("${printed.line}" → ${printed.date} to ${printed.rangeEndDate}); the model's day stands`);
+                return false;
+            }
             if (printed && printed.date.slice(5) !== `${modelDay[2]}-${modelDay[3]}`) {
                 console.log(`📅 AI Web: "${title || 'Unknown'}" — the model read ${modelDay[0]}, the card itself prints "${printed.line}" → ${printed.date}; the card's date ships`);
                 const clock = /T(\d{2}:\d{2})/.exec(modelDateText);
@@ -28095,7 +28746,17 @@ TEXT:
             endTime = clock(range[4], range[5], range[6]);
             break;
         }
-        return { date: `${year}-${pad(card.month)}-${pad(card.day)}`, line: dateLine, startTime, endTime };
+        // "JAN 24-31, 2027", "24–31 January": the date line is a RANGE
+        // inside one month, and its last day is stated as plainly as its
+        // first (see preferCardPrintedDateOverModelDate).
+        const rangeMatch = new RegExp(`\\b${card.day}(?:st|nd|rd|th)?\\s*(?:-|–|—|to|thru|through)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?::|[ap]\\.?m\\b))`, 'i').exec(this.foldDiacritics(dateLine));
+        const rangeEndDay = rangeMatch ? parseInt(rangeMatch[1], 10) : NaN;
+        const rangeEndDate = Number.isFinite(rangeEndDay) && rangeEndDay > card.day
+            && new Date(Date.UTC(year, card.month - 1, rangeEndDay)).getUTCDate() === rangeEndDay
+            ? `${year}-${pad(card.month)}-${pad(rangeEndDay)}` : '';
+        const printed = { date: `${year}-${pad(card.month)}-${pad(card.day)}`, line: dateLine, startTime, endTime };
+        if (rangeEndDate) printed.rangeEndDate = rangeEndDate;
+        return printed;
     }
 
     // A listing card that prints ONLY a weekday — "WEDNESDAY / 10pm-3am /
@@ -28210,6 +28871,13 @@ TEXT:
 
         const year = card.year;
         if (actual.year === year && actual.month === card.month && actual.day === card.day) return false;
+        // A day inside the range the card prints is the card's too (see
+        // preferCardPrintedDateOverModelDate).
+        const printedRange = this.readCardPrintedDate(segmentLines, pageDateContext);
+        if (printedRange && printedRange.rangeEndDate) {
+            const actualDay = `${actual.year}-${String(actual.month).padStart(2, '0')}-${String(actual.day).padStart(2, '0')}`;
+            if (actualDay > printedRange.date && actualDay <= printedRange.rangeEndDate) return false;
+        }
 
         const dayMs = this.extractionLimits.millisPerDay;
         const shiftDays = Math.round(
@@ -28352,12 +29020,40 @@ TEXT:
         const distinct = new Set(stated.map(date => `${date.month}-${date.day}`));
         if (distinct.size !== 1) return null;
         const card = stated.find(date => Number.isFinite(date.year)) || stated[0];
+        // The card's own words outrank the page's year anchor. A ticket
+        // page still headed "January 24 – 31, 2026" sold next year's
+        // week: its card "BEEFDIP BEAR WEEK PV / January 24 – 31, 2027"
+        // was moved back to 2026 (the range puts the year at its far
+        // end, where the month-day reader never sees it), and "Saturday
+        // Jan 23 12 PM – 5 PM" went with it although Jan 23, 2026 was a
+        // Friday (beefdip.com/tags/, run 20261210-103600: three records
+        // dated a year ago). So, as readCardPrintedDate does: one year
+        // printed on the card's date lines is the card's year, and an
+        // anchor year the card's own weekday contradicts is not.
+        const dateLines = (Array.isArray(segmentLines) ? segmentLines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(line => line && this.collectCardStatedDates([line]).length > 0);
+        const lineYears = [...new Set(dateLines.filter(line => !this.lineNamesSomethingBesideItsDate(line))
+            .flatMap(line => (line.match(/\b(?:19|20)\d{2}\b/g) || []).map(Number)))];
+        if (!Number.isFinite(card.year) && lineYears.length === 1) {
+            return { year: lineYears[0], month: card.month, day: card.day };
+        }
         const year = Number.isFinite(card.year)
             ? card.year
             : (pageDateContext && pageDateContext.month === card.month && Number.isFinite(pageDateContext.year)
                 ? pageDateContext.year
                 : null);
         if (!Number.isFinite(year)) return null;
+        if (!Number.isFinite(card.year)) {
+            const weekdays = [...new Set(dateLines.map(line => {
+                const match = /\b(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday|s|r|rs)?\b/i.exec(this.foldDiacritics(line));
+                return match ? ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(match[1].toLowerCase()) : -1;
+            }).filter(index => index >= 0))];
+            if (weekdays.length === 1 && new Date(Date.UTC(year, card.month - 1, card.day)).getUTCDay() !== weekdays[0]) {
+                console.log(`📅 WEEKDAY: the card prints "${dateLines[0]}", which is not that weekday in ${year} (the page's year anchor) — the anchor is not this card's year, no date moved`);
+                return null;
+            }
+        }
         return { year, month: card.month, day: card.day };
     }
 
@@ -28635,6 +29331,17 @@ TEXT:
             return unmarked;
         };
         if (title) title = unmarkTitle(title);
+        // The page's markup spelling of a character is not part of a name:
+        // a listing line keeps "&amp;" (the body lines decode the basic
+        // entities only), and a title copied from it shipped as "🐻 BIG,
+        // HAIRY &amp; UNAPOLOGETIC." (beefdip.com, run 20261210-103600).
+        if (title && /&(?:amp|quot|apos|lt|gt|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/i.test(String(title))) {
+            const decodedTitle = this.normalizeWhitespace(this.decodeEntitiesFully(String(title)));
+            if (decodedTitle && decodedTitle !== title) {
+                console.log(`🔤 ENTITY: title "${title}" → "${decodedTitle}" — an HTML entity is the page's spelling, not the name's`);
+                title = decodedTitle;
+            }
+        }
         // A title that is nothing but a time of day is a harvested time node,
         // never an event name (run 20260802-102127: the final event was titled
         // "6:30 PM" while the real name — "SUGAR, WE'RE HOEIN DOWN" — sat in
@@ -28674,6 +29381,14 @@ TEXT:
         }
         if (title && this.isVenueClosureNoticeTitle(title)) {
             console.log(`🚪 CLOSED: "${title}" is a closure notice, not an event — no event`);
+            this.noteClosureNotice({
+                title,
+                startDate: aiEvent.startDate || aiEvent.date || '',
+                endDate: aiEvent.endDate || '',
+                bar: aiEvent.bar || aiEvent.venue || '',
+                address: aiEvent.address || '',
+                url: aiEvent.url || ''
+            }, htmlData && typeof htmlData.url === 'string' ? htmlData.url : '');
             return null;
         }
         // Restore a title extraction truncated, proven by containment in the
@@ -28909,6 +29624,22 @@ TEXT:
                     ticketUrl = rescuedTicketUrl;
                     console.log(`🤖 AI Web: ticketUrl rescued from the page's sole ticketing-platform anchor ${rescuedTicketUrl} — the extracted value was a static asset copy of the ticket pointer`);
                 }
+            }
+        }
+        // …and when the model answered the LABEL of the ticket link instead
+        // of its address ("GET TIX HERE NOW", theurbanbear.com, replay
+        // 2026-12-10: the party shipped with no ticket link), the label is
+        // the pointer: the one address the page's links carry under
+        // exactly that label is the ticket link. Fails closed when no link,
+        // or links to two addresses, wear the label.
+        if (!ticketUrl) {
+            const labelCandidate = [aiEvent.ticketUrl, aiEvent.tickets]
+                .map(candidate => (typeof candidate === 'string' ? this.normalizeWhitespace(candidate) : ''))
+                .find(text => text && !/^https?:\/\//i.test(text) && !this.isPlausibleEventUrlValue(text) && /\p{L}{3,}/u.test(text));
+            const labelledUrl = labelCandidate ? this.findSoleAnchorWithLabel(htmlData, labelCandidate) : '';
+            if (labelledUrl) {
+                ticketUrl = labelledUrl;
+                console.log(`🎟️ LABEL LINK: ticketUrl "${labelCandidate}" is the label of a link on the page — its address ${labelledUrl} is the ticket link`);
             }
         }
         const instagram = this.firstNonEmpty(
@@ -29481,6 +30212,25 @@ TEXT:
             console.log(`📅 AI Web: "${title}" states ${listedDates.all.length} separate dates, not a span — expanding instead of running ${listedDates.spanDays} days`);
             endDate = null;
             pendingListedOccurrenceDates = listedDates.rest;
+        }
+        // An "end" at the start's own clock, whole weeks later, is the
+        // NEXT NIGHT of a repeating event: a weekly social's page lists
+        // "11 Dec 2026 7:00 PM" and "18 Dec 2026 7:00 PM" and the night
+        // came back seven days long (hcbears.com.au via The Bear Calendar,
+        // run 20261210-103600: Furry Friday ended a week after it began;
+        // beefdip.com's "seven nights" takeover the same). Asked only of
+        // a start with a stated clock that is not midnight — a week-long
+        // all-day row ("Thu 3 Dec 2026 to Thu 10 Dec 2026") keeps its span.
+        const statedStartClock = String(this.firstNonEmpty(aiEvent.startTime,
+            (/T(\d{2}:\d{2})/.exec(String(aiEvent.start || aiEvent.startDate || '')) || [])[1], '') || '').trim();
+        if (startDate instanceof Date && endDate instanceof Date && !isNaN(startDate.getTime()) && !isNaN(endDate.getTime())
+            && /\d/.test(statedStartClock) && !/^(?:0?0[:.h]00|12(?::00)?\s*a\.?m\.?|midnight)/i.test(statedStartClock)) {
+            const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+            const spanMs = endDate.getTime() - startDate.getTime();
+            if (spanMs >= WEEK_MS && spanMs % WEEK_MS === 0) {
+                console.log(`🔁 NEXT NIGHT: "${title}" ends exactly ${spanMs / WEEK_MS} week(s) after it starts, at the same clock (${startDate.toISOString()} → ${endDate.toISOString()}) — the next night of a repeating event, not an end; no end kept`);
+                endDate = null;
+            }
         }
 
         // Deterministic title date-strip: source sites bake the date into the
@@ -32712,6 +33462,7 @@ TEXT:
         if (!httpAdapter || typeof httpAdapter.fetchImageAsBase64 !== 'function') return null;
         // A picture whose download already failed this run is not asked again.
         if (this.failedImageDownloadUrls && this.failedImageDownloadUrls.has(url)) return null;
+        if (this.getNeverRequestedImageReason(url)) return null;
         let base64Image;
         try {
             base64Image = await httpAdapter.fetchImageAsBase64(url, ocrConfig.timeoutSeconds);
@@ -32785,7 +33536,7 @@ TEXT:
                 const cached = await this.readCachedOcrResult(this.upgradeCdnThumbnailUrl(imageUrl), ocrConfig);
                 if (cached) return cached.failureKind ? null : shaped(cached);
             }
-            if (!httpAdapter || /^https?:\/\/[^/?#]*(?:cdninstagram\.com|fbcdn\.net|instagram\.com|facebook\.com)(?:[:/?#]|$)/i.test(String(imageUrl || ''))) return null;
+            if (!httpAdapter || this.getNeverRequestedImageReason(String(imageUrl || ''))) return null;
             return shaped(await this.getOcrTextForImage(imageUrl, ocrConfig, 'flyer evidence', httpAdapter));
         } catch (_) {
             return null;

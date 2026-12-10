@@ -945,7 +945,12 @@ function renderReviewPointerFacts(display = {}) {
         rows.push(`<div class="fact"><span class="fact-k">${escapeHtmlText(unbacked.aggregator || 'aggregator')} says</span><span class="fact-v">${escapeHtmlText(unbacked.day || 'undated')}</span></div>`);
         rows.push(`<div class="fact"><span class="fact-k">points at</span><span class="fact-v">${unbacked.link ? reviewAnchor(unbacked.link, reviewUrlLabel(unbacked.link, 60)) : escapeHtmlText(unbacked.site || '∅')}</span></div>`);
         const sameNight = Array.isArray(unbacked.sameNight) ? unbacked.sameNight : [];
-        if (sameNight.length > 0) {
+        const otherNights = unbacked.kind === 'venue-other-night' && Array.isArray(unbacked.otherNights) ? unbacked.otherNights : [];
+        if (otherNights.length > 0) {
+            // The venue's own calendar lists this party on another night.
+            const describe = (entry) => `${entry.url ? reviewAnchor(entry.url, escapeHtmlText(entry.title || 'event')) : escapeHtmlText(entry.title || 'event')} · ${escapeHtmlText(entry.day || '')}${entry.bar ? ` · ${escapeHtmlText(entry.bar)}` : ''}`;
+            rows.push(`<div class="fact"><span class="fact-k">${escapeHtmlText(unbacked.source || 'the venue')} lists it on</span><span class="fact-v warn">${otherNights.map(describe).join(' · ')} — and nothing by that name on ${escapeHtmlText(unbacked.day || 'that night')}</span></div>`);
+        } else if (sameNight.length > 0) {
             // A same-DAY neighbour hours away is not "that night": a 4pm tea
             // beside a 10pm party. Each entry says its hour and the distance.
             const allClose = sameNight.every((entry) => Number.isFinite(entry.hoursApart) && Math.abs(entry.hoursApart) < 3);
@@ -960,7 +965,7 @@ function renderReviewPointerFacts(display = {}) {
             rows.push(`<div class="fact"><span class="fact-k">that site lists</span><span class="fact-v warn">${escapeHtmlText(`${unbacked.siteEvents} event${unbacked.siteEvents === 1 ? '' : 's'} (read by ${unbacked.source || 'its source'} this run) — none that night`)}</span></div>`);
         }
         const nearest = unbacked.nearest;
-        if (sameNight.length === 0) rows.push(`<div class="fact"><span class="fact-k">nearest there</span><span class="fact-v">${nearest ? `${nearest.url ? reviewAnchor(nearest.url, escapeHtmlText(nearest.title || 'event')) : escapeHtmlText(nearest.title || 'event')} · ${escapeHtmlText(nearest.day || '')}${nearest.bar ? ` · ${escapeHtmlText(nearest.bar)}` : ''}` : '<span class="none">nothing</span>'}</span></div>`);
+        if (sameNight.length === 0 && otherNights.length === 0) rows.push(`<div class="fact"><span class="fact-k">nearest there</span><span class="fact-v">${nearest ? `${nearest.url ? reviewAnchor(nearest.url, escapeHtmlText(nearest.title || 'event')) : escapeHtmlText(nearest.title || 'event')} · ${escapeHtmlText(nearest.day || '')}${nearest.bar ? ` · ${escapeHtmlText(nearest.bar)}` : ''}` : '<span class="none">nothing</span>'}</span></div>`);
     }
     if (reused) {
         rows.push(`<div class="fact"><span class="fact-k">its picture</span><span class="fact-v warn">${reused.image ? reviewAnchor(reused.image, 'the flyer') : 'the flyer'} of ${reused.url ? reviewAnchor(reused.url, escapeHtmlText(reused.title || 'another event')) : escapeHtmlText(reused.title || 'another event')} (${escapeHtmlText(reused.day || 'another night')}, ${escapeHtmlText(reused.source || 'its source')}) — cleared</span></div>`);
@@ -1628,6 +1633,111 @@ function renderTaggedDropsHtml(groups) {
     return `<div class="card"><h2>Off the site, with tags</h2><div class="sub">upcoming events the latest run left off because they are not bear, with the tags they would carry · one switch per tag puts them back later</div>${body}</div>`;
 }
 
+// THE SILENT OUTAGE. From 2026-12-01 to 12-09 no run completed (the AI
+// servers' tailnet name stopped resolving; two days the Mac slept) and
+// nothing said so: the deck went on showing the Nov 30 run as if it were
+// the day's. The pages people already open now say it themselves — a plain
+// banner on the deck and on /metrics when the newest completed run is older
+// than RUN_STALE_AFTER_MS, with when that run finished and, from the logs
+// the failed attempts left in logs/ (a failed run writes its log and no run
+// JSON), how many tried since and what the last one died of. Read only;
+// null when the runs are fresh or nothing can be told.
+const RUN_STALE_AFTER_MS = 48 * 60 * 60 * 1000;
+const RUN_FAILURE_LINE = /⛔ STALL|ABORTING|Run discarded|Bear Event Scraper Error/;
+
+function runIdToDate(runId) {
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(String(runId || ''));
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) : null;
+}
+
+// The last line of a failed run's log that says why, without the machine's
+// home path (it carries the account name, which no page shows).
+function readRunFailureReason(logPath) {
+    let text = '';
+    let fd = null;
+    try {
+        fd = fs.openSync(logPath, 'r');
+        const size = fs.fstatSync(fd).size;
+        const length = Math.min(size, 16384);
+        const buffer = Buffer.alloc(length);
+        fs.readSync(fd, buffer, 0, length, size - length);
+        text = buffer.toString('utf8');
+    } catch (_) {
+        return '';
+    } finally {
+        if (fd !== null) { try { fs.closeSync(fd); } catch (_) { /* closed */ } }
+    }
+    const lines = text.split(/\r?\n/).filter((line) => RUN_FAILURE_LINE.test(line));
+    if (!lines.length) return '';
+    let reason = lines[lines.length - 1]
+        .replace(/^\d{2}:\d{2}:\d{2}\s+/, '')
+        .replace(/^.*?Bear Event Scraper Error - (?:Error: )?/, '')
+        .replace(/^⛔\s*/, '')
+        .replace(/^run-once:\s*/, '')
+        .replace(/\/(?:Users|home)\/[^/\s]+/g, '~')
+        .trim();
+    if (reason.length > 320) reason = `${reason.slice(0, 317).trimEnd()}…`;
+    return reason;
+}
+
+function describeRunStaleness(sharedRoot, options = {}) {
+    const now = Number.isFinite(options.now) ? options.now : Date.now();
+    const staleAfterMs = Number.isFinite(options.staleAfterMs) ? options.staleAfterMs : RUN_STALE_AFTER_MS;
+    let lastRunId = null;
+    try {
+        const runs = reviewQueue.describeRunFiles(sharedRoot).filter((entry) => entry.available);
+        const complete = runs.find((entry) => reviewQueue.isCompleteRunShape(entry.shape));
+        lastRunId = (complete || runs[0] || {}).runId || null;
+    } catch (_) { lastRunId = null; }
+    const lastCompletedAt = runIdToDate(lastRunId);
+    if (lastCompletedAt && now - lastCompletedAt.getTime() <= staleAfterMs) return null;
+    // Attempts since: a log in logs/ newer than that run with no run JSON beside it.
+    const failed = [];
+    try {
+        const runsDir = path.join(sharedRoot, 'runs');
+        for (const name of fs.readdirSync(path.join(sharedRoot, 'logs'))) {
+            const m = /^(\d{8}-\d{6})\.log$/.exec(name);
+            if (!m || (lastRunId && m[1] <= lastRunId)) continue;
+            if (fs.existsSync(path.join(runsDir, `${m[1]}.json`))) continue;
+            failed.push(m[1]);
+        }
+    } catch (_) { /* no logs dir: the age alone is the warning */ }
+    failed.sort();
+    if (!lastCompletedAt && failed.length === 0) return null;
+    const lastFailureId = failed.length ? failed[failed.length - 1] : null;
+    return {
+        lastRunId,
+        lastCompletedAt,
+        ageMs: lastCompletedAt ? now - lastCompletedAt.getTime() : null,
+        failedAttempts: failed.length,
+        lastFailureId,
+        lastFailureAt: runIdToDate(lastFailureId),
+        lastFailureReason: lastFailureId ? readRunFailureReason(path.join(sharedRoot, 'logs', `${lastFailureId}.log`)) : ''
+    };
+}
+
+function renderRunStalenessBanner(staleness) {
+    if (!staleness) return '';
+    const when = (date) => (date ? date.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+    const age = staleness.ageMs === null ? '' : (staleness.ageMs >= 48 * 3600000 ? `${Math.floor(staleness.ageMs / 86400000)} days` : `${Math.floor(staleness.ageMs / 3600000)} hours`);
+    const head = staleness.lastCompletedAt
+        ? `No scraper run has completed for ${age}.`
+        : 'No scraper run has completed yet.';
+    const last = staleness.lastCompletedAt ? ` The last one finished ${when(staleness.lastCompletedAt)}; what this page shows is from then.` : '';
+    const tried = staleness.failedAttempts > 0
+        ? ` ${staleness.failedAttempts} attempt${staleness.failedAttempts === 1 ? '' : 's'} since then failed${staleness.lastFailureAt ? `, the latest ${when(staleness.lastFailureAt)}` : ''}${staleness.lastFailureReason ? ':' : '.'}`
+        : (staleness.lastCompletedAt ? ' No attempt since then left a log (the Mac may have been asleep or the daily job did not start).' : '');
+    const reason = staleness.failedAttempts > 0 && staleness.lastFailureReason
+        ? `<div style="margin-top:6px;font:12px/1.4 ui-monospace,Menlo,monospace;opacity:.92;word-break:break-word;">${escapeHtmlText(staleness.lastFailureReason)}</div>`
+        : '';
+    return `<div class="run-stale-banner" role="alert" style="margin:0;padding:10px 14px;background:#7a1f1f;color:#fff;border-bottom:1px solid rgba(255,255,255,.25);font:600 14px/1.4 -apple-system,system-ui,sans-serif;">⚠️ ${escapeHtmlText(head + last + tried)}${reason}</div>`;
+}
+
+// The banner for a page, never the reason a page fails to render.
+function runStalenessBannerFor(sharedRoot) {
+    try { return renderRunStalenessBanner(describeRunStaleness(sharedRoot)); } catch (_) { return ''; }
+}
+
 function renderMetricsPage(loaded, options = {}) {
     const esc = escapeHtmlText;
     const MetricsSections = require(path.join(repoRoot, 'scripts', 'metrics-sections'));
@@ -1714,7 +1824,7 @@ ${verdictCss}
     <a class="action-button" href="/"><i class="bi bi-list-ul" aria-hidden="true"></i><span>Results</span></a>
   </div>
 </header>
-<div class="wrap">
+${options.runStaleBanner || ''}<div class="wrap">
 <p class="intro">The source ledger (metrics/sources.ndjson, one line per run per website) as the phone's Sources view reads it: ${esc(troubled)}. Read only.</p>
 <div class="card"><h2>Sources</h2><div class="sub">one row per website host, trouble first · Extr · Bear · Up = the latest run</div>${counters}${sourcesTable}</div>
 <div class="card"><h2>Yield</h2><div class="sub">bear kept / extracted (medians over the last ${esc(String(yieldData.runs.length))} runs) · bars = share of kept events with a time, place, coordinates, link, image, description · lowest yield first</div>${yieldTable}</div>
@@ -1840,7 +1950,7 @@ function renderReviewEmptyPage(message, options = {}) {
 <title>Review · chunky.dad</title></head>
 <body style="font:15px -apple-system, sans-serif; max-width:640px; margin:40px auto; padding:0 16px;">
 <h1>🃏 Review</h1>
-<p>${escapeHtmlText(message)}</p>
+${options.runStaleBanner || ''}<p>${escapeHtmlText(message)}</p>
 ${options.sharedRoot ? `<p style="opacity:0.7;">Shared dir: <code>${escapeHtmlText(options.sharedRoot)}</code></p>` : ''}
 <p><a href="/">← Results</a> · <a href="/run-form">▶ Run scraper</a></p>
 </body></html>`;
@@ -2384,7 +2494,7 @@ h2 { font-size:20px; line-height:1.2; margin:0 0 8px; text-wrap:balance; }
     <a id="friend-sms" class="action-button primary-button" href="#"><i class="bi bi-send" aria-hidden="true"></i><span id="friend-send-label">Send back</span></a>
   </div>
 </header>
-<div class="subbar"><span class="muted top-age" style="font-size:12px;">${savedLabel}${deck.environment ? ` · ${escapeHtmlText(deck.environment)}` : ''}${Number(deck.counts && deck.counts.verdictConflictsInStore) > 0 ? ` · <a href="/review/verdict-conflicts.json">⚖️ ${Number(deck.counts.verdictConflictsInStore)} verdict${Number(deck.counts.verdictConflictsInStore) === 1 ? '' : 's'} both ways in the store</a>` : ''}</span><div class="pills" id="filters"></div></div>
+${options.friendMode === true ? '' : (options.runStaleBanner || '')}<div class="subbar"><span class="muted top-age" style="font-size:12px;">${savedLabel}${deck.environment ? ` · ${escapeHtmlText(deck.environment)}` : ''}${Number(deck.counts && deck.counts.verdictConflictsInStore) > 0 ? ` · <a href="/review/verdict-conflicts.json">⚖️ ${Number(deck.counts.verdictConflictsInStore)} verdict${Number(deck.counts.verdictConflictsInStore) === 1 ? '' : 's'} both ways in the store</a>` : ''}</span><div class="pills" id="filters"></div></div>
 ${missingCalendarNotice}
 <div class="tools">
   <input id="word" type="search" placeholder="filter by words (-word excludes)" autocapitalize="none" autocorrect="off">
@@ -4690,12 +4800,12 @@ async function handleRequest(state, req, res) {
                 runs.length === 0
                     ? 'No saved runs in the shared dir yet — the daily Mac run (or a phone run) puts one in runs/.'
                     : 'That run could not be read (still syncing from iCloud, or not a run id).',
-                { sharedRoot }
+                { sharedRoot, runStaleBanner: runStalenessBannerFor(sharedRoot) }
             ));
         }
         try {
             const { deck, ctx } = buildReviewDeckForRun(sharedRoot, run, { publicOrigin: state.publicOrigin });
-            return sendHtml(res, 200, renderReviewPage(deck, { runs, scriptName: resolveReviewScriptName(), ctx, phoneCalendarListCapturedAt: reviewQueue.getPhoneCalendarListCapturedAt(sharedRoot), sourceAuditOpen: countSourceAuditOpen(sharedRoot) }));
+            return sendHtml(res, 200, renderReviewPage(deck, { runStaleBanner: runStalenessBannerFor(sharedRoot), runs, scriptName: resolveReviewScriptName(), ctx, phoneCalendarListCapturedAt: reviewQueue.getPhoneCalendarListCapturedAt(sharedRoot), sourceAuditOpen: countSourceAuditOpen(sharedRoot) }));
         } catch (error) {
             console.error(`Review render failed: ${error.stack || error}`);
             return sendText(res, 500, `Review render failed: ${error.message}`);
@@ -5079,7 +5189,7 @@ async function handleRequest(state, req, res) {
                 const runId = reviewQueue.pickLatestRunId(sharedRoot);
                 if (runId) taggedDrops = reviewQueue.summarizeTaggedDrops(reviewQueue.loadRun(sharedRoot, runId).payload);
             } catch (_) { taggedDrops = null; }
-            return sendHtml(res, 200, renderMetricsPage(loaded, { sourceSort: sortOf('sort', 'dir'), yieldSort: sortOf('ysort', 'ydir'), taggedDrops }));
+            return sendHtml(res, 200, renderMetricsPage(loaded, { runStaleBanner: runStalenessBannerFor(sharedRoot), sourceSort: sortOf('sort', 'dir'), yieldSort: sortOf('ysort', 'ydir'), taggedDrops }));
         } catch (error) {
             console.error(`Metrics render failed: ${error.stack || error}`);
             return sendText(res, 500, `Metrics render failed: ${error.message}`);
@@ -5219,6 +5329,9 @@ module.exports = {
     renderRunFormPage,
     renderSourceAuditPage,
     renderMetricsPage,
+    describeRunStaleness,
+    renderRunStalenessBanner,
+    readRunFailureReason,
     renderTaggedDropsHtml,
     countSourceAuditOpen,
     renderConfirmRunPage,

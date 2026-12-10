@@ -18345,6 +18345,222 @@ test('a failed or odd-shaped Elfsight boot leaves the page unchanged', async () 
     { html: '<div/>', url: 'https://bar.example/calendar' }, parserConfig, boom), []);
 });
 
+// 2026-12-10 — source-backed Elfsight calendars. The boot payload of Black
+// Eagle Toronto's and The Boatslip's widget stopped carrying the events
+// (settings.events) and names a source instead (settings.source: "<uuid>");
+// the widget's own script then asks widget-data.service.elfsight.com for the
+// upcoming occurrences (…/query, paged by cursor) and for their entries
+// (…/items?ids=…), sending the payload's public token. Both sources read 0
+// events with no error and no log line. Fixtures below are cut down from the
+// real answers (blackeagletoronto.com, 2026-12-10); the token is made up.
+const ELFSIGHT_SOURCE_ID = '7700dcb3-0c89-456d-9cdf-342d103a714e';
+function elfsightPublicToken(expSeconds) {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ type: 'PUBLIC', widgetPid: ELFSIGHT_WIDGET_ID, app: 'event-calendar', iat: expSeconds - 172800, exp: expSeconds })}.c2lnbmF0dXJl`;
+}
+function elfsightSourceBootPayload({ token = elfsightPublicToken(4102444800), settings = { source: ELFSIGHT_SOURCE_ID, demoEvents: [] }, app = 'event-calendar' } = {}) {
+  return JSON.stringify({ status: 1, data: { widgets: { [ELFSIGHT_WIDGET_ID]: { status: 1, data: { app, settings: { ...settings, widgetId: ELFSIGHT_WIDGET_ID }, public_widget_token: token } } }, assets: [] } });
+}
+const ELFSIGHT_SOURCE_ITEMS = [
+  { id: '27e85c0c-8a96-40e9-91ea-429d0661045b', name: 'G.L.U.E .', start: { date: '2026-12-10', time: '19:00:00', type: 'datetime' }, end: { date: '2026-12-10', time: '19:00:00', type: 'datetime' }, isAllDay: true, isHidden: false, description: '<div>An evening of SOCIAL, PLAY AND GEAR NIGHT&nbsp;- Monthly on the 2nd Thursday </div>', timeZone: 'America/Toronto', repeatPeriod: 'nthDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['th'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [{ id: '2fa8b0ec-d040-4f75-946c-dfe146b45cef', name: 'A GEAR & LEATHER UNTIED EVENT' }, { id: 'f21eddce-b529-4281-b45d-7f3df5c77aff', name: '7PM SOCIAL / 8PM PLAY / NO COVER' }], coverImage: { url: 'https://files.elfsightcdn.com/eafe4a4d-3436-495d-b748-5bdce62d911d/bfc616f2-278f-40ba-b4cb-dc409fdb30f6/G-L-U-E-every-2nd-thurs-900px-square.jpg' } },
+  { id: 'e7ad2f3c-c536-4a6b-9042-0333bad182ca', name: 'EROTIC LIFE DRAWING', start: { date: '2026-12-12', time: '16:00:00', type: 'datetime' }, end: { date: '2026-12-12', time: '19:00:00', type: 'datetime' }, isAllDay: false, isHidden: false, description: '', timeZone: 'America/Toronto', repeatPeriod: 'noRepeat', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['sa'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [{ id: '3f5a6dac-904c-4fa4-9a1d-4c9544995dfd', name: '4PM-7PM / NO COVER' }], coverImage: { url: 'https://files.elfsightcdn.com/eafe4a4d-3436-495d-b748-5bdce62d911d/60416d52-bb1e-4192-8098-34e691ad1f9e/Black-Eagle-round-logo-transparent-1200-square.png' } },
+  { id: 'da1325c2-629d-414f-b0c4-20e8d87cf368', name: 'WANKER', start: { date: '2026-04-22', time: '20:00:00', type: 'datetime' }, end: { date: '2026-04-22', time: '20:00:00', type: 'datetime' }, isAllDay: true, isHidden: false, description: '', timeZone: 'America/Toronto', repeatPeriod: 'nthDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['we'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [{ id: '6a4c5885-b463-4d08-bddf-0cf5f70cb0b2', type: 'skip', originalDate: 1782345600000 }], tags: [{ id: '9a222107-75be-4c65-9b48-ea1804f22e33', name: 'STARTS 8PM TO CLOSE' }], coverImage: null },
+  { id: 'af4a98ed-9c96-4aca-aa51-013ee898841e', name: 'NORTHERN BEAR BASH', start: { date: '2027-01-30', time: '21:00:00', type: 'datetime' }, end: { date: '2027-01-30', time: '21:45:00', type: 'datetime' }, isAllDay: false, isHidden: false, description: '<div>an evening for bears and their admirers</div>', timeZone: 'America/Toronto', repeatPeriod: 'lastDayInMonth', repeatInterval: 1, repeatFrequency: 'daily', repeatWeeklyOnDays: ['sa'], repeatEnds: 'never', repeatEndsOccurrences: 1, repeatEndsDate: null, exceptions: [], tags: [], coverImage: null },
+  // Not in the real answer: the feed's spelling of a hidden entry.
+  { id: '00000000-0000-4000-8000-000000000001', name: 'STAFF ONLY', start: { date: '2026-12-20', time: '10:00:00', type: 'datetime' }, end: { date: '2026-12-20', time: '11:00:00', type: 'datetime' }, isAllDay: false, isHidden: true, timeZone: 'America/Toronto', repeatPeriod: 'noRepeat', exceptions: [], tags: [] }
+];
+// The feed as the service answers it: page 1 names three occurrences (one
+// entry twice — its next two nights) and a cursor, page 2 the rest.
+function createElfsightSourceAdapter({ boot = elfsightSourceBootPayload(), failFeed = null } = {}) {
+  const requests = [];
+  const occurrence = (item, date) => ({ eventId: item.id, occurrenceId: `${item.id}-${date}`, start: { date, time: '00:00:00', type: 'datetime' }, end: { date, time: '00:00:00', type: 'datetime' }, timeZone: item.timeZone });
+  const [glue, drawing, wanker, bash, hidden] = ELFSIGHT_SOURCE_ITEMS;
+  const adapter = {
+    requests,
+    fetchData: async (url, options = {}) => {
+      requests.push({ url, options });
+      if (url.startsWith('https://core.service.elfsight.com/p/boot/')) return { html: typeof boot === 'function' ? boot(options) : boot };
+      const base = `https://widget-data.service.elfsight.com/api/event-calendar/v1/sources/${ELFSIGHT_SOURCE_ID}`;
+      if (!url.startsWith(`${base}/`)) throw new Error(`unexpected request ${url}`);
+      if (failFeed) {
+        const failure = failFeed(url, options);
+        if (failure) throw failure;
+      }
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/query')) {
+        const second = parsed.searchParams.get('cursor') === 'CURSOR+2/=';
+        return { html: JSON.stringify({ payload: second
+          ? { upcoming: { none: [occurrence(wanker, '2026-12-23'), occurrence(bash, '2027-01-30'), occurrence(hidden, '2026-12-20')] }, past: [], pageInfo: { nextCursor: null, hasNextPage: false }, counts: { upcoming: 6, past: 255, total: 261 } }
+          : { upcoming: { none: [occurrence(glue, '2026-12-10'), occurrence(drawing, '2026-12-12'), occurrence(glue, '2027-01-14')] }, past: [], pageInfo: { nextCursor: 'CURSOR+2/=', hasNextPage: true }, counts: { upcoming: 6, past: 255, total: 261 } } }) };
+      }
+      if (parsed.pathname.endsWith('/items')) {
+        const ids = String(parsed.searchParams.get('ids') || '').split(',');
+        return { html: JSON.stringify({ payload: ELFSIGHT_SOURCE_ITEMS.filter(item => ids.includes(item.id)) }) };
+      }
+      throw new Error(`unexpected request ${url}`);
+    }
+  };
+  return adapter;
+}
+async function captureElfsightConsole(run) {
+  const lines = [];
+  const original = { log: console.log, warn: console.warn };
+  console.log = (...args) => lines.push(args.join(' '));
+  console.warn = (...args) => lines.push(args.join(' '));
+  try {
+    return { value: await run(), lines };
+  } finally {
+    console.log = original.log;
+    console.warn = original.warn;
+  }
+}
+
+test('Elfsight: a calendar whose boot payload names a source is read from the source feed — same rows, same readers', async () => {
+  const parser = createParser();
+  parser.core = new SharedCore({}, { eventSchema: EventSchema });
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const adapter = createElfsightSourceAdapter();
+  const { value: rows, lines } = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/' }, parserConfig, adapter));
+
+  assert.deepEqual(rows.map(row => row.name), ['G.L.U.E .', 'EROTIC LIFE DRAWING', 'WANKER', 'NORTHERN BEAR BASH'],
+    'one row per ENTRY (an entry listed for two nights is one row), the hidden entry left out');
+  const feed = adapter.requests.filter(request => request.url.includes('widget-data.service.elfsight.com'));
+  assert.deepEqual(feed.map(request => new URL(request.url).pathname.split('/').pop()), ['query', 'query', 'items'], 'two pages of occurrences, then one items call');
+  assert.equal(new URL(feed[1].url).searchParams.get('cursor'), 'CURSOR+2/=', 'the cursor is sent back exactly');
+  assert.equal(new URL(feed[0].url).searchParams.get('selection[limit]'), '100');
+  assert.equal(new URL(feed[0].url).searchParams.get('selection[repeatsAfterNow]'), '1');
+  assert.ok(feed.every(request => request.options.headers['x-widget-token'] === elfsightPublicToken(4102444800)), 'every feed request shows the payload\'s public token');
+  assert.equal(new URL(feed[2].url).searchParams.get('ids').split(',').length, 5);
+  assert.ok(lines.some(line => line.includes('keeps its events in a source feed') && line.includes('6 upcoming occurrence(s) of 5 entries')), 'the feed read is logged');
+  assert.equal((parser.doorProblems || []).length, 0);
+
+  // The rows read exactly as boot-payload rows do: clocks without seconds,
+  // tag labels where the clock reader looks for them.
+  const [glue, drawing, wanker, bash] = rows;
+  assert.deepEqual([drawing.start.time, drawing.end.time], ['16:00', '19:00']);
+  const drawn = parser.buildEventFromElfsightRow(drawing, 'https://bar.example/');
+  assert.equal(drawn.startDate.toISOString(), '2026-12-12T21:00:00.000Z', '4 PM in Toronto');
+  assert.equal(drawn.endDate.toISOString(), '2026-12-13T00:00:00.000Z');
+  assert.match(drawn.image, /Black-Eagle-round-logo/);
+  assert.equal(parser.elfsightTextStatesClock(glue, glue.start.time), true, 'its tag says 7PM');
+  const glueEvent = parser.buildEventFromElfsightRow(glue, 'https://bar.example/');
+  assert.equal(glueEvent.startDate.toISOString(), '2026-12-11T00:00:00.000Z', 'flagged all-day, typed 7 PM: a timed night');
+  assert.equal(glueEvent.recurrenceRule, 'FREQ=MONTHLY;BYDAY=2TH');
+  const bashEvent = parser.buildEventFromElfsightRow(bash, 'https://bar.example/');
+  assert.equal(bashEvent.recurrenceRule, 'FREQ=MONTHLY;BYDAY=-1SA');
+  const nights = parser.expandElfsightSeriesEvent(bashEvent, bash, Date.parse('2026-12-10T12:00:00Z'));
+  assert.equal(nights[0].startDate.toISOString(), '2027-01-31T02:00:00.000Z', 'the entry\'s own first night');
+  assert.ok(nights.length >= 2 && nights.every(night => night.cadence === 'FREQ=MONTHLY;BYDAY=-1SA' && !night.recurrenceRule));
+  // A skipped night is honoured from the feed's exceptions as before.
+  const wankerEvent = parser.buildEventFromElfsightRow(wanker, 'https://bar.example/');
+  const wankerNights = parser.expandElfsightSeriesEvent(wankerEvent, wanker, Date.parse('2026-06-01T12:00:00Z')).map(night => night.startDate.toISOString().slice(0, 10));
+  assert.ok(!wankerNights.includes('2026-06-25') && !wankerNights.includes('2026-06-24'), `the skipped June night is left out (${wankerNights.slice(0, 3).join(', ')})`);
+
+  // The door is claimed like the older shape's: the embed on another page is not read again.
+  const before = adapter.requests.length;
+  assert.deepEqual(await parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/about' }, parserConfig, adapter), []);
+  assert.equal(adapter.requests.length, before);
+
+  // The older shape never asks the feed.
+  const old = createElfsightSourceAdapter({ boot: elfsightBootPayload([{ name: 'MEGA BEAR BLAST!', start: { date: '2037-09-20', time: '18:00' }, timeZone: 'America/New_York' }]) });
+  const oldRows = await createParser().collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/' }, parserConfig, old);
+  assert.equal(oldRows.length, 1);
+  assert.deepEqual(old.requests.map(request => new URL(request.url).hostname), ['core.service.elfsight.com']);
+});
+
+test('Elfsight: a cached token past its expiry gets a fresh boot payload; a refused token gets one more; a feed that is down is not asked twice', async () => {
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const htmlData = { html: ELFSIGHT_HTML, url: 'https://bar.example/' };
+  const stale = elfsightPublicToken(1700000000);
+  const live = elfsightPublicToken(4102444800);
+
+  const expired = createElfsightSourceAdapter({ boot: (options) => elfsightSourceBootPayload({ token: options.fresh ? live : stale }) });
+  const { value: rows } = await captureElfsightConsole(() => createParser().collectElfsightCalendarEvents(htmlData, parserConfig, expired));
+  assert.equal(rows.length, 4);
+  const boots = expired.requests.filter(request => request.url.includes('/p/boot/'));
+  assert.deepEqual(boots.map(request => request.options.fresh === true), [false, true], 'the cached payload, then a fresh one');
+  assert.ok(expired.requests.filter(request => request.url.includes('widget-data')).every(request => request.options.headers['x-widget-token'] === live));
+
+  // A token with no readable expiry that the feed refuses: one fresh payload, one retry.
+  const refused = createElfsightSourceAdapter({
+    boot: (options) => elfsightSourceBootPayload({ token: options.fresh ? live : 'opaque-token' }),
+    failFeed: (url, options) => (options.headers['x-widget-token'] === 'opaque-token' ? new Error(`HTTP request failed for ${url}: HTTP 401: Unauthorized`) : null)
+  });
+  const { value: retried } = await captureElfsightConsole(() => createParser().collectElfsightCalendarEvents(htmlData, parserConfig, refused));
+  assert.equal(retried.length, 4);
+  assert.equal(refused.requests.filter(request => request.url.includes('/p/boot/')).length, 2);
+
+  const down = createElfsightSourceAdapter({ failFeed: (url) => new Error(`HTTP request failed for ${url}: HTTP 503: Service Unavailable`) });
+  const downParser = createParser();
+  const { value: none } = await captureElfsightConsole(() => downParser.collectElfsightCalendarEvents(htmlData, parserConfig, down));
+  assert.deepEqual(none, []);
+  assert.equal(down.requests.filter(request => request.url.includes('widget-data')).length, 1, 'one request, no retry');
+  assert.equal(down.requests.filter(request => request.url.includes('/p/boot/')).length, 1);
+  assert.equal(downParser.doorProblems.length, 1);
+});
+
+test('Elfsight: a page that embeds a calendar widget and reads 0 rows says so loudly and reports a door problem — once', async () => {
+  const parserConfig = { name: 'Widget Bar', urls: ['https://bar.example/'] };
+  const htmlData = { html: ELFSIGHT_HTML, url: 'https://bar.example/' };
+  const check = async (adapter, { unread, reason }) => {
+    const parser = createParser();
+    const { value, lines } = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents(htmlData, parserConfig, adapter));
+    assert.deepEqual(value, []);
+    const loud = lines.filter(line => line.startsWith('🚨 ELFSIGHT: calendar widget on https://bar.example/ read 0 events'));
+    assert.equal(loud.length, 1, `one warning line (${lines.join(' | ')})`);
+    assert.match(loud[0], reason);
+    assert.equal(parser.doorProblems.length, 1);
+    assert.equal(parser.doorProblems[0].door, 'elfsight');
+    assert.equal(parser.doorProblems[0].url, 'https://bar.example/');
+    assert.equal(parser.doorProblems[0].unread, unread);
+    assert.match(parser.doorProblems[0].message, reason);
+    // The claim went back, so the embed on the next page asks again — and
+    // the problem is not reported a second time.
+    const again = await captureElfsightConsole(() => parser.collectElfsightCalendarEvents({ html: ELFSIGHT_HTML, url: 'https://bar.example/calendar' }, parserConfig, adapter));
+    assert.equal(again.lines.filter(line => line.startsWith('🚨 ELFSIGHT')).length, 0);
+    assert.equal(parser.doorProblems.length, 1);
+  };
+
+  // The feed cannot be read: the source was NOT read.
+  await check(createElfsightSourceAdapter({ failFeed: (url) => new Error(`HTTP request failed for ${url}: HTTP 500: Internal Server Error`) }),
+    { unread: true, reason: new RegExp(`widget ${ELFSIGHT_WIDGET_ID}: its event feed \\(source ${ELFSIGHT_SOURCE_ID}\\) could not be read \\(.*HTTP 500`) });
+  // A shape this reader does not know (the next time the payload changes).
+  await check(createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ settings: { provider: 'somewhere-new' } }) }),
+    { unread: true, reason: /its boot payload carries neither events nor an event source this reader knows/ });
+  // A source named with no token to show for it is the same unknown shape.
+  await check(createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ token: '' }) }),
+    { unread: true, reason: /neither events nor an event source/ });
+  // Read, and empty: the calendar publishes nothing.
+  await check(createElfsightSourceAdapter({ boot: elfsightBootPayload([]) }), { unread: false, reason: /it published no event/ });
+  // Read, and everything it published is the archive.
+  await check(createElfsightSourceAdapter({ boot: elfsightBootPayload([{ name: 'OLD NIGHT', start: { date: '2020-01-01', time: '21:00' }, end: { date: '2020-01-01', time: '23:00' }, repeatPeriod: 'noRepeat' }]) }),
+    { unread: false, reason: /all 1 event\(s\) it published ended more than 30 days ago/ });
+
+  // The page's other Elfsight widgets are not calendars: nothing to report.
+  const feedWidget = createParser();
+  const quiet = await captureElfsightConsole(() => feedWidget.collectElfsightCalendarEvents(htmlData, parserConfig,
+    createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ app: 'instagram-feed', settings: { source: [], sourceType: 'mixed' } }) })));
+  assert.deepEqual(quiet.value, []);
+  assert.equal(quiet.lines.filter(line => line.includes('🚨')).length, 0);
+  assert.equal((feedWidget.doorProblems || []).length, 0);
+});
+
+test('parseEvents hands a page\'s door problems back on its result', async () => {
+  const parser = createParser();
+  parser.core = new SharedCore({}, { eventSchema: EventSchema });
+  const adapter = createElfsightSourceAdapter({ boot: elfsightSourceBootPayload({ settings: { provider: 'somewhere-new' } }) });
+  const { value: result } = await captureElfsightConsole(() => parser.parseEvents(
+    { html: ELFSIGHT_HTML, url: 'https://bar.example/' },
+    { name: 'Widget Bar', urls: ['https://bar.example/'], ai: { enabled: false } }, null, null, adapter));
+  assert.equal(result.doorProblems.length, 1);
+  assert.equal(result.doorProblems[0].unread, true);
+  // The next page starts clean.
+  const { value: next } = await captureElfsightConsole(() => parser.parseEvents(
+    { html: '<html><body><p>No widget here.</p></body></html>', url: 'https://bar.example/about' },
+    { name: 'Widget Bar', urls: ['https://bar.example/'], ai: { enabled: false } }, null, null, adapter));
+  assert.deepEqual(next.doorProblems, []);
+});
+
 // ---------------------------------------------------------------------------
 // Curated-social venue identity. applyCuratedWebsiteIdentityFills links a host
 // to a curated bar by the bar's `website` — but only 16 of 100 curated bars
@@ -26042,4 +26258,320 @@ test('one destination: a banner and a card of the same party on the same day are
   // A name inside a longer word is not the same name.
   const inner = [card(0, 'Bearracuda', 12, 11, ''), card(1, 'Bear', 12, 11, '')];
   assert.deepEqual([0, 1].map(parser.groupCardsOfOneListing(inner)), [0, 1]);
+});
+
+test('pictures on a social network host are never downloaded: one log line per address, no adapter call, no failure cached', async () => {
+  // Run 20261210-103600, Crown & Anchor: the page embeds its Instagram feed
+  // and eight scontent-*.cdninstagram.com pictures were requested (all 403).
+  const parser = createParser();
+  let downloads = 0;
+  let cacheWrites = 0;
+  const httpAdapter = { fetchImageAsBase64: async () => { downloads++; return 'base64imagedata'; } };
+  parser.writeCachedOcrResult = async () => { cacheWrites++; return 'path'; };
+  parser.core.callAiGenerate = async () => 'TEXT';
+  const ocrConfig = { enabled: true, cacheEnabled: false, model: 'm', prompt: 'ocr prompt', timeoutSeconds: 5 };
+  const url = 'https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg?stp=dst-jpg_e35&_nc_ohc=abc';
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (message) => logs.push(String(message));
+  try {
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(() => parser.requestAndCacheOcrResult(url, ocrConfig, 'ocr-all', httpAdapter), /belongs to Instagram.*not downloading the picture/);
+    }
+    assert.equal(parser.getNeverRequestedImageReason('https://scontent.xx.fbcdn.net/v/1.jpg'), 'scontent.xx.fbcdn.net belongs to Facebook, a social network never requested by this pipeline');
+    assert.equal(parser.getNeverRequestedImageReason('https://onlyatthecrown.com/wp-content/uploads/flyer.jpg'), '');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(downloads, 0);
+  assert.equal(cacheWrites, 0, 'not remembered as a dead picture across runs');
+  const lines = logs.filter(line => line.startsWith('📵 AI Web: Picture not downloaded'));
+  assert.deepEqual(lines, [
+    '📵 AI Web: Picture not downloaded — scontent-lga3-2.cdninstagram.com belongs to Instagram, a social network never requested by this pipeline: https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg',
+    '📵 AI Web: Picture not downloaded — scontent.xx.fbcdn.net belongs to Facebook, a social network never requested by this pipeline: https://scontent.xx.fbcdn.net/v/1.jpg'
+  ]);
+});
+
+// ---- fix wave 2026-12-10: page furniture and slogans as events ----
+
+test('a slogan over a card name is not told as the listing title; a shout tells nothing; names are left alone', () => {
+  const parser = createParser();
+  const name = (lines) => {
+    let told;
+    withCapturedLogs(() => { told = parser.deriveSegmentEventName({ lines }, 'https://party.example/', { refuseProse: true }); });
+    return told;
+  };
+  // theurbanbear.com: h4 slogan, h2 name, h4 date.
+  assert.equal(name(['Big Boys. Tight Fleece. Stiff Drinks. Naughty Decisions.', 'BEARS IN ONESIES', 'URBAN BEAR Holiday Party', 'SUNDAY, DECEMBER 20', 'THE BRASS MONKEY']), 'BEARS IN ONESIES');
+  // beefdip.com/planned-events: emoji around the slogan are decoration.
+  assert.equal(name(['🌊 GOOD TIMES NEVER GO OUT OF STYLE.', 'BEEFDIP 2027 — SPLASH! CLASSIC ANTHEMS POOL PARTY', 'Proudly sponsored by FOG & STEAM CO.', 'Tuesday, January 26 • Noon – 7 PM']),
+    'BEEFDIP 2027 — SPLASH! CLASSIC ANTHEMS POOL PARTY');
+  // A shout may be a name: nothing is told, the model reads the card.
+  assert.equal(name(['🐻 LET’S GET DOWN AND DIRTY!', 'BEEFDIP 2027 — BEARS ON ALL 4’S', 'Thursday, January 28 • Meeting at 10 AM']), '');
+  // Names stay: no closing punctuation, an abbreviation, a short shout, no line between it and the date, no date at all.
+  assert.equal(name(['WELCOME T-DANCE', 'THE BEARS HAVE ARRIVED!', 'Sunday, January 24 , 2027 • 3 PM – Midnight']), 'WELCOME T-DANCE');
+  assert.equal(name(['Bears Inc.', 'Winter Ball', 'Saturday, December 12']), 'Bears Inc.');
+  assert.equal(name(['WOOF!', 'A night for bears', 'Saturday, December 12']), 'WOOF!');
+  assert.equal(name(['All white. All glamour.', 'Saturday, December 12 • 10 PM']), 'All white. All glamour.');
+  assert.equal(name(['All white. All glamour.', 'WHITE PARTY', 'CC Slaughters']), 'All white. All glamour.');
+  // The window's identity is untouched.
+  assert.equal(parser.deriveSegmentListingTitle({ lines: ['🌊 GOOD TIMES NEVER GO OUT OF STYLE.', 'SPLASH!', 'Tuesday, January 26 • Noon – 7 PM'] }), '🌊 GOOD TIMES NEVER GO OUT OF STYLE.');
+});
+
+test('a clock line is no card name: the hours and the button under them stay with their party', () => {
+  const parser = createParser();
+  assert.equal(parser.isStrongMultiEventTitleLine('4PM–10PM'), false);
+  assert.equal(parser.isStrongMultiEventTitleLine('URBAN BEAR NYC'), true);
+  const html = `<html><body><main>
+    <h4>Big Boys. Tight Fleece. Stiff Drinks. Naughty Decisions.</h4>
+    <h2>BEARS IN ONESIES<br>URBAN BEAR Holiday Party</h2>
+    <h4>SUNDAY, DECEMBER 20<br>THE BRASS MONKEY<br>55 Little West 12th Street<br>4PM–10PM</h4>
+    <a href="https://tickets.example/e/onesies">GET TIX HERE NOW</a>
+    <h4>THE 19TH ANNUAL</h4><h2>URBAN BEAR NYC</h2><h4>SEPT. 16-19, 2027</h4>
+    <p>Four days. One city. NINETEEN years of bringing bears home.</p>
+  </main></body></html>`;
+  let segments;
+  withCapturedLogs(() => { segments = parser.buildFlatTextMultiEventSegments(html, { recordStats: false }); });
+  const first = segments.find(segment => segment.lines.includes('BEARS IN ONESIES'));
+  assert.ok(first && first.lines.includes('4PM–10PM'), `the party keeps its hours: ${JSON.stringify(segments.map(s => s.lines))}`);
+  assert.ok(!first.lines.includes('URBAN BEAR NYC'));
+  const second = segments.find(segment => segment.lines.includes('URBAN BEAR NYC'));
+  assert.ok(second && second.lines.includes('SEPT. 16-19, 2027') && !second.lines.includes('4PM–10PM'));
+});
+
+test('a day section whose first card names itself in bold paragraphs keeps the name with its date line', () => {
+  const parser = createParser();
+  assert.equal(parser.windowAwaitsItsCardDateLine(
+    ['MONDAY JANUARY 25, 2027', 'A LITTLE LESS CLOTHING. A LOT MORE FOAM.', 'BEEFDIP 2027 — FOAM POOL PARTY'],
+    'Monday, January 25 , 2027 • Noon – 6 PM'), true);
+  // Another day's heading, a window that already holds a clock, a long window, a date line that names its party.
+  assert.equal(parser.windowAwaitsItsCardDateLine(['SUNDAY JANUARY 24, 2027', 'FOAM POOL PARTY'], 'Monday, January 25 , 2027 • Noon – 6 PM'), false);
+  assert.equal(parser.windowAwaitsItsCardDateLine(['MONDAY JANUARY 25, 2027', 'FOAM POOL PARTY', 'Doors 11 AM'], 'Monday, January 25 • Noon – 6 PM'), false);
+  assert.equal(parser.windowAwaitsItsCardDateLine(['MONDAY JANUARY 25, 2027', 'a', 'b', 'c', 'd'], 'Monday, January 25 • Noon – 6 PM'), false);
+  assert.equal(parser.windowAwaitsItsCardDateLine(['MONDAY JANUARY 25, 2027', 'FOAM POOL PARTY'], 'Mon Jan 25 Welcome Pool Party 1:00 – 7:00 PM'), false);
+});
+
+test('a day inside the range a card prints does not contradict the card; a day outside it still does', () => {
+  const parser = createParser();
+  const now = new Date(Date.UTC(2026, 11, 10));
+  assert.deepEqual(parser.readCardPrintedDate(['FURBALL @ BEEF DIP 2027', 'JAN 24-31, 2027', 'Puerto Vallarta, MX'], null, now),
+    { date: '2027-01-24', line: 'JAN 24-31, 2027', startTime: '', endTime: '', rangeEndDate: '2027-01-31' });
+  assert.equal(parser.readCardPrintedDate(['X', 'SAT · NOV 07', '6 PM - 9 PM'], null, now).rangeEndDate, undefined);
+  const htmlData = { segmentCardLines: ['FURBALL @ BEEF DIP 2027', 'JAN 24-31, 2027', 'Puerto Vallarta, MX'], segmentPageDateContext: null };
+  let event = { startDate: '2027-01-29' };
+  const lines = withCapturedLogs(() => assert.equal(parser.preferCardPrintedDateOverModelDate(event, htmlData, 'FURBALL @ BEEF DIP 2027'), false));
+  assert.equal(event.startDate, '2027-01-29');
+  assert.ok(lines.some(line => line.includes('📅 RANGE:')), `got: ${lines.join(' | ')}`);
+  event = { startDate: '2027-02-05' };
+  withCapturedLogs(() => assert.equal(parser.preferCardPrintedDateOverModelDate(event, htmlData, 'FURBALL @ BEEF DIP 2027'), true));
+  assert.equal(event.startDate, '2027-01-24');
+});
+
+test('the card’s own year and weekday outrank the page’s year anchor', () => {
+  const parser = createParser();
+  const anchor = { month: 1, year: 2026 };
+  assert.deepEqual(parser.readCardOwnStatedDate(['BEEFDIP BEAR WEEK PV', 'January 24 – 31, 2027'], anchor), { year: 2027, month: 1, day: 24 });
+  withCapturedLogs(() => assert.equal(parser.readCardOwnStatedDate(['WELCOME CENTER', 'Saturday Jan 23 12 PM – 5 PM'], anchor), null));
+  assert.deepEqual(parser.readCardOwnStatedDate(['WELCOME CENTER', 'Friday Jan 23 12 PM – 5 PM'], anchor), { year: 2026, month: 1, day: 23 });
+  // A year inside a name on the date line decides nothing; no weekday, the anchor stands.
+  assert.deepEqual(parser.readCardOwnStatedDate(['Jan 23 — NYE 2027 presale'], anchor), { year: 2026, month: 1, day: 23 });
+});
+
+test('a picture the card’s own markup captions with the card’s name is its artwork, never a second listing', () => {
+  const parser = createParser();
+  const segment = {
+    lines: ['SUN · DEC 13', 'Beer Bust', '3 PM - 7 PM'],
+    html: '<a href="/events/beer-bust/" class="card"><img src="https://wp.venue.example/uploads/BBDec13thWEB.webp" alt="Beer Bust poster"><div>SUN · DEC 13</div><div>Beer Bust</div></a>'
+  };
+  const flyer = { url: 'https://wp.venue.example/uploads/BBDec13thWEB.webp', text: 'BHPI Beverage Benefits! BEAR HISTORY PROJECT INTERNATIONAL' };
+  assert.match(parser.getCardOwnArtworkReason(segment, flyer, 'https://venue.example/events/'), /captions the picture with the card's name "Beer Bust"/);
+  // Another party's poster in the same window: its caption does not carry this card's name.
+  const other = { url: 'https://wp.venue.example/uploads/pup-social.webp', text: 'PUP SOCIAL every third Saturday' };
+  const fused = { lines: segment.lines, html: `${segment.html}<img src="https://wp.venue.example/uploads/pup-social.webp" alt="Pup Social poster">` };
+  assert.equal(parser.getCardOwnArtworkReason(fused, other, 'https://venue.example/events/'), '');
+  assert.equal(parser.getCardOwnArtworkReason({ lines: segment.lines, html: '' }, flyer, 'https://venue.example/events/'), '');
+});
+
+test('furniture title shapes: a bare weekday heading and a site’s test record; real names pass', () => {
+  for (const title of ['Weds', 'Thurs.', 'Saturday', 'FRI:']) assert.equal(AiWebParser.furnitureTitleShape(title), 'a weekday heading', title);
+  assert.equal(AiWebParser.furnitureTitleShape('Test Bear-Me (bear-névoles)'), 'a test record');
+  for (const title of ['Sunday Funday', 'Saturdays', 'Fri-yay', 'Testosterone', 'Test', 'Test Kitchen Bears', 'Wednesday Bears', 'SUN CITY']) {
+    assert.equal(AiWebParser.furnitureTitleShape(title), '', title);
+  }
+});
+
+test('an end at the start’s own clock whole weeks later is the next night, not an end; an entity in a title is decoded', () => {
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 11, 10, 12, 0, 0));
+  const htmlData = { html: '<html><body><h1>Furry Friday</h1><p>11 Dec 2026 7:00 PM</p><p>18 Dec 2026 7:00 PM</p></body></html>', url: 'https://club.example/event-1' };
+  let event;
+  const lines = withCapturedLogs(() => {
+    event = parser.normalizeAiEvent({ title: 'Bears &amp; Friends Friday', startDate: '2026-12-11', startTime: '19:00', endDate: '2026-12-18', endTime: '19:00' }, {}, htmlData, null);
+  });
+  assert.ok(event, `no event: ${lines.join(' | ')}`);
+  assert.equal(event.title, 'Bears & Friends Friday');
+  assert.ok(!event.endDate || (new Date(event.endDate).getTime() - new Date(event.startDate).getTime()) < 24 * 60 * 60 * 1000, `end kept: ${event.endDate}`);
+  assert.ok(lines.some(line => line.includes('🔁 NEXT NIGHT:')), `got: ${lines.filter(l => /NEXT|END/.test(l)).join(' | ')}`);
+  assert.ok(lines.some(line => line.includes('🔤 ENTITY:')));
+  // A week-long all-day row (no clock, or midnight) keeps its span.
+  for (const row of [{ startDate: '2026-12-12', endDate: '2026-12-19' }, { startDate: '2026-12-12', startTime: '00:00', endDate: '2026-12-19', endTime: '00:00' }]) {
+    let festival;
+    const festivalLines = withCapturedLogs(() => { festival = parser.normalizeAiEvent({ title: 'Winter Bear Week', ...row }, {}, { html: '<html><body><h1>Winter Bear Week</h1><p>12 Dec 2026 to 19 Dec 2026</p></body></html>', url: 'https://club.example/week' }, null); });
+    assert.ok(festival, 'the festival row is read');
+    assert.ok(!festivalLines.some(line => line.includes('🔁 NEXT NIGHT:')), `fired on an all-day week: ${JSON.stringify(row)}`);
+  }
+});
+
+test('coverage audit: shared card notes claim nothing, and a window opening on a card’s closing date is its tail', () => {
+  const parser = createParser();
+  const sourceUrl = 'https://club.example/events';
+  // Two parties print the same notes; only one is a structured card.
+  const notes = `<html><body><main>
+    <p>FLOWER POWER DISCO</p><p>Monday, January 25 • 10 PM – 4 AM</p><p>CC Slaughters Nightclub</p><p>Special drag opening show at 11 PM.</p><p>Coat check available.</p>
+    <p>WHITE PARTY</p><p>Wednesday, January 27 • 10 PM – Late</p><p>The Rooftop</p><p>All white, all night long.</p>
+    <p>GEAR NIGHT</p><p>Friday, January 29 • 10 PM – 4 AM</p><p>CC Slaughters Nightclub</p><p>Special drag opening show at 11 PM.</p><p>Coat check available.</p>
+  </main></body></html>`;
+  const structured = [
+    { lines: ['GEAR NIGHT', 'Friday, January 29 • 10 PM – 4 AM', 'CC Slaughters Nightclub', 'Special drag opening show at 11 PM.', 'Coat check available.'], html: '' },
+    { lines: ['WHITE PARTY', 'Wednesday, January 27 • 10 PM – Late', 'The Rooftop', 'All white, all night long.'], html: '' }
+  ];
+  let covered;
+  let lines = withCapturedLogs(() => { covered = parser.coverUnclaimedDatedWindows(notes, structured, sourceUrl); });
+  assert.ok(covered.some(segment => segment.lines[0] === 'FLOWER POWER DISCO'), `the party is read: ${JSON.stringify(covered.map(s => s.lines[0]))}`);
+  assert.equal(covered.length, 3);
+  assert.ok(lines.some(line => line.includes('🧷 CARD NOTES:')), `got: ${lines.join(' | ')}`);
+
+  // A list card prints its start and its end day; the text window cut at the end day is the card's tail.
+  const tail = `<html><body><main>
+    <p>Alley Bears - Gear Night!</p><p>Sat, Dec 26, 2026</p><p>9:00 PM</p><p>Sun, Dec 27, 2026</p><p>Join us for Alley Bears, our monthly bar Gear night at the Alley Bar, cocktails downstairs first and then upstairs to the dance floor.</p>
+    <p>Bear Tea</p><p>Sun, Jan 3, 2027</p><p>4:00 PM</p><p>Club Cafe</p><p>Every first Sunday, come early for the tea dance.</p>
+  </main></body></html>`;
+  const cards = [
+    { lines: ['Alley Bears - Gear Night!', 'Sat, Dec 26, 2026', '9:00 PM', 'Sun, Dec 27, 2026', '12:00 AM', 'The Alley Bar', 'Join us for Alley Bears, our monthly bar Gear night at the Alley Bar, cocktails…'], html: '' },
+    { lines: ['Bear Tea', 'Sun, Jan 3, 2027', '4:00 PM', 'Club Cafe', 'Every first Sunday, come early for the tea dance.'], html: '' }
+  ];
+  lines = withCapturedLogs(() => { covered = parser.coverUnclaimedDatedWindows(tail, cards, sourceUrl); });
+  assert.equal(covered.length, 2);
+  assert.ok(lines.some(line => line.includes('🧩 CARD TAIL:') && line.includes('Alley Bears - Gear Night!')), `got: ${lines.join(' | ')}`);
+  // The NEXT card can open on the day a card closes on: its name under the date is not the first card's text.
+  const nextDay = tail.replace('Join us for Alley Bears, our monthly bar Gear night at the Alley Bar, cocktails downstairs first and then upstairs to the dance floor.', 'THE MUSCLE MOMMY PAGEANT, A NIGHT OF DRAG AND IRON');
+  lines = withCapturedLogs(() => { covered = parser.coverUnclaimedDatedWindows(nextDay, cards, sourceUrl); });
+  assert.ok(!lines.some(line => line.includes('🧩 CARD TAIL:')), `got: ${lines.join(' | ')}`);
+});
+
+test('a venue’s opening-hours table is not listing text; a "this week" board of cards is', () => {
+  const parser = createParser();
+  const hours = ['Our Calendar', 'Monday', '11:30 AM - 11:00 PM', 'Tuesday', 'Closed All Day', 'Wednesday', 'Thursday', 'Friday', '11:30 AM - 1:00 AM', 'Saturday', 'Sunday', '11:30 AM - 12:00 AM', 'Facebook', 'Instagram'];
+  assert.deepEqual([...parser.findOpeningHoursLineIndexes(hours)].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const board = ['THIS WEEK', 'WEDNESDAY', '10pm-3am', 'Pup Pride', 'THURSDAY', '10pm-3am', 'Bear Night', 'FRIDAY', '10pm-3am', 'Leather Social', 'SATURDAY', '2pm-8pm', 'Tea Dance'];
+  assert.equal(parser.findOpeningHoursLineIndexes(board).size, 0);
+  assert.equal(parser.findOpeningHoursLineIndexes(['Friday', 'Saturday', '10pm-3am', 'Big Party']).size, 0);
+  const html = `<html><body><main><h1>Our Calendar</h1>${hours.slice(1).map(line => `<p>${line}</p>`).join('')}<p>No Events</p></main></body></html>`;
+  let segments;
+  const lines = withCapturedLogs(() => { segments = parser.buildFlatTextMultiEventSegments(html); });
+  assert.ok(!segments.some(segment => segment.lines.some(line => /^(Sunday|Monday|11:30 AM)/.test(line))), JSON.stringify(segments.map(s => s.lines)));
+  assert.ok(lines.some(line => line.includes('🕰️ HOURS:')), `got: ${lines.join(' | ')}`);
+});
+
+test('a record dropped as a button hands its ticket link to the card the button stands under', () => {
+  const parser = createParser();
+  const html = `<html><body>
+    <h2>BEARS IN ONESIES</h2><h4>SUNDAY, DECEMBER 20</h4>
+    <a class="button" role="button" href="https://tickets.example/e/onesies">GET TIX HERE NOW</a>
+    <h2>URBAN BEAR NYC</h2><h4>SEPT. 16-19, 2027</h4>
+  </body></html>`;
+  const events = () => [
+    { title: 'BEARS IN ONESIES', startDate: new Date('2026-12-20T00:00:00Z') },
+    { title: 'GET TIX HERE NOW', startDate: new Date('2027-09-16T16:00:00Z'), ticketUrl: 'https://tickets.example/e/onesies' },
+    { title: 'URBAN BEAR NYC', startDate: new Date('2027-09-16T00:00:00Z') }
+  ];
+  let kept;
+  let lines = withCapturedLogs(() => { kept = parser.dropPageFurnitureTitledEvents(events(), html, 'https://party.example/'); });
+  assert.deepEqual(kept.map(event => event.title), ['BEARS IN ONESIES', 'URBAN BEAR NYC']);
+  assert.equal(kept[0].ticketUrl, 'https://tickets.example/e/onesies');
+  assert.equal(kept[1].ticketUrl, undefined);
+  assert.equal(kept[0].startDate.toISOString(), '2026-12-20T00:00:00.000Z', 'only the link is handed over');
+  assert.ok(lines.some(line => line.includes('🎟️ BUTTON LINK:')), `got: ${lines.join(' | ')}`);
+  // The card already has its own ticket link: nothing is overwritten.
+  const own = events();
+  own[0].ticketUrl = 'https://tickets.example/e/own';
+  withCapturedLogs(() => { kept = parser.dropPageFurnitureTitledEvents(own, html, 'https://party.example/'); });
+  assert.equal(kept[0].ticketUrl, 'https://tickets.example/e/own');
+});
+
+test('the site naming itself and its year before a dash is an edition label, not part of the party’s name', () => {
+  const parser = createParser();
+  const page = `<html><body>
+    <p><strong>BEEFDIP 2027 — WET &amp; WILD POOL PARTY</strong></p><p><strong>BEEFDIP 2027 — SWEAT: THE LOCKER ROOM</strong></p>
+    <p><strong>BEEFDIP 2027 — THE BLACK BALL</strong></p></body></html>`;
+  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page), 'WET & WILD POOL PARTY');
+  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — SWEAT: THE LOCKER ROOM', 'https://www.beefdip.com/planned-events/', page), 'SWEAT: THE LOCKER ROOM');
+  // One headline in that shape names its own subject; another name before the year, no year, no dash, no page: unchanged.
+  const headline = '<html><head><title>BEAR CARNIVAL 2027: men at work</title></head><body><h1>BEAR CARNIVAL 2027: men at work</h1></body></html>';
+  for (const [title, url, html] of [
+    ['BEAR CARNIVAL 2027: men at work', 'https://bearcarnival.com/', headline],
+    ['FURBALL 2027 — GEAR NIGHT', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP 2027 WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP 2027 — WET & WILD POOL PARTY', null, page],
+    ['BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', '']
+  ]) assert.equal(parser.stripSiteEditionLead(title, url, html), title);
+  // Through the name the model is told, under a slogan.
+  let told;
+  withCapturedLogs(() => {
+    told = parser.deriveSegmentEventName({ lines: ['🌴 WILD BY NATURE. UNAPOLOGETIC BY CHOICE.', 'BEEFDIP 2027 — WET & WILD POOL PARTY', 'Saturday, January 30 • Noon – 7 PM'] },
+      'https://beefdip.com/planned-events/', { refuseProse: true, pageHtml: page });
+  });
+  assert.equal(told, 'WET & WILD POOL PARTY');
+});
+
+test('an edition count waits for the name it counts; a link label answered for ticketUrl points at its link', () => {
+  const parser = createParser();
+  assert.equal(parser.deriveSegmentEventName({ lines: ['THE 19TH ANNUAL', 'URBAN BEAR NYC', 'SEPT. 16-19, 2027'] }, 'https://party.example/'), 'THE 19TH ANNUAL URBAN BEAR NYC');
+  assert.equal(parser.deriveSegmentEventName({ lines: ['ANNUAL', 'BEAR PICNIC', 'SEPT. 16, 2027'] }, 'https://party.example/'), 'ANNUAL');
+  const html = `<html><body><div class="block" data-block-css="[&quot;https://cdn.example/static-assets/block/styles.css&quot;]">
+    <h2>BEARS IN ONESIES</h2><h4>SUNDAY, DECEMBER 20</h4></div>
+    <div class="button-block"><a href="https://tickets.example/e/onesies-2004834294343">GET TIX HERE NOW</a></div></body></html>`;
+  // The model answered the button's label for ticketUrl: the label is the pointer.
+  const htmlData = { html, url: 'https://party.example/' };
+  assert.equal(parser.findSoleAnchorWithLabel(htmlData, 'get tix here now'), 'https://tickets.example/e/onesies-2004834294343');
+  assert.equal(parser.findSoleAnchorWithLabel(htmlData, 'Tickets'), '');
+  const twoDoors = { html: `${html}<a href="https://tickets.example/e/other">GET TIX HERE NOW</a>`, url: 'https://party.example/' };
+  assert.equal(parser.findSoleAnchorWithLabel(twoDoors, 'GET TIX HERE NOW'), '');
+});
+
+test('a closure notice behind decoration is still a closure notice, and the venue\'s statement is handed back instead of lost (eagle-ny.com, run 20261210-103600)', () => {
+  const parser = createParser();
+  for (const title of ['🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', '** Closed for Labor Day **', '🚫 CLOSED', '— We will reopen Tuesday']) {
+    assert.equal(parser.isVenueClosureNoticeTitle(title), true, title);
+  }
+  for (const title of ['🎄 CLOSED CIRCUIT: a leather party', '🐻 BEAR HAPPY HOUR | NO COVER', '🎄 Christmas Eve: open till close', '🍺']) {
+    assert.equal(parser.isVenueClosureNoticeTitle(title), false, title);
+  }
+  const AiWebParser = parser.constructor;
+  assert.equal(AiWebParser.isWholeDayClosureTitle('🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS'), true);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('Bar closed'), true);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('CLOSED FOR A PRIVATE EVENT'), false, 'a private hire covers part of the day');
+  assert.equal(AiWebParser.isWholeDayClosureTitle('CLOSED UNTIL 9PM'), false);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('PRIVATE EVENT'), false);
+
+  parser.closureNoticeDrops = [];
+  const logs = [];
+  const original = console.log;
+  console.log = (line) => logs.push(String(line));
+  let event;
+  try {
+    event = parser.normalizeAiEvent({ title: '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', startDate: '2026-12-24', bar: 'Eagle NYC' }, {}, { html: '', url: 'https://venue.example/calendar' });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(event, null, 'never an event');
+  assert.ok(logs.some((line) => /🚪 CLOSED: "🎄 CLOSED FOR CHRISTMAS EVE \| HAPPY HOLIDAYS" is a closure notice/.test(line)));
+  assert.equal(parser.closureNoticeDrops.length, 1);
+  const [drop] = parser.closureNoticeDrops;
+  assert.equal(drop.reason, 'closed: the venue\'s own closure notice');
+  assert.equal(drop.wholeDay, true);
+  assert.equal(drop.host, 'venue.example');
+  assert.equal(drop.event.startDate, '2026-12-24');
+  assert.equal(drop.event.bar, 'Eagle NYC');
 });

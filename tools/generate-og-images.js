@@ -36,6 +36,7 @@ const {
 // Which events deserve a card, where cards live, and how to find the flyer
 // copy already on disk.
 const { CARD_EXT, buildFlyerIndex, localFlyerFor } = require('./og-policy.js');
+const neverRequestReason = (url) => require(path.join(ROOT, 'scripts', 'shared-core.js')).SharedCore.FetchPoliteness.neverRequestReason(url);
 
 // A card is re-rendered only when its CONTENT changes.
 //
@@ -319,7 +320,10 @@ function collectTargets() {
       // longer be derailed by a slow flyer host. The remote URL stays as the
       // fallback for artwork that has not been fetched yet.
       const localFlyer = localFlyerFor(remoteFlyer, flyerIndex, simpleHash);
-      const flyerUrl = localFlyer ? dataUri(localFlyer) : remoteFlyer;
+      // A flyer on a host this bot never requests (a social network or its
+      // picture host) is not handed to the browser either: no local copy,
+      // no flyer on the card.
+      const flyerUrl = localFlyer ? dataUri(localFlyer) : (neverRequestReason(remoteFlyer) ? '' : remoteFlyer);
 
       // Where it happens. Carried on every card, drawn only when the card is
       // built with showMap (the corner map is an option, not the default —
