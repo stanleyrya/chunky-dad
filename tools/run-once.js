@@ -758,6 +758,76 @@ function aiHealthUrls(config) {
     return urls;
 }
 
+// A HEALTH CHECK THAT CANNOT HANG. fetch's own AbortSignal did not end the
+// 2026-12-09 check: the tailnet name's DNS lookup never answered, the fetch
+// never settled (stall report: "waiting on: GetAddrInfoReqWrap×1") and the
+// run sat silent until the 30-minute stall guard killed it. The request is
+// raced against a plain timer, so the wait ends whatever the lookup does.
+function fetchWithDeadline(fetchImpl, url, ms) {
+    let timer = null;
+    const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer in ${Math.round(ms / 1000)} s`)), ms);
+    });
+    const request = Promise.resolve().then(() => fetchImpl(url, { method: 'GET', signal: AbortSignal.timeout(ms) }));
+    request.catch(() => {}); // a late rejection after the deadline is not an unhandled one
+    return Promise.race([request, deadline]).finally(() => clearTimeout(timer));
+}
+
+// THIS MAC'S OWN ADDRESSES. The AI servers run on the machine the daily job
+// runs on, and the config names them by the tailnet NAME because the phone
+// needs that name. From 2026-12-01 to 12-09 the name did not resolve
+// (Tailscale logged out) and every run aborted with both servers up. When
+// the configured host cannot be reached at all, the same port is asked on
+// loopback and on each address this machine holds (the servers bind the
+// tailnet address, not 127.0.0.1 — tools/serve-ai.sh — so loopback alone
+// would find nothing); the first that answers healthy serves this run.
+function localMachineAddresses() {
+    const addresses = ['127.0.0.1'];
+    try {
+        for (const list of Object.values(require('os').networkInterfaces())) {
+            for (const entry of list || []) {
+                if (entry && entry.family === 'IPv4' && !entry.internal && !addresses.includes(entry.address)) addresses.push(entry.address);
+            }
+        }
+    } catch (_) { /* loopback only */ }
+    return addresses;
+}
+
+// Send this process's requests for one origin to another. The config, the
+// AI answer cache keys and the saved run all keep the configured name — the
+// phone reads the same config and must go on using it.
+const aiReroutes = new Map();
+function installAiReroute(fromOrigin, toOrigin) {
+    if (!aiReroutes.size) {
+        const realFetch = globalThis.fetch;
+        globalThis.fetch = function reroutedFetch(input, init) {
+            const text = typeof input === 'string' ? input : (input instanceof URL ? input.href : '');
+            if (text) {
+                for (const [from, to] of aiReroutes) {
+                    if (text === from || text.startsWith(`${from}/`)) return realFetch.call(this, to + text.slice(from.length), init);
+                }
+            }
+            return realFetch.call(this, input, init);
+        };
+    }
+    aiReroutes.set(fromOrigin, toOrigin);
+}
+
+async function findLocalAiServer(server, options) {
+    let configured;
+    try { configured = new URL(server.health); } catch (_) { return ''; }
+    const addresses = (options.localAddresses || localMachineAddresses)();
+    if (configured.hostname === 'localhost' || addresses.includes(configured.hostname)) return '';
+    for (const address of addresses) {
+        const origin = `${configured.protocol}//${address}${configured.port ? `:${configured.port}` : ''}`;
+        try {
+            const response = await fetchWithDeadline(options.fetchImpl, origin + configured.pathname, options.localDeadlineMs);
+            if (response && response.ok) return origin;
+        } catch (_) { /* not there either */ }
+    }
+    return '';
+}
+
 async function waitForAiServers(config, options = {}) {
     const env = options.env || process.env;
     if (String(env.CHUNKY_SKIP_NETWORK_PREFLIGHT || '').trim() === '1') return { skipped: true, servers: [] };
@@ -768,21 +838,43 @@ async function waitForAiServers(config, options = {}) {
     const attempts = Number.isFinite(options.attempts) ? options.attempts : 12;
     const gapMs = Number.isFinite(options.gapMs) ? options.gapMs : 15000;
     const log = options.log || console.log;
+    const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : 10000;
+    const local = {
+        fetchImpl,
+        localAddresses: options.localAddresses,
+        localDeadlineMs: Number.isFinite(options.localDeadlineMs) ? options.localDeadlineMs : 3000
+    };
+    const reroute = options.reroute || installAiReroute;
+    const rerouted = [];
     const down = new Map(servers.map((s) => [s.label, 'not asked yet']));
     for (let attempt = 1; attempt <= attempts; attempt++) {
         for (const server of servers) {
             if (!down.has(server.label)) continue;
             try {
-                const response = await fetchImpl(server.health, { method: 'GET', signal: AbortSignal.timeout(10000) });
+                const response = await fetchWithDeadline(fetchImpl, server.health, deadlineMs);
                 if (response && response.ok) { down.delete(server.label); continue; }
+                // An HTTP answer is the server itself (a model still
+                // loading): it is waited for, not looked for elsewhere.
                 down.set(server.label, `HTTP ${response ? response.status : '?'} from ${server.health}`);
             } catch (error) {
-                down.set(server.label, `${error && error.message ? error.message : String(error)} (${server.health})`);
+                const why = error && error.message ? error.message : String(error);
+                down.set(server.label, `${why} (${server.health})`);
+                // Nothing answered at the configured host: is the server on
+                // this machine under another of its addresses?
+                const from = new URL(server.health).origin;
+                const to = await findLocalAiServer(server, local);
+                if (!to) down.set(server.label, `${why} (${server.health}), nor on this Mac's own addresses`);
+                if (to) {
+                    reroute(from, to);
+                    rerouted.push({ label: server.label, from, to });
+                    down.delete(server.label);
+                    log(`run-once: 🏠 AI ${server.label} server — ${from} is unreachable (${why}) but the same port answers healthy on this Mac at ${to}; this run's calls to it go there (config and saved run keep the configured name)`);
+                }
             }
         }
         if (!down.size) {
             if (attempt > 1) log(`run-once: AI servers reached on attempt ${attempt}`);
-            return { skipped: false, attempts: attempt, servers: servers.map((s) => s.label) };
+            return { skipped: false, attempts: attempt, servers: servers.map((s) => s.label), ...(rerouted.length ? { rerouted } : {}) };
         }
         if (attempt === 1) log(`run-once: AI server(s) not answering yet — ${[...down].map(([label, why]) => `${label}: ${why}`).join('; ')} — waiting up to ${Math.round((attempts - 1) * gapMs / 60000)} min before starting`);
         if (attempt < attempts) await sleep(gapMs);
@@ -909,6 +1001,9 @@ if (require.main === module) {
 module.exports = {
     aiHealthUrls,
     waitForAiServers,
+    fetchWithDeadline,
+    localMachineAddresses,
+    installAiReroute,
     stallGuard,
     runPulse,
     clockPrefix,
