@@ -35431,3 +35431,43 @@ test('getPlaceholderImageUrlReason: an emoji glyph file is never an event\'s pic
     'https://x.example/u/1f39f.jpg'          // glyph sets ship svg and png only
   ]) assert.equal(reason(url), '', url);
 });
+
+// ---- fix wave 2026-12-10: page furniture and slogans as events ----
+
+test('stripCoverPartsFromTitle: a door price that changes at an hour is still the door price', () => {
+  const core = createCore();
+  assert.deepEqual(core.stripCoverPartsFromTitle('🍺 BEER BLAST 🎧 DJ CUNNINGHAM | NO COVER TILL 9PM | $20 COVER AT 9PM'),
+    { title: '🍺 BEER BLAST 🎧 DJ CUNNINGHAM', cover: 'No cover till 9PM, $20 cover at 9PM' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('Underwear Night - $5 before 10pm'), { title: 'Underwear Night', cover: '$5 before 10PM' });
+  // An hour alone states no price, and the last part standing stays.
+  assert.deepEqual(core.stripCoverPartsFromTitle('Bears | Doors at 9PM'), { title: 'Bears | Doors at 9PM', cover: '' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('NO COVER TILL 9PM'), { title: 'NO COVER TILL 9PM', cover: '' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS'), { title: '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', cover: '' });
+});
+
+test('stripCalendarConferenceFooter: the calendar app’s video-call footer goes, the event’s words stay', () => {
+  const core = createCore();
+  assert.equal(core.stripCalendarConferenceFooter('For daddies and younger guys. More info at dadsnladsnyc.com. Join with Google Meet: https://meet.google.com/myz-kxus-jag Learn more about Meet at: https://support.google.com/a/users/answer/9282720'),
+    'For daddies and younger guys. More info at dadsnladsnyc.com.');
+  assert.equal(core.stripCalendarConferenceFooter('Monthly social.\n\n-::~:~::~:~:~::~:~::-\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\nJoin by phone: (US) +1 555-010-0199 PIN: 123 456 789#\nPlease do not edit this section.\n-::~:~::~:~:~::~:~::-'), 'Monthly social.');
+  const plain = 'An online social on Google Meet, see you there. Learn more at the bar.';
+  assert.equal(core.stripCalendarConferenceFooter(plain), plain);
+});
+
+test('two cards of one listing page on different days under different names are not folded by the page’s shared button link', async () => {
+  const core = createCore();
+  const page = 'https://week.example/planned-events/';
+  const card = (title, bar, start, extra = {}) => ({
+    title, bar, city: 'pv', timezone: 'America/Mexico_City', startDate: new Date(start),
+    url: 'https://week.example/tags/', source: 'ai-web', _sourcePageUrl: page, _pageClassification: 'multi-event-page', ...extra
+  });
+  const takeover = card('WEEK TAKEOVER 2027 AT THE EAGLE', 'Eagle PV', '2027-01-26T04:00:00.000Z');
+  const karaoke = card('BEARAOKE', 'Blue Chairs Resort', '2027-01-27T03:30:00.000Z');
+  assert.equal(core.areDifferentCardsOfOneListing(takeover, karaoke), true);
+  const result = await core.deduplicateEvents([takeover, karaoke], null);
+  assert.equal(result.length, 2, `two cards stay two events: ${result.map(e => e.title).join(' | ')}`);
+  // One card read twice (same name), the same day, or two different pages: the fold is untouched.
+  assert.equal(core.areDifferentCardsOfOneListing(takeover, card('Week Takeover', 'Eagle', '2027-01-28T04:00:00.000Z')), false);
+  assert.equal(core.areDifferentCardsOfOneListing(takeover, card('BEARAOKE', 'Blue Chairs Resort', '2027-01-26T02:00:00.000Z')), false);
+  assert.equal(core.areDifferentCardsOfOneListing(takeover, card('BEARAOKE', 'Blue Chairs Resort', '2027-01-27T03:30:00.000Z', { _sourcePageUrl: 'https://week.example/event/bearaoke/', _pageClassification: 'event-page' })), false);
+});

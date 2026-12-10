@@ -3816,6 +3816,7 @@ class AiWebParser {
             .replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
         const prose = ` ${fold(furniture.prose)} `;
         const kept = [];
+        const buttonTitled = [];
         for (const event of list) {
             const title = fold(this.pageStatedTitle(event));
             if (!title || prose.includes(` ${title} `)) { kept.push(event); continue; }
@@ -3827,8 +3828,40 @@ class AiWebParser {
             }
             if (!reason) { kept.push(event); continue; }
             console.log(`🪑 FURNITURE: "${event.title}" is ${reason} on ${sourceUrl || 'this page'} and appears nowhere else on the page — not an event`);
+            if (reason === 'the label of a button') buttonTitled.push(event);
         }
+        for (const dropped of buttonTitled) this.handButtonTicketLinkToItsCard(dropped, kept, html);
         return kept;
+    }
+
+    // A record named after a button is no event, but the link it carries
+    // is the button's own — the ticket link of the card the button stands
+    // under. "GET TIX HERE NOW" (theurbanbear.com, run 20261210-103600)
+    // was dropped with the holiday party's Eventbrite link on it, and the
+    // party shipped with no ticket link. The link goes to the kept event
+    // whose name the page prints nearest above the button, when that
+    // event has no ticket link of its own. Only the link: the dropped
+    // record's dates were read from the window around the button and may
+    // be the next card's (they were). Fails closed when the page's markup
+    // places neither the button nor a name above it.
+    handButtonTicketLinkToItsCard(dropped, kept, html) {
+        const ticketUrl = dropped && typeof dropped.ticketUrl === 'string' ? dropped.ticketUrl.trim() : '';
+        const source = String(html || '').toLowerCase();
+        if (!/^https?:\/\//i.test(ticketUrl) || !source || !Array.isArray(kept) || kept.length === 0) return false;
+        const label = this.normalizeWhitespace(String(this.pageStatedTitle(dropped) || '')).toLowerCase();
+        const buttonAt = label ? source.search(new RegExp(`>\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*<`)) : -1;
+        if (buttonAt < 0) return false;
+        let owner = null;
+        let ownerAt = -1;
+        for (const event of kept) {
+            const name = this.normalizeWhitespace(String(this.pageStatedTitle(event) || '')).toLowerCase();
+            const nameAt = name.length >= 4 ? source.lastIndexOf(name, buttonAt) : -1;
+            if (nameAt > ownerAt) { owner = event; ownerAt = nameAt; }
+        }
+        if (!owner || String(owner.ticketUrl || '').trim()) return false;
+        owner.ticketUrl = ticketUrl;
+        console.log(`🎟️ BUTTON LINK: "${owner.title}" takes ticket link ${ticketUrl} — the link of the button "${dropped.title}", which stands under its name on the page`);
+        return true;
     }
 
     // Page furniture by the SHAPE of the name, when the page's markup does
@@ -3880,6 +3913,17 @@ class AiWebParser {
         // front: "June 25, 2021 / Stud SF" → "/ Stud SF" (studsf.com/podcast,
         // run 20261109-053706, thirteen "events"). No name opens with a slash.
         if (/^[\/\\]\s*\S/.test(line)) return 'a byline fragment';
+        // What is left of a day heading once its date is read off the
+        // end: "Weds Apr 14th" → "Weds" (bearworldmag.com's festival
+        // programme, run 20261210-103600: the heading over that day's
+        // parties, dated and proposed as one of them). A weekday on its
+        // own, in any of its short forms, heads a day; it names no party.
+        if (/^(?:mon|tues?|wed(?:s|nes)?|thu(?:r|rs)?|fri|sat(?:ur)?|sun)(?:day)?\.?:?$/i.test(line)) return 'a weekday heading';
+        // A site's own test record: "Test Bear-Me (bear-névoles)" sat in
+        // bearitmtl.com's event list beside its one real night and was
+        // proposed as new (same run). A name that opens with the bare
+        // word and goes on is the record someone made to try the form.
+        if (words >= 2 && /^(?:test|testing|teste|prueba|essai)\s+\S/i.test(line) && !/^test\s+(?:of|your|the|drive|kitchen|match|flight)\b/i.test(line)) return 'a test record';
         return '';
     }
 
@@ -4296,10 +4340,71 @@ class AiWebParser {
     // Segmentation keeps the page's own strings; what the model is TOLD the
     // event is called is the event's name.
     deriveSegmentEventName(segment, sourceUrl = null, options = {}) {
+        const listingTitle = this.deriveSegmentListingTitle(segment, options);
+        const named = this.nameUnderTaglineLine(segment, listingTitle);
+        if (named && options.refuseProse === true) {
+            console.log(`💬 TAGLINE: "${listingTitle}" is a sentence over its card's name — ${named.name ? `"${named.name}" is told as the listing title` : 'no listing title is told, the model reads the card'}`);
+        }
         return this.stripPageSiteNameTail(
-            this.completeDanglingListingTitle(segment, this.deriveSegmentListingTitle(segment, options)),
+            this.completeDanglingListingTitle(segment, named ? named.name : listingTitle),
             sourceUrl
         );
+    }
+
+    // A slogan printed over a card's name is not the name. A card that
+    // opens "Big Boys. Tight Fleece. Stiff Drinks. Naughty Decisions." over
+    // "BEARS IN ONESIES" over its date shipped under the slogan
+    // (theurbanbear.com); "🌊 GOOD TIMES NEVER GO OUT OF STYLE." over
+    // "BEEFDIP 2027 — SPLASH! CLASSIC ANTHEMS POOL PARTY", "🐻 LET’S GET
+    // DOWN AND DIRTY!" over "BEEFDIP 2027 — BEARS ON ALL 4’S" did the same
+    // (beefdip.com/planned-events, run 20261210-103600: the first line of
+    // a window is told to the model as the page's own listing title).
+    //
+    // Read from the card's shape, never its wording: the first line is a
+    // SENTENCE (it closes on a full stop, "!" or "?"), another short line
+    // that is no sentence, date, clock, place or call to action stands
+    // right under it, and the card's date line comes after both. A line
+    // closed by a full stop names nothing, so the line under it is the
+    // name. A shout can be a name ("BEARS IN SPACE!!" over "with DJ …"),
+    // so there nothing is told and the model reads the card itself.
+    // Returns null (no change), or { name } where name may be ''.
+    //
+    // Like the prose refusal, applied to the EVENT NAME only: the listing
+    // title stays the window's identity (see deriveSegmentEventName).
+    nameUnderTaglineLine(segment, listingTitle) {
+        const title = this.normalizeWhitespace(String(listingTitle || ''));
+        if (!title) return null;
+        // Emoji and other symbols around the words are decoration.
+        const bare = title.replace(/[^\p{L}\p{N}.!?…'’"”)]+$/u, '');
+        const closer = /([.!?…]+)$/.exec(bare);
+        if (!closer) return null;
+        const words = bare.split(/\s+/).filter(word => /\p{L}/u.test(word));
+        if (words.length < 2) return null;
+        const fullStop = !/[!?]/.test(closer[1]);
+        if (fullStop) {
+            // "Bears Inc.", "Mr.", "feat.", "N.Y.C.", "9 p.m.": a full
+            // stop that closes an abbreviation closes no sentence.
+            const last = words[words.length - 1].replace(/[.…]+$/, '');
+            if (last.length <= 2 || /\./.test(last)
+                || /^(?:inc|co|corp|ltd|llc|jr|sr|st|ave|blvd|rd|mr|mrs|ms|dr|vs|ft|feat|no|vol|pt|ed|est|etc|dept|bros|intl|approx)$/i.test(last)) return null;
+        } else if (words.length < 3) {
+            return null;
+        }
+        const lines = (segment && Array.isArray(segment.lines) ? segment.lines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(line => line && !/^(SEGMENT_[A-Z_]+|OCR_IMAGE_TEXT)/i.test(line));
+        const index = lines.findIndex(line => line === title);
+        if (index < 0 || index + 1 >= lines.length) return null;
+        const next = lines[index + 1];
+        const dateIndex = lines.findIndex((line, at) => at > index && this.hasMultiEventDateSignal(line) && !this.isNameCarryingMonthWord(line));
+        if (dateIndex < 0 || dateIndex <= index + 1) return null;
+        if (next.length > this.extractionLimits.multiEventTitleMaxChars || !/\p{L}{2,}/u.test(next)) return null;
+        if (/[.!?…]["'’”)]*$/.test(next.replace(/[^\p{L}\p{N}.!?…'’"”)]+$/u, ''))) return null;
+        if (this.isTimeOnlyLineText(next) || this.isBareWeekdayLine(next) || this.isPageChromeLine(next)
+            || /^https?:\/\//i.test(next) || this.isMultiEventCallToActionLine(next)
+            || AiWebParser.furnitureTitleShape(next)) return null;
+        if (!fullStop || this.isLikelyMultiEventLocationLine(next)) return { name: '' };
+        return { name: next };
     }
 
     // A listing title that ENDS on a connective is a name cut mid-phrase by
@@ -5672,10 +5777,29 @@ class AiWebParser {
                 .filter(line => !this.isMultiEventCallToActionLine(line))
                 .map(lineKey)
                 .filter(Boolean);
+            // …and neither are the notes a page prints under more than
+            // one card ("👯 Special drag opening show at 11 PM.", "🧥 Coat
+            // check available."): two of them in common claimed FLOWER
+            // POWER DISCO for FURBALL GEAR NIGHT's card and the party was
+            // never read (beefdip.com/planned-events, run 20261210-103600).
+            // The card that claims a window holds the window's name or one
+            // of its dated lines; a card that holds neither only shares
+            // its furniture. Asked only of a window that states a clocked
+            // date line of its own under a name.
+            const ownDateKeys = lines.filter(line => this.hasMultiEventDateSignal(line)).map(lineKey).filter(Boolean);
+            const ownTitleKey = lineKey(this.deriveSegmentListingTitle({ lines }));
+            const anchored = ownTitleKey && lines.some(line => this.isCardDateLine(line));
+            const holdsAnAnchor = (keySet) => !anchored || keySet.has(ownTitleKey) || ownDateKeys.some(key => keySet.has(key));
+            let furnitureOnly = false;
             const claimed = structuredKeySets.some(keySet => {
                 const sharedContent = contentKeys.filter(key => keySet.has(key)).length;
-                return sharedContent >= 2 || sharedContent >= Math.ceil(contentKeys.length * 0.6);
+                const overlaps = sharedContent >= 2 || sharedContent >= Math.ceil(contentKeys.length * 0.6);
+                if (overlaps && !holdsAnAnchor(keySet)) { furnitureOnly = true; return false; }
+                return overlaps;
             });
+            if (furnitureOnly && !claimed) {
+                console.log(`🧷 CARD NOTES: "${ownTitleKey}" shares only repeated card notes with a structured card that holds neither its name nor its date line — not that card's text, judged as a listing of its own`);
+            }
             // A window whose every TIMED date line is already inside one
             // structured card is that card's spillover — the card's title
             // came before its date line and stayed with the previous
@@ -5767,6 +5891,29 @@ class AiWebParser {
             const dateKeys = lines.filter(line => this.hasMultiEventDateSignal(line)).map(lineKey).filter(Boolean);
             const borrowsItsDate = dateKeys.length > 0
                 && dateKeys.every(key => structuredKeySets.some(keySet => keySet.has(key)));
+            // …and a window that OPENS on the line a structured card closes
+            // its dates with is that card's tail. A Squarespace list card
+            // prints "Sat, Dec 26, 2026 / 9:00 PM / Sun, Dec 27, 2026 /
+            // 12:00 AM"; the text window cut at the second date line was
+            // "Sun, Dec 27, 2026" + the card's blurb + the next card's
+            // name, and shipped as a second "Alley Bears" a day late
+            // (massbearsandcubs.org/new-dropdown, run 20261210-103600).
+            // Asked only when that bare date line is the window's one date
+            // and the card states another day before it.
+            if (borrowsItsDate && dateKeys.length === 1 && lineKey(lines[0]) === dateKeys[0]
+                && !this.statesListingClockTime(lines[0])) {
+                const owner = structured.find(segment => {
+                    const ownerKeys = (Array.isArray(segment.lines) ? segment.lines : []).map(lineKey);
+                    const at = ownerKeys.indexOf(dateKeys[0]);
+                    return at > 0 && ownerKeys.slice(0, at).some((key, index) => key !== dateKeys[0]
+                        && this.hasMultiEventDateSignal(segment.lines[index])
+                        && this.collectCardStatedDates([segment.lines[index]]).length > 0);
+                });
+                if (owner) {
+                    console.log(`🧩 CARD TAIL: "${lines[0]}" is the date "${this.deriveSegmentListingTitle(owner) || owner.lines[0]}" closes on, and the text under it is that card's — not a listing of its own`);
+                    continue;
+                }
+            }
             if (borrowsItsDate) {
                 const otherLines = lines.filter(line => !this.hasMultiEventDateSignal(line));
                 const statesTime = otherLines.some(line => /\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\b\d{1,2}:\d{2}\b/i.test(line));
@@ -6288,6 +6435,10 @@ class AiWebParser {
                 if (precedingEnd > 0) closeLeading(precedingEnd);
                 currentLines = currentLines.slice(headingTitleIndex);
                 headingTitledWindows.add(currentLines);
+            } else if (startsNewByDate && this.windowAwaitsItsCardDateLine(currentLines, line)) {
+                // The open window is this card's day heading and name; the
+                // arriving line is the card's own date line (see
+                // windowAwaitsItsCardDateLine). No cut.
             } else if (startsNewByDate) {
                 const trailingStartIndex = this.findTrailingMultiEventStartIndex(currentLines);
                 if (trailingStartIndex > 0) {
@@ -6472,6 +6623,28 @@ class AiWebParser {
         const arriving = new Set(this.statedDayKeys(dateLine));
         if (arriving.size !== 1) return -1;
         return dated.every(entry => { const stated = this.statedDayKeys(entry); return stated.length > 0 && stated.every(key => arriving.has(key)); }) ? titleIndex : -1;
+    }
+
+    // A day section's FIRST card whose name is no heading element:
+    // "MONDAY JANUARY 25, 2027" (the section's day heading), "A LITTLE LESS
+    // CLOTHING. A LOT MORE FOAM.", "BEEFDIP 2027 — FOAM POOL PARTY" (bold
+    // paragraphs), then "Monday, January 25 , 2027 • Noon – 6 PM". The day
+    // heading dated the open window, so the card's own date line cut it:
+    // the name stayed behind in a window the coverage audit rejected and
+    // the card reached the model as "2027 • Noon – 6 PM" (beefdip.com
+    // /planned-events, run 20261210-103600; the site had dropped its <h3>
+    // names, which findHeadingTitleAboveDateLine read). The open window
+    // is still waiting for its card's date line when all it holds is a
+    // bare day heading for that same day and, under it, at most three
+    // short lines that state no date and no clock.
+    windowAwaitsItsCardDateLine(currentLines, dateLine) {
+        const lines = Array.isArray(currentLines) ? currentLines : [];
+        if (lines.length < 2 || lines.length > 4) return false;
+        if (!this.isCardDateLine(dateLine) || !this.isBareDayHeadingFor(lines[0], dateLine)) return false;
+        return lines.slice(1).every(entry => !this.hasMultiEventDateSignal(entry)
+            && !this.statesListingClockTime(entry)
+            && entry.length <= this.extractionLimits.multiEventTitleMaxChars
+            && !this.isMultiEventCallToActionLine(entry));
     }
 
     // "Monday, January 25 • Noon – 6 PM", "Sunday, Jan 31 • 11AM / 1PM •
@@ -8600,6 +8773,14 @@ class AiWebParser {
         if (!line) return false;
         if (this.isMultiEventCallToActionLine(line)) return false;
         if (this.hasMultiEventDateSignal(line)) return false;
+        // A card's clock is not the next card's name: "4PM–10PM" is all
+        // capitals and read as a strong title, so the window was cut
+        // between a party's address and its hours, and the hours, the
+        // ticket button under them and the NEXT party's name and dates
+        // became one window titled by the button (theurbanbear.com, run
+        // 20261210-103600: the holiday party shipped all day with no
+        // ticket link, the 2027 weekend was dropped as "GET TIX HERE NOW").
+        if (this.isTimeOnlyLineText(line)) return false;
         if (/^@/.test(line)) return false;
         if (/[.!?]$/.test(line)) return false;
         if (line.includes('|')) return false;
@@ -20400,8 +20581,39 @@ class AiWebParser {
         if (nameWords.length === 0) return '';
         const flyerWords = new Set(this.getListingNameWords(
             `${String(ocrResult.text || '')} ${String(ocrResult.eventSummary || '')}`));
-        if (!nameWords.every(word => flyerWords.has(word))) return '';
-        return `the flyer carries the card's own name "${eventName}"`;
+        if (nameWords.every(word => flyerWords.has(word))) return `the flyer carries the card's own name "${eventName}"`;
+        // …or the page says so itself: the picture stands in the card's
+        // own markup under a caption (its alt text) that carries the
+        // card's name. sf-eagle.com/events/ prints <img alt="Beer Bust
+        // poster"> inside the Beer Bust card; the poster's words are the
+        // week's beneficiary ("BHPI Beverage Benefits!"), next Sunday's
+        // poster matched the name better, and this one was opened as a
+        // second, all-day event beside its own Beer Bust (run
+        // 20261210-103600).
+        const altWords = new Set(this.getListingNameWords(this.readSegmentImageAltText(segment, ocrResult.url)));
+        if (altWords.size > 0 && nameWords.every(word => altWords.has(word))) {
+            return `the card's own markup captions the picture with the card's name "${eventName}"`;
+        }
+        return '';
+    }
+
+    // The alt text the segment's own markup gives this image, '' when the
+    // image is not in that markup (matched by file name, any rendition).
+    readSegmentImageAltText(segment, imageUrl) {
+        const markup = segment && typeof segment.html === 'string' ? segment.html : '';
+        const fileName = (() => {
+            try { return decodeURIComponent(new URL(String(imageUrl || '')).pathname.split('/').pop() || ''); } catch (_) { return ''; }
+        })();
+        if (!markup || fileName.length < 4) return '';
+        for (const match of markup.matchAll(/<img\b[^>]*>/gi)) {
+            const tag = match[0];
+            let decodedTag = tag;
+            try { decodedTag = decodeURIComponent(tag); } catch (_) { /* a literal % in the tag */ }
+            if (!tag.includes(fileName) && !decodedTag.includes(fileName)) continue;
+            const alt = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+            if (alt) return this.normalizeWhitespace(this.decodeEntitiesFully(alt[1] !== undefined ? alt[1] : alt[2]));
+        }
+        return '';
     }
 
     // The name a window gives ITS EVENT: the page's listing title (site-name
@@ -28000,6 +28212,17 @@ TEXT:
         const modelDay = /^(\d{4})-(\d{2})-(\d{2})/.exec(modelDateText);
         if (modelDay && htmlData && Array.isArray(htmlData.segmentCardLines)) {
             const printed = this.readCardPrintedDate(htmlData.segmentCardLines, htmlData.segmentPageDateContext);
+            // A card that prints a RANGE ("JAN 24-31, 2027") states every
+            // day in it. The model read the party's own night off the
+            // card's flyer (Jan 29, FURBALL's night of Beef Dip week) and
+            // was overruled by the first day of the week it is part of:
+            // the row shipped all day on Jan 24 beside the real night
+            // already saved (furball.nyc, run 20261210-103600). A day
+            // inside the printed range does not contradict the card.
+            if (printed && printed.rangeEndDate && modelDay[0] > printed.date && modelDay[0] <= printed.rangeEndDate) {
+                console.log(`📅 RANGE: "${title || 'Unknown'}" — the model read ${modelDay[0]}, a day inside the range the card prints ("${printed.line}" → ${printed.date} to ${printed.rangeEndDate}); the model's day stands`);
+                return false;
+            }
             if (printed && printed.date.slice(5) !== `${modelDay[2]}-${modelDay[3]}`) {
                 console.log(`📅 AI Web: "${title || 'Unknown'}" — the model read ${modelDay[0]}, the card itself prints "${printed.line}" → ${printed.date}; the card's date ships`);
                 const clock = /T(\d{2}:\d{2})/.exec(modelDateText);
@@ -28095,7 +28318,17 @@ TEXT:
             endTime = clock(range[4], range[5], range[6]);
             break;
         }
-        return { date: `${year}-${pad(card.month)}-${pad(card.day)}`, line: dateLine, startTime, endTime };
+        // "JAN 24-31, 2027", "24–31 January": the date line is a RANGE
+        // inside one month, and its last day is stated as plainly as its
+        // first (see preferCardPrintedDateOverModelDate).
+        const rangeMatch = new RegExp(`\\b${card.day}(?:st|nd|rd|th)?\\s*(?:-|–|—|to|thru|through)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?::|[ap]\\.?m\\b))`, 'i').exec(this.foldDiacritics(dateLine));
+        const rangeEndDay = rangeMatch ? parseInt(rangeMatch[1], 10) : NaN;
+        const rangeEndDate = Number.isFinite(rangeEndDay) && rangeEndDay > card.day
+            && new Date(Date.UTC(year, card.month - 1, rangeEndDay)).getUTCDate() === rangeEndDay
+            ? `${year}-${pad(card.month)}-${pad(rangeEndDay)}` : '';
+        const printed = { date: `${year}-${pad(card.month)}-${pad(card.day)}`, line: dateLine, startTime, endTime };
+        if (rangeEndDate) printed.rangeEndDate = rangeEndDate;
+        return printed;
     }
 
     // A listing card that prints ONLY a weekday — "WEDNESDAY / 10pm-3am /
@@ -28352,12 +28585,40 @@ TEXT:
         const distinct = new Set(stated.map(date => `${date.month}-${date.day}`));
         if (distinct.size !== 1) return null;
         const card = stated.find(date => Number.isFinite(date.year)) || stated[0];
+        // The card's own words outrank the page's year anchor. A ticket
+        // page still headed "January 24 – 31, 2026" sold next year's
+        // week: its card "BEEFDIP BEAR WEEK PV / January 24 – 31, 2027"
+        // was moved back to 2026 (the range puts the year at its far
+        // end, where the month-day reader never sees it), and "Saturday
+        // Jan 23 12 PM – 5 PM" went with it although Jan 23, 2026 was a
+        // Friday (beefdip.com/tags/, run 20261210-103600: three records
+        // dated a year ago). So, as readCardPrintedDate does: one year
+        // printed on the card's date lines is the card's year, and an
+        // anchor year the card's own weekday contradicts is not.
+        const dateLines = (Array.isArray(segmentLines) ? segmentLines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(line => line && this.collectCardStatedDates([line]).length > 0);
+        const lineYears = [...new Set(dateLines.filter(line => !this.lineNamesSomethingBesideItsDate(line))
+            .flatMap(line => (line.match(/\b(?:19|20)\d{2}\b/g) || []).map(Number)))];
+        if (!Number.isFinite(card.year) && lineYears.length === 1) {
+            return { year: lineYears[0], month: card.month, day: card.day };
+        }
         const year = Number.isFinite(card.year)
             ? card.year
             : (pageDateContext && pageDateContext.month === card.month && Number.isFinite(pageDateContext.year)
                 ? pageDateContext.year
                 : null);
         if (!Number.isFinite(year)) return null;
+        if (!Number.isFinite(card.year)) {
+            const weekdays = [...new Set(dateLines.map(line => {
+                const match = /\b(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday|s|r|rs)?\b/i.exec(this.foldDiacritics(line));
+                return match ? ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(match[1].toLowerCase()) : -1;
+            }).filter(index => index >= 0))];
+            if (weekdays.length === 1 && new Date(Date.UTC(year, card.month - 1, card.day)).getUTCDay() !== weekdays[0]) {
+                console.log(`📅 WEEKDAY: the card prints "${dateLines[0]}", which is not that weekday in ${year} (the page's year anchor) — the anchor is not this card's year, no date moved`);
+                return null;
+            }
+        }
         return { year, month: card.month, day: card.day };
     }
 
@@ -28635,6 +28896,17 @@ TEXT:
             return unmarked;
         };
         if (title) title = unmarkTitle(title);
+        // The page's markup spelling of a character is not part of a name:
+        // a listing line keeps "&amp;" (the body lines decode the basic
+        // entities only), and a title copied from it shipped as "🐻 BIG,
+        // HAIRY &amp; UNAPOLOGETIC." (beefdip.com, run 20261210-103600).
+        if (title && /&(?:amp|quot|apos|lt|gt|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/i.test(String(title))) {
+            const decodedTitle = this.normalizeWhitespace(this.decodeEntitiesFully(String(title)));
+            if (decodedTitle && decodedTitle !== title) {
+                console.log(`🔤 ENTITY: title "${title}" → "${decodedTitle}" — an HTML entity is the page's spelling, not the name's`);
+                title = decodedTitle;
+            }
+        }
         // A title that is nothing but a time of day is a harvested time node,
         // never an event name (run 20260802-102127: the final event was titled
         // "6:30 PM" while the real name — "SUGAR, WE'RE HOEIN DOWN" — sat in
@@ -29481,6 +29753,23 @@ TEXT:
             console.log(`📅 AI Web: "${title}" states ${listedDates.all.length} separate dates, not a span — expanding instead of running ${listedDates.spanDays} days`);
             endDate = null;
             pendingListedOccurrenceDates = listedDates.rest;
+        }
+        // An "end" at the start's own clock, whole weeks later, is the
+        // NEXT NIGHT of a repeating event: a weekly social's page lists
+        // "11 Dec 2026 7:00 PM" and "18 Dec 2026 7:00 PM" and the night
+        // came back seven days long (hcbears.com.au via The Bear Calendar,
+        // run 20261210-103600: Furry Friday ended a week after it began;
+        // beefdip.com's "seven nights" takeover the same). Asked only of
+        // a start with a stated clock — a week-long all-day row keeps its
+        // span.
+        if (startDate instanceof Date && endDate instanceof Date && !isNaN(startDate.getTime()) && !isNaN(endDate.getTime())
+            && /\d/.test(String(this.firstNonEmpty(aiEvent.startTime, /T\d{2}:\d{2}/.test(String(aiEvent.start || '')) ? aiEvent.start : '', '') || ''))) {
+            const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+            const spanMs = endDate.getTime() - startDate.getTime();
+            if (spanMs >= WEEK_MS && spanMs % WEEK_MS === 0) {
+                console.log(`🔁 NEXT NIGHT: "${title}" ends exactly ${spanMs / WEEK_MS} week(s) after it starts, at the same clock (${startDate.toISOString()} → ${endDate.toISOString()}) — the next night of a repeating event, not an end; no end kept`);
+                endDate = null;
+            }
         }
 
         // Deterministic title date-strip: source sites bake the date into the

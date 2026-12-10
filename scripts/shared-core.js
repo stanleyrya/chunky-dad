@@ -1781,9 +1781,23 @@ class SharedCore {
         const amount = '(?:[$€£]\\s?\\d+(?:[.,]\\d{2})?|\\d+(?:[.,]\\d{2})?\\s?(?:[$€£]|usd|eur|gbp|dollars?|bucks))';
         const priceWord = '(?:cover|donation|door|entry|admission|suggested donation)';
         const coverPart = new RegExp(`^(?:no cover(?: charge)?|free(?: entry| admission)?|never a cover|${amount}(?:\\s+cash)?(?:\\s+${priceWord})?(?:\\s+cash)?|\\d+(?:[.,]\\d{2})?(?:\\s+cash)?\\s+${priceWord}(?:\\s+cash)?|(?:cash\\s+)?${priceWord}:?\\s+${amount})$`, 'i');
-        const bare = (part) => part.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ').replace(/[!.*]+$/g, '').replace(/\s+/g, ' ').trim();
+        // "NO COVER TILL 9PM", "$20 COVER AT 9PM": a door price that
+        // changes at an hour is still the door price — both parts rode
+        // every Sunday's title ("🍺 BEER BLAST | NO COVER TILL 9PM | $20
+        // COVER AT 9PM", eagle-ny.com, run 20261210-103600). The hour is
+        // set aside for the test and kept in the cover that is noted.
+        const hourTail = /\s+(?:till?|until|til|before|after|at|from|by)\s+(?:\d{1,2}(?::\d{2})?\s?(?:[ap]\.?m\.?)?|midnight|noon)$/i;
+        const bareWords = (part) => part.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ').replace(/[!.*]+$/g, '').replace(/\s+/g, ' ').trim();
+        const bare = (part) => bareWords(part).replace(hourTail, '');
         let cover = '';
+        const timedParts = [];
         const note = (part) => {
+            if (hourTail.test(bareWords(part))) {
+                const words = bareWords(part);
+                timedParts.push(timedParts.length === 0 ? words.charAt(0).toUpperCase() + words.slice(1).toLowerCase() : words.toLowerCase());
+                cover = timedParts.join(', ').replace(/\b(\d{1,2}(?::\d{2})?)\s?([ap])\.?m\b/gi, (whole, hour, meridiem) => `${hour}${meridiem.toUpperCase()}M`);
+                return;
+            }
             if (cover) return;
             const words = bare(part);
             if (/^(?:no cover|free|never a cover)/i.test(words)) { cover = 'Free'; return; }
@@ -1813,6 +1827,28 @@ class SharedCore {
         working = working.replace(/\s*[|•·–—-]\s*$/, '').trim();
         if (!working || working === text) return { title: text, cover: '' };
         return { title: working, cover };
+    }
+
+    // "For daddies and younger guys. More info at dadsnladsnyc.com. Join
+    // with Google Meet: https://meet.google.com/myz-kxus-jag Learn more
+    // about Meet at: https://support.google.com/a/users/answer/9282720" —
+    // Google Calendar writes that footer into every entry of an account
+    // with conferencing switched on, and a bar night's ICS row carried it
+    // to the site thirteen Sundays running (Lodge NY, run
+    // 20261210-103600). The footer is recognised by the app's own link
+    // (a meet.google.com room), never by the event's words; the lines the
+    // app prints around that link go with it. Text without such a link is
+    // returned untouched.
+    stripCalendarConferenceFooter(description) {
+        const text = String(description || '');
+        if (!/https?:\/\/meet\.google\.com\/[a-z0-9-]+/i.test(text)) return text;
+        const stripped = text
+            .replace(/-::~[:~]+::-/g, ' ')
+            .replace(/Join with Google Meet:?\s*https?:\/\/meet\.google\.com\/[^\s<]+/gi, ' ')
+            .replace(/Learn more about Meet at:?\s*https?:\/\/support\.google\.com\/[^\s<]+/gi, ' ')
+            .replace(/Join by phone:?\s*(?:\([A-Z]{2}\)\s*)?\+?\d[\d\s().-]{6,}(?:PIN:?\s*[\d\s]+#?)?/gi, ' ')
+            .replace(/Please do not edit this section\.?/gi, ' ');
+        return stripped.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
 
     stripAddressTailFromTitle(title, address) {
@@ -19857,10 +19893,17 @@ Rules:
             // rows) stay two events behind their shared page link — the four
             // "Loving Our Bear Bodies" sessions on one Squarespace page folded
             // here into one Friday record (run 20261029, verification run).
+            // …and two CARDS one listing page prints on different days under
+            // different names (areDifferentCardsOfOneListing): the link they
+            // share is the page's own button ("Get Your Dog Tag" under every
+            // card), and BEARAOKE folded into the week-long takeover behind
+            // it (beefdip.com/planned-events, run 20261210-103600).
             const sameUrlContradiction = holder
                 ? (this.areDistinctPublishedFeedRows(holder, event)
                     ? 'published row ids'
-                    : this.getIdentityContradiction(holder, event, { ignoreStatedDays: true, softBarNames: true }))
+                    : (this.areDifferentCardsOfOneListing(holder, event)
+                        ? 'names and days on the one listing page both were read from'
+                        : this.getIdentityContradiction(holder, event, { ignoreStatedDays: true, softBarNames: true })))
                 : null;
             if (sameUrlContradiction) {
                 console.log(`🛑 IDENTITY: "${event.title || 'event'}" shares event URL ${urlKey} with "${holder.title || 'event'}", but their ${sameUrlContradiction} contradict — two events, not folded`);
@@ -30166,6 +30209,20 @@ Rules:
                 }
             }
 
+            // The video-call footer a calendar app adds to every entry is
+            // the calendar account's, not the party's (see
+            // stripCalendarConferenceFooter).
+            if (typeof analyzedEvent.description === 'string' && analyzedEvent.description) {
+                const withoutFooter = this.stripCalendarConferenceFooter(analyzedEvent.description);
+                if (withoutFooter !== analyzedEvent.description) {
+                    analyzedEvent.description = withoutFooter;
+                    notesNeedRebuild = true;
+                    console.log(`📞 FOOTER: dropped the calendar app's video-call footer from the description of "${analyzedEvent.title || 'event'}"`);
+                    this.recordDeterministicFieldRewrite(analyzedEvent, 'description',
+                        'calendar app video-call footer dropped at final build — it is the calendar account\'s, not the event\'s');
+                }
+            }
+
             // Backstop for cached/merged/replayed records that reached the
             // final build without passing the ingest-time canonicalization or
             // the merge-side hygiene: an asset file or API fetch endpoint is
@@ -34015,6 +34072,26 @@ Rules:
     // heuristic may fold them. Fails closed in both directions: a missing id
     // or a different feed asserts nothing, and the stub-plus-detail-page pair
     // (only one side is a feed row) is untouched.
+    // Two records the run read off ONE listing page (the same
+    // multi-event page, as its own classification says), on different
+    // local days, whose names share no word: two cards of that page. A
+    // card read twice keeps its name or its day, and a listing stub and
+    // its detail twin come from two pages — neither is touched.
+    areDifferentCardsOfOneListing(eventA, eventB) {
+        if (!eventA || typeof eventA !== 'object' || !eventB || typeof eventB !== 'object') return false;
+        if (eventA._pageClassification !== 'multi-event-page' || eventB._pageClassification !== 'multi-event-page') return false;
+        const pageA = this.getUrlDedupeKey(String(eventA._sourcePageUrl || '').trim());
+        const pageB = this.getUrlDedupeKey(String(eventB._sourcePageUrl || '').trim());
+        if (!pageA || pageA !== pageB) return false;
+        const dayA = this.getEventLocalDayKey(eventA);
+        const dayB = this.getEventLocalDayKey(eventB);
+        if (!dayA || !dayB || dayA === dayB) return false;
+        const tokensA = this.getCrossSourceTitleTokens(eventA.title);
+        const tokensB = new Set(this.getCrossSourceTitleTokens(eventB.title));
+        if (tokensA.length === 0 || tokensB.size === 0) return false;
+        return !tokensA.some(token => tokensB.has(token));
+    }
+
     areDistinctPublishedFeedRows(eventA, eventB) {
         if (!eventA || typeof eventA !== 'object' || !eventB || typeof eventB !== 'object') return false;
         const feedA = String(eventA._sourceRowFeed || '').trim();
