@@ -462,6 +462,9 @@ class BearEventScraperOrchestrator {
                 // facts; a picture it borrowed from another night's event
                 // on that source is cleared.
                 const pointerSummary = sharedCore.reconcileAggregatorPointers(deduplicatedEvents, results);
+                if (pointerSummary.venueOtherNight > 0) {
+                    console.log(`🧭📆 Orchestrator: ${pointerSummary.venueOtherNight} aggregator cop${pointerSummary.venueOtherNight === 1 ? 'y' : 'ies'} withheld — the venue's own calendar lists the party on another night`);
+                }
                 if (pointerSummary.withheld > 0 || pointerSummary.imagesCleared > 0 || pointerSummary.backedByDropped > 0 || pointerSummary.pageUnread > 0 || pointerSummary.foldedInSlot > 0) {
                     console.log(`🧭 Orchestrator: aggregator pointers — ${pointerSummary.foldedInSlot} cop${pointerSummary.foldedInSlot === 1 ? 'y' : 'ies'} folded into the slot the site lists, ${pointerSummary.withheld} cop${pointerSummary.withheld === 1 ? 'y' : 'ies'} withheld (the site pointed at lists no such night), ${pointerSummary.backedByDropped} backed by a bear-dropped night, ${pointerSummary.imagesCleared} reused picture${pointerSummary.imagesCleared === 1 ? '' : 's'} cleared${pointerSummary.pageUnread > 0 ? `, ${pointerSummary.pageUnread} pointing at a page the source did not read (left as found)` : ''}`);
                 }
@@ -573,6 +576,30 @@ class BearEventScraperOrchestrator {
                             }
                         } catch (twinError) {
                             console.log(`👯 Orchestrator: calendar twins check skipped — ${twinError && twinError.message ? twinError.message : twinError}`);
+                        }
+                        // WHAT THE VENUE ITSELF SAYS (SharedCore
+                        // .buildVenueStatementCandidates): its own "closed"
+                        // row for a day, or its own calendar listing the
+                        // party on another night than the only (aggregator)
+                        // copies of a saved night. Ordinary gone cards.
+                        try {
+                            if (typeof sharedCore.buildVenueStatementCandidates === 'function') {
+                                const stated = sharedCore.buildVenueStatementCandidates(results, savedByCity, {
+                                    cities: config.cities,
+                                    carded: new Set(gone.candidates.map((card) => card.key))
+                                });
+                                gone.venueStatements = stated.summary;
+                                gone.candidates.push(...stated.candidates);
+                                const v = stated.summary;
+                                if (v.closures > 0 || v.otherNights > 0) {
+                                    console.log(`🚪🕳️ Orchestrator: venue statements — ${v.closures} closure notice(s) read, ${v.closedNights} saved night(s) at a closed venue on the deck; ${v.otherNights} saved night(s) the venue's own calendar lists on another night on the deck`);
+                                }
+                                for (const card of stated.candidates) {
+                                    console.log(`${card.proof.kind === 'venue-closed' ? '🚪🕳️ CLOSED' : '📆🕳️ OTHER NIGHT'}: saved "${card.title}" (${card.city}, ${card.startDate ? card.startDate.slice(0, 10) : '?'}${card.bar ? `, ${card.bar}` : ''}) — ${card.proof.detail}. On the deck as a removal card (${card.reason}); nothing is removed without your swipe.`);
+                                }
+                            }
+                        } catch (statementError) {
+                            console.log(`🚪🕳️ Orchestrator: venue statements check skipped — ${statementError && statementError.message ? statementError.message : statementError}`);
                         }
                         const s = gone.summary;
                         console.log(`🕳️ Orchestrator: gone from source — ${s.saved} saved upcoming event(s) in ${s.cities} city calendar(s), ${s.attributed} pointing into ${s.sites} site(s) read this run: ${s.seen} matched, ${s.firstMisses} first miss(es), ${s.candidates} on the deck (missing 2+ runs)${s.beyondHorizon ? `, ${s.beyondHorizon} beyond the source's horizon` : ''}${s.series ? `, ${s.series} series occurrence(s) left alone` : ''}${s.suppressedThin ? `, ${s.suppressedThin} frozen (thin read)` : ''}${s.suppressedDrift ? `, ${s.suppressedDrift} frozen (host in drift)` : ''}${s.suppressedCollapse ? `, ${s.suppressedCollapse} frozen (source degraded — a batch of its events went missing together)` : ''}${s.notRead ? `, ${s.notRead} pointing into a source that was NOT READ this run (nothing concluded)` : ''}${s.heldNoProof ? `, ${s.heldNoProof} not seen but held (no proof the site removed it)` : ''}${s.identityMisses ? `, ${s.identityMisses} listed by the site but not folded by the run (identity miss — logged, no card)` : ''}`);

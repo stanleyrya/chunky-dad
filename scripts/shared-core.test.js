@@ -29315,7 +29315,7 @@ test('aggregator pointers: a copy the pointed-at site does not list is withheld 
   const { result: summary, logs } = withLogs(() => core.reconcileAggregatorPointers(events, {
     parserResults: [{ name: 'CHUNK', config: CHUNK_SITE, events: site }, { name: 'Gathr', config: GATHR, events: [copy, unread] }]
   }));
-  assert.deepEqual(summary, { withheld: 1, backedByDropped: 0, imagesCleared: 1, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(summary, { withheld: 1, backedByDropped: 0, imagesCleared: 1, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   const stamp = copy._aggregatorUnbackedWithheld;
   assert.ok(stamp, 'the copy is stamped');
   assert.equal(stamp.aggregator, 'Gathr');
@@ -29363,7 +29363,7 @@ test('aggregator pointers: fail closed — no first-party coverage, a bear-dropp
   // No first-party source read the site this run: the copy stands as found.
   const alone = gathrCopy();
   let summary = withLogs(() => core.reconcileAggregatorPointers([alone], { parserResults: [{ name: 'Gathr', config: GATHR, events: [alone] }] })).result;
-  assert.deepEqual(summary, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(summary, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(alone._aggregatorUnbackedWithheld, undefined);
   assert.equal(alone.image, JULY4_FLYER_OG_CROP);
 
@@ -29373,7 +29373,7 @@ test('aggregator pointers: fail closed — no first-party coverage, a bear-dropp
   const { result: backedSummary, logs } = withLogs(() => core.reconcileAggregatorPointers([chunkSiteEvent(), backed], {
     parserResults: [{ name: 'CHUNK', config: CHUNK_SITE, events: [chunkSiteEvent()], bearDroppedEvents: [{ event: dropped, reason: 'not bear' }] }]
   }));
-  assert.deepEqual(backedSummary, { withheld: 0, backedByDropped: 1, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(backedSummary, { withheld: 0, backedByDropped: 1, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(backed._aggregatorUnbackedWithheld, undefined);
   assert.ok(logs.some(line => line.includes('lists "Some Wednesday thing" that night but the bear check dropped it; the copy stands as found')), logs.join('\n'));
 
@@ -29388,7 +29388,7 @@ test('aggregator pointers: fail closed — no first-party coverage, a bear-dropp
   const folsomSite = chunkSiteEvent({ title: 'CHUNK FOLSOM - Bear Playground', bar: 'F8 Nightclub & Bar', city: 'sf', timezone: 'America/Los_Angeles', startDate: '2026-09-27T05:00:00.000Z', url: 'https://www.chunk-party.com/event-details/chunk-folsom-bear-playground-9-26', image: '' });
   const folsomCopy = gathrCopy({ title: "CHUNK: San Francisco Folsom '26 - Bear Playground", bar: 'F8 (1192 Folsom St)', city: 'sf', timezone: 'America/Los_Angeles', startDate: '2026-09-27T05:00:00.000Z', url: 'https://www.chunk-party.com', image: '', imageHorizontal: '' });
   const folsom = withLogs(() => core.reconcileAggregatorPointers([folsomSite, folsomCopy], { parserResults: [{ name: 'CHUNK', config: CHUNK_SITE, events: [folsomSite] }] }));
-  assert.deepEqual(folsom.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(folsom.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.deepEqual(folsomCopy._aggregatorUnbackedWithheld.sameNight, [{ title: 'CHUNK FOLSOM - Bear Playground', startDate: '2026-09-27T05:00:00.000Z', clock: '22:00', hoursApart: 0, bar: 'F8 Nightclub & Bar', url: 'https://www.chunk-party.com/event-details/chunk-folsom-bear-playground-9-26' }]);
   assert.equal(folsomCopy._aggregatorUnbackedWithheld.reason, 'Gathr points at chunk-party.com, where CHUNK lists "CHUNK FOLSOM - Bear Playground" at F8 Nightclub & Bar that same night — the two did not fold as one event');
   assert.ok(folsom.logs.some(line => line.includes('that same night and the fold left this copy standing; one event or two? Withheld to the deck.')), folsom.logs.join('\n'));
@@ -29469,7 +29469,7 @@ test('aggregator pointers: a read vouches only for the pages it reached — a co
   assert.equal(target.namesPage, true);
   assert.equal(target.pageRead, false);
   const unread = withLogs(() => core.reconcileAggregatorPointers([...eagle, southern], results));
-  assert.deepEqual(unread.result, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 1, foldedInSlot: 0 });
+  assert.deepEqual(unread.result, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 1, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(southern._aggregatorUnbackedWithheld, undefined, 'the copy stands as found');
   assert.ok(unread.logs.some(line => line === '🧭 AGGREGATOR: "Southern Bears Bar Night" (The Bear Calendar, 2026-11-14) points at https://atlantaeagle.com/event/southern-bears-bar-night/, a page Atlanta Eagle did not read this run — the copy stands as found'), unread.logs.join('\n'));
 
@@ -29477,25 +29477,25 @@ test('aggregator pointers: a read vouches only for the pages it reached — a co
   const listingCopy = bearCalendarCopy({ url: 'https://atlantaeagle.com/events/' });
   assert.equal(core.getAggregatorPointerTarget(listingCopy, coverage).pageRead, true, 'the configured listing is a page the read reached');
   const listing = withLogs(() => core.reconcileAggregatorPointers([...eagle, listingCopy], results));
-  assert.deepEqual(listing.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(listing.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(listingCopy._aggregatorUnbackedWithheld.nearest.title, 'First Friday Express Lane');
 
   // A page a kept record carries was read: a copy pointing at it under another night is withheld.
   const redated = bearCalendarCopy({ title: 'Halloween Ball', url: 'https://www.atlantaeagle.com/event/halloween' });
   assert.equal(core.getAggregatorPointerTarget(redated, coverage).pageRead, true, 'www. and the trailing slash do not make another page');
   const redatedRun = withLogs(() => core.reconcileAggregatorPointers([...eagle, redated], results));
-  assert.deepEqual(redatedRun.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(redatedRun.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(redated._aggregatorUnbackedWithheld.nearest.title, 'First Friday Express Lane', 'nearest by time, not the page pointed at');
 
   // A page the bear check dropped was read too; its own night backs the copy, another night is withheld.
   const triviaCopy = bearCalendarCopy({ title: 'Trivia', url: 'https://atlantaeagle.com/event/trivia-night/', startDate: '2026-10-15T01:00:00.000Z' });
   assert.equal(core.getAggregatorPointerTarget(triviaCopy, coverage).pageRead, true);
   const trivia = withLogs(() => core.reconcileAggregatorPointers([...eagle, triviaCopy], results));
-  assert.deepEqual(trivia.result, { withheld: 0, backedByDropped: 1, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(trivia.result, { withheld: 0, backedByDropped: 1, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
 
   // The bare root never names a page: CHUNK's stale Nov 11 copy is still withheld.
   const ghost = withLogs(() => core.reconcileAggregatorPointers([chunkSiteEvent(), gathrCopy({ image: '', imageHorizontal: '' })], { parserResults: [{ name: 'CHUNK', config: CHUNK_SITE, events: [chunkSiteEvent()] }] }));
-  assert.deepEqual(ghost.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(ghost.result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
 
   assert.equal(SharedCore.getPointerPageKey('HTTPS://www.Example.com/Event/A-Night/?id=7#top'), 'example.com/event/a-night?id=7');
   assert.equal(SharedCore.getPointerPageKey('https://example.com'), 'example.com');
@@ -29519,7 +29519,7 @@ test('aggregator pointers: a link hub is a platform — a source on linktr.ee/<h
   assert.equal(core.getAggregatorPointerTarget(megawoof, coverage), null, 'another party\'s handle page is not Cubhouse\'s site');
   assert.equal(core.getAggregatorPointerTarget({ ...megawoof, website: 'https://linktr.ee/cubhouse' }, coverage).source, 'Cubhouse');
   const run = withLogs(() => core.reconcileAggregatorPointers([cubhouse, megawoof], { parserResults: [{ name: 'Cubhouse', config: CUBHOUSE, events: [cubhouse] }] }));
-  assert.deepEqual(run.result, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(run.result, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   assert.equal(megawoof._aggregatorUnbackedWithheld, undefined);
 });
 
@@ -30170,7 +30170,7 @@ test('aggregator pointers: a same-day neighbour hours away is "that day", with i
   const tea = chunkSiteEvent({ title: 'HALLOWEEN UNIFORM TEA - Spooky Bear Wknd', bar: 'Boatslip', city: 'ptown', startDate: '2026-10-30T20:00:00.000Z', endDate: '2026-10-30T23:00:00.000Z', url: 'https://theboatslip.com/pages/events', image: '', imageHorizontal: '', _parserConfig: BOATSLIP_SITE });
   const party = gathrCopy({ title: 'Sinners & Saints', bar: 'Boatslip', city: 'ptown', startDate: '2026-10-31T02:00:00.000Z', endDate: '2026-10-31T05:00:00.000Z', url: 'https://theboatslip.com/', image: '', imageHorizontal: '' });
   const { result, logs } = withLogs(() => core.reconcileAggregatorPointers([tea, party], { parserResults: [{ name: 'The Boatslip', config: BOATSLIP_SITE, events: [tea] }] }));
-  assert.deepEqual(result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 });
+  assert.deepEqual(result, { withheld: 1, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 });
   const stamp = party._aggregatorUnbackedWithheld;
   assert.ok(stamp, 'still withheld: one event or two is the owner\'s call');
   assert.equal(stamp.claimClock, '22:00');
@@ -30214,7 +30214,7 @@ test('aggregator pointers: a copy in the slot the site lists — same place, sam
   const own = tea();
   const renamed = copy();
   const folded = run([own], [renamed]);
-  assert.deepEqual(folded.summary, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 1 });
+  assert.deepEqual(folded.summary, { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 1, venueOtherNight: 0 });
   assert.equal(folded.events.length, 1, 'the copy is gone from the run');
   assert.equal(folded.events[0].title, 'HALLOWEEN UNIFORM TEA - Spooky Bear Wknd', 'the site\'s own name stands');
   assert.equal(folded.events[0].image, DOG_TAG_JPG);
@@ -35430,4 +35430,275 @@ test('getPlaceholderImageUrlReason: an emoji glyph file is never an event\'s pic
     'https://x.example/u/a1b2c3d4e5f6.png',  // an opaque id
     'https://x.example/u/1f39f.jpg'          // glyph sets ship svg and png only
   ]) assert.equal(reason(url), '', url);
+});
+
+// ── Fix wave 2026-12-10: what an aggregator may not do, and what the venue itself says ──
+// Run 20261210-103600, New York.
+const W1210_CITIES = { nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] } };
+const W1210_THOTYSSEY = { name: 'Thotyssey', siteRole: 'aggregator', urls: ['https://thotyssey.com/'] };
+const W1210_ROCKBAR = { name: 'Rockbar', siteRole: 'venue', urls: ['https://www.rockbarnyc.com/'] };
+const W1210_EAGLE = { name: 'Eagle NYC', siteRole: 'venue', urls: ['https://eagle-ny.com/'] };
+function w1210Core() {
+  return new SharedCore(W1210_CITIES, { eventSchema: EventSchema });
+}
+function w1210Quiet(fn) {
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  const done = (result) => { console.log = original; return { result, logs }; };
+  try {
+    const result = fn();
+    if (result && typeof result.then === 'function') return result.then(done, (error) => { console.log = original; throw error; });
+    return done(result);
+  } catch (error) { console.log = original; throw error; }
+}
+
+test('slot rule: an aggregator\'s record never takes a saved night\'s slot — it yields and is withheld; the venue\'s own one-off still takes it', () => {
+  const core = w1210Core();
+  const saved = [buildSavedTysNight({ name: 'Fuzzy Thursdays' }, ['cadence: FREQ=WEEKLY;BYDAY=TH', 'website: https://animal.nyc'])];
+  const copy = buildTysNight({ title: 'Tonight at Animal', _parserConfig: GATHR });
+  const { result: yielded, logs } = w1210Quiet(() => core.analyzeEventAction(copy, saved));
+  assert.equal(yielded.action, 'new');
+  assert.equal(yielded.slotTakeover, undefined, 'no takeover, so the saved night keeps its name, link and end');
+  assert.deepEqual(yielded.slotYield, { to: 'Fuzzy Thursdays', toCadence: 'weekly', cadence: 'one-off', source: 'calendar', aggregator: 'Gathr' });
+  assert.ok(logs.some((line) => /🪑🧭 SLOT: "Tonight at Animal" \(Gathr, one-off\).*never takes a saved night's slot/.test(line)));
+  assert.equal(SharedCore.filterEventsForExecution([{ ...copy, _action: 'new', _slotYield: yielded.slotYield }]).length, 0, 'withheld from every write');
+
+  const own = w1210Quiet(() => core.analyzeEventAction(buildTysNight({ title: 'Tonight at Animal' }), saved)).result;
+  assert.equal(own.action, 'merge', 'a first-party one-off still takes the weekly slot');
+  assert.ok(own.slotTakeover);
+});
+
+test('slot takeover: the taking party keeps its own stated end; with no stated end the saved end stays', async () => {
+  const core = w1210Core();
+  const saved = () => buildSavedTysNight({ name: 'Beer Blast', startDate: new Date('2027-02-21T22:00:00.000Z'), endDate: new Date('2027-02-22T09:00:00.000Z') }, ['cadence: FREQ=WEEKLY;BYDAY=SU']);
+  const party = (overrides = {}) => buildTysNight({ title: 'BLUF NEW YORK', startDate: new Date('2027-02-21T22:00:00.000Z'), endDate: new Date('2027-02-22T01:00:00.000Z'), _fieldPriorities: { endDate: { merge: 'clobber' }, startDate: { merge: 'clobber' } }, ...overrides });
+  const takeover = { slotTakeover: { from: 'Beer Blast', fromCadence: 'weekly', cadence: 'monthly' } };
+  const { result: stated, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), party(), takeover));
+  assert.equal(new Date(stated.endDate).toISOString(), '2027-02-22T01:00:00.000Z', 'BLUF ends at 8 PM, not at the beer blast\'s 4 AM');
+  assert.equal(new Date(stated.startDate).toISOString(), '2027-02-21T22:00:00.000Z');
+  assert.ok(logs.some((line) => /🪑🕓 SLOT: "BLUF NEW YORK" keeps its own stated end/.test(line)));
+  assert.ok((stated._mergeDecisions || []).some((decision) => decision.field === 'endDate' && decision.source === 'deterministic'), 'decided by rule, never by the model');
+
+  const unstated = (await w1210Quiet(() => core.createFinalEventObject(saved(), party({ endDate: new Date('2027-02-21T22:00:00.000Z') }), takeover))).result;
+  assert.equal(new Date(unstated.endDate).toISOString(), '2027-02-22T09:00:00.000Z', 'no end of its own: the slot\'s end stays');
+  const defaulted = await w1210Quiet(() => core.createFinalEventObject(saved(), party({ _endDateDefaulted: true }), takeover));
+  assert.ok(!defaulted.logs.some((line) => /🪑🕓 SLOT/.test(line)), 'a defaulted end is not a stated one: the rule stays out of it');
+});
+
+test('merge arbitration: date conflicts carry the event\'s local wall clock beside the UTC instants; no zone, no legend', async () => {
+  const core = w1210Core();
+  const run = async (timezone) => {
+    const adapter = buildArbitrationAdapter({ endDate: { pick: 'scraped', value: '2027-02-22T01:00:00.000Z', reason: 'stated' } });
+    const result = await core.arbitrateMergeConflicts({
+      conflicts: [{ field: 'endDate', values: { calendar: new Date('2027-02-22T09:00:00.000Z'), scraped: new Date('2027-02-22T01:00:00.000Z') } }],
+      labels: ['calendar', 'scraped'],
+      aiConfig: { enabled: true, provider: 'ollama', endpoint: 'http://ai.example/api/generate', model: 'test-model' },
+      httpAdapter: adapter,
+      context: { calendar: { title: 'Beer Blast', startDate: new Date('2027-02-21T22:00:00.000Z') }, scraped: { title: 'BLUF NEW YORK', startDate: new Date('2027-02-21T22:00:00.000Z') } },
+      timezone
+    });
+    return { prompt: String(adapter.calls[0].prompt), result };
+  };
+  const local = await run('America/New_York');
+  assert.match(local.prompt, /LOCAL TIMES — the date values are UTC instants; on the event's own clock \(America\/New_York, 24-hour\):/);
+  assert.match(local.prompt, /- 2027-02-21T22:00:00\.000Z is 2027-02-21 17:00/, 'the start is 5 PM, not "10 PM"');
+  assert.match(local.prompt, /- 2027-02-22T01:00:00\.000Z is 2027-02-21 20:00/);
+  assert.match(local.prompt, /- 2027-02-22T09:00:00\.000Z is 2027-02-22 04:00/);
+  assert.match(local.prompt, /version-(one|two): "2027-02-22T01:00:00\.000Z"/, 'the values to copy are still the instants');
+  assert.equal(local.result.endDate.pick, 'scraped');
+  const bare = await run(null);
+  assert.doesNotMatch(bare.prompt, /LOCAL TIMES/);
+  assert.equal(core.getArbitrationTimezone({ city: 'nyc' }, { timezone: 'Europe/Oslo' }), 'Europe/Oslo', 'a stated zone before a city\'s');
+  assert.equal(core.getArbitrationTimezone({ city: 'nyc' }, {}), 'America/New_York');
+  assert.equal(core.getArbitrationTimezone({}, null), null);
+});
+
+test('fold: an aggregator\'s copy sharing a two-word name phrase with a record in the same slot at the same door is that event; two first-party records and generic phrases are not', () => {
+  const core = w1210Core();
+  const night = (overrides = {}) => ({
+    city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-11T23:00:00.000Z'), endDate: new Date('2026-12-12T02:00:00.000Z'),
+    ...overrides
+  });
+  const lodge = night({ title: 'Lodge NY: Bear Party + Bear Milk', address: '232 W 37th St 2nd fl, New York, NY 10018, USA', _parserConfig: { name: 'Lodge NY' } });
+  const thotyssey = night({ title: 'The Bear Party & Bear Milk Holiday Mixxer', address: '232 W 37th St, New York, NY 10018, USA', _parserConfig: W1210_THOTYSSEY });
+  const gathr = night({ title: 'Bear Milk x The Bear Party | Round 2', address: '232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', _parserConfig: GATHR });
+  const { result: signals } = w1210Quiet(() => [
+    core.getSameEventIdentitySignal(thotyssey, lodge),
+    core.getSameEventIdentitySignal(gathr, lodge),
+    core.getSameEventIdentitySignal(gathr, thotyssey),
+    // The same three with no aggregator among them stay three records.
+    core.getSameEventIdentitySignal({ ...thotyssey, _parserConfig: { name: 'A' } }, lodge),
+    // Another door, another hour: the phrase alone folds nothing.
+    core.getSameEventIdentitySignal(night({ title: 'Bear Milk | The Naughty List', address: '1080 Wyckoff Avenue, New York', _parserConfig: GATHR }), lodge),
+    core.getSameEventIdentitySignal({ ...gathr, startDate: new Date('2026-12-12T03:00:00.000Z'), endDate: new Date('2026-12-12T06:00:00.000Z') }, lodge)
+  ]);
+  assert.deepEqual(signals, ['place-exact-start', 'place-exact-start', 'place-exact-start', null, null, null]);
+  const phrase = (a, b) => core.aggregatorCopySharesNamePhrase({ title: a, _parserConfig: GATHR }, { title: b });
+  assert.equal(phrase('Bear Milk x The Bear Party', 'The Bear Party'), true);
+  assert.equal(phrase('Friday Dance Party', 'PANTHEON: A Classic Queer Dance Party'), false, 'generic event words name nothing');
+  assert.equal(phrase('Happy Hour at the Eagle', 'Leather Happy Hour'), false);
+  assert.equal(phrase('Bear Tea', 'Tea Bear'), false, 'word order is part of a phrase');
+  assert.equal(core.aggregatorCopySharesNamePhrase({ title: 'Bear Milk Party' }, { title: 'Bear Milk' }), false, 'only an aggregator\'s copy is read this way');
+});
+
+function w1210Underbear(overrides = {}) {
+  return {
+    title: 'Underbear Party', bar: 'Rockbar NYC', address: '185 Christopher St, New York, NY 10014, USA', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-26T03:00:00.000Z'), endDate: new Date('2026-12-26T09:00:00.000Z'),
+    cadence: 'FREQ=MONTHLY;BYDAY=4FR', _parserConfig: W1210_THOTYSSEY,
+    ...overrides
+  };
+}
+function w1210RockbarNight(title, start, overrides = {}) {
+  return {
+    title, bar: 'Rockbar', address: '185 Christopher St, New York, NY 10014', city: 'nyc', timezone: 'America/New_York', source: 'elfsight',
+    startDate: new Date(start), endDate: new Date(new Date(start).getTime() + 4 * 3600000), url: 'https://www.rockbarnyc.com/calendar',
+    _parserConfig: W1210_ROCKBAR,
+    ...overrides
+  };
+}
+
+test('aggregator vs the venue\'s own calendar: a party the venue lists on another night of the month, and not on the aggregator\'s, is withheld from every write (a new night waits on the deck); every doubt leaves the copy alone', () => {
+  const core = w1210Core();
+  const venue = () => [
+    w1210RockbarNight('UNDERBEAR: Bad Santa', '2026-12-19T03:00:00.000Z'),
+    w1210RockbarNight('GORDITOS', '2026-12-27T03:00:00.000Z'),
+    w1210RockbarNight('ROCKSTRAP', '2027-01-02T03:00:00.000Z')
+  ];
+  const reconcile = (copies, site, extra = {}) => w1210Quiet(() => core.reconcileAggregatorPointers([...site, ...copies], {
+    now: new Date('2026-12-10T21:00:00.000Z'),
+    parserResults: [{ name: 'Rockbar', config: W1210_ROCKBAR, events: site, ...extra }, { name: 'Thotyssey', config: W1210_THOTYSSEY, events: copies }]
+  }));
+
+  const christmas = w1210Underbear();
+  const january = w1210Underbear({ startDate: new Date('2027-01-23T03:00:00.000Z'), endDate: new Date('2027-01-23T09:00:00.000Z') });
+  const fursdays = w1210Underbear({ title: 'Fursdays', bar: "Ty's", address: '114 Christopher St, New York, NY 10014' });
+  const { result: summary, logs } = reconcile([christmas, january, fursdays], venue());
+  assert.equal(summary.venueOtherNight, 1);
+  const stamp = christmas._aggregatorUnbackedWithheld;
+  assert.equal(stamp.kind, 'venue-other-night');
+  assert.equal(stamp.source, 'Rockbar');
+  assert.equal(stamp.day, '2026-12-25');
+  assert.deepEqual(stamp.otherNights.map((night) => [night.title, night.day]), [['UNDERBEAR: Bad Santa', '2026-12-18']]);
+  assert.equal(stamp.noCard, undefined, 'a new night is the owner\'s to judge: the venue\'s feed may not carry a free regular night');
+  assert.ok(logs.some((line) => /🧭📆 AGGREGATOR: "Underbear Party" \(Thotyssey, 2026-12-25\) — Rockbar's own calendar lists "UNDERBEAR: Bad Santa" on 2026-12-18/.test(line)));
+  const analyzed = { ...christmas, _action: 'new' };
+  assert.equal(SharedCore.filterEventsForExecution([analyzed]).length, 0, 'never written');
+  assert.equal(core.isOwnerReviewCandidate(analyzed), true, 'shown on the deck with both sides\' facts');
+  assert.match(SharedCore.describeExecutionDisposition(analyzed), /WITHHELD \(aggregator's copy — Rockbar's own calendar lists "UNDERBEAR: Bad Santa" on 2026-12-18 .*decide on the deck\)/);
+  // Matched to a saved night, the copy raises no card of its own (the saved night gets the removal card).
+  const matched = { ...christmas, _aggregatorUnbackedWithheld: { ...stamp, noCard: 'the saved night it matched is on the deck by itself' }, _action: 'merge' };
+  assert.equal(core.isOwnerReviewCandidate(matched), false);
+  // A night already over is nobody's question; a feed that only starts after the night says nothing about it.
+  const over = w1210Underbear({ startDate: new Date('2026-12-05T03:00:00.000Z'), endDate: new Date('2026-12-05T09:00:00.000Z') });
+  reconcile([over], venue());
+  assert.equal(over._aggregatorUnbackedWithheld, undefined);
+  assert.equal(january._aggregatorUnbackedWithheld, undefined, 'a month the venue has not posted yet proves nothing');
+  assert.equal(fursdays._aggregatorUnbackedWithheld, undefined, 'another bar');
+
+  // The venue lists it that night too: the fold's business, never this rule's.
+  const both = w1210Underbear();
+  reconcile([both], [...venue(), w1210RockbarNight('UNDERBEAR: Encore', '2026-12-26T03:00:00.000Z')]);
+  assert.equal(both._aggregatorUnbackedWithheld, undefined);
+  // The venue's listing stops before that night: it says nothing about it.
+  const beyond = w1210Underbear();
+  reconcile([beyond], venue().slice(0, 1));
+  assert.equal(beyond._aggregatorUnbackedWithheld, undefined);
+  // A read with crawl errors states nothing.
+  const broken = w1210Underbear();
+  reconcile([broken], venue(), { crawlErrors: ['timeout'] });
+  assert.equal(broken._aggregatorUnbackedWithheld, undefined);
+  // A different party whose name merely shares a word.
+  const other = w1210Underbear({ title: 'Bear Night' });
+  reconcile([other], [...venue(), w1210RockbarNight('BEARS NIGHT OUT', '2026-12-06T03:00:00.000Z')]);
+  assert.equal(other._aggregatorUnbackedWithheld, undefined);
+
+  assert.equal(core.arePartyNamesTheSame('Underbear Party', 'UNDERBEAR BAD SANTA'), true);
+  assert.equal(core.arePartyNamesTheSame('Bear Pub', 'Bear Pub'), true);
+  assert.equal(core.arePartyNamesTheSame('Leather Night', 'Leather & Lace Night'), false);
+  assert.equal(core.arePartyNamesTheSame('Bear Happy Hour', 'Bear Happy Hour | No Cover'), true);
+  assert.equal(core.arePartyNamesTheSame('Party', 'Night'), false, 'no name words, no name');
+  assert.equal(core.arePartyNamesTheSame(core.getPartyTitleWithoutVenue({ title: 'Underbear Party at Rockbar', bar: 'Rockbar NYC' }), 'UNDERBEAR: Bad Santa'), true, 'the venue tail is not part of the name');
+  assert.equal(core.arePartyNamesTheSame('Bear Pub', 'Bear Pub + Bearaoke'), true, 'a two-word name opening the other title');
+});
+
+function w1210Saved(overrides = {}, notesLines = []) {
+  return {
+    identifier: 'E3535CE3-0B12-48E2-82A3-D17000BD39A9', title: 'Bear Happy Hour',
+    startDate: '2026-12-24T22:00:00.000Z', endDate: '2026-12-25T02:00:00.000Z', location: '40.7515, -74.0045', isAllDay: false,
+    notes: ['bar: Eagle NYC', 'address: 554 W 28th St, New York, NY 10001', 'timezone: America/New_York', 'website: https://linktr.ee/bearhappyhour'].concat(notesLines).join('\n'),
+    ...overrides
+  };
+}
+
+test('venue statements: the venue\'s own "closed" row raises a removal card for every saved single night there that day — and only there, only that day, never a series', () => {
+  const core = w1210Core();
+  const eagleNight = { title: 'BEER BLAST', bar: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001', city: 'nyc', timezone: 'America/New_York', startDate: '2026-12-27T22:00:00.000Z' };
+  const closed = (overrides = {}) => ({
+    title: '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', reason: 'closed: the venue\'s own closure notice', wholeDay: true,
+    event: { title: '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', startDate: '2026-12-25T03:00:00.000Z', endDate: '2026-12-25T05:00:00.000Z', url: 'https://eagle-ny.com/calendarofevents/into-10-cash-cover-2/' },
+    ...overrides
+  });
+  const results = (notice) => ({ parserResults: [{ name: 'Eagle NYC', config: W1210_EAGLE, events: [eagleNight], closureNotices: [notice] }], analyzedEvents: [] });
+  const saved = {
+    nyc: { events: [
+      w1210Saved(),
+      w1210Saved({ identifier: 'AAAA1111-0000-4000-8000-000000000001', title: 'Fursdays' }, []).notes && { ...w1210Saved({ identifier: 'AAAA1111-0000-4000-8000-000000000001', title: 'Fursdays' }), notes: 'bar: Ty\'s\naddress: 114 Christopher St, New York, NY 10014' },
+      w1210Saved({ identifier: 'AAAA1111-0000-4000-8000-000000000002', title: 'Bear Happy Hour (next week)', startDate: '2026-12-30T23:00:00.000Z', endDate: '2026-12-31T03:00:00.000Z' }),
+      w1210Saved({ identifier: 'series@google.com', title: 'Beer Blast', series: true }),
+      w1210Saved({ identifier: 'AAAA1111-0000-4000-8000-000000000003', title: 'Closed for Christmas Eve Happy Holidays' })
+    ] }
+  };
+  const options = { cities: W1210_CITIES, now: new Date('2026-12-10T21:00:00.000Z') };
+  const out = core.buildVenueStatementCandidates(results(closed()), saved, options);
+  assert.deepEqual(out.summary, { closures: 1, closedNights: 1, otherNights: 0 });
+  const [card] = out.candidates;
+  assert.equal(card.key, 'gone|nyc|E3535CE3-0B12-48E2-82A3-D17000BD39A9');
+  assert.equal(card.kind, 'gone');
+  assert.equal(card.reason, 'gone', 'an existing card kind and reason — nothing new for the phone to learn');
+  assert.equal(card.title, 'Bear Happy Hour');
+  assert.equal(card.source, 'Eagle NYC');
+  assert.equal(card.proof.kind, 'venue-closed');
+  assert.match(card.proof.detail, /Eagle NYC's own listing says "🎄 CLOSED FOR CHRISTMAS EVE \| HAPPY HOLIDAYS" on 2026-12-24/);
+  assert.equal(card.instead.sameNight[0].title, '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS');
+
+  // A part-day closure (a private hire from 10 PM) leaves the 5 PM night alone and raises one at or after it.
+  const partDay = closed({ wholeDay: false, event: { title: 'CLOSED FOR A PRIVATE EVENT', startDate: '2026-12-25T03:00:00.000Z' } });
+  assert.equal(core.buildVenueStatementCandidates(results(partDay), saved, options).candidates.length, 0);
+  const late = { nyc: { events: [w1210Saved({ startDate: '2026-12-25T03:00:00.000Z', endDate: '2026-12-25T07:00:00.000Z' })] } };
+  assert.equal(core.buildVenueStatementCandidates(results(partDay), late, options).candidates.length, 1);
+  // Already carded, an aggregator's "closed" row, a past day: nothing.
+  assert.equal(core.buildVenueStatementCandidates(results(closed()), saved, { ...options, carded: new Set([card.key]) }).candidates.length, 0);
+  assert.equal(core.buildVenueStatementCandidates({ parserResults: [{ name: 'Gathr', config: GATHR, events: [eagleNight], closureNotices: [closed()] }] }, saved, options).candidates.length, 0);
+  assert.equal(core.buildVenueStatementCandidates(results(closed()), saved, { ...options, now: new Date('2026-12-26T12:00:00.000Z') }).candidates.length, 0);
+  // A source that lists several places names no venue for a placeless notice.
+  const promoter = { parserResults: [{ name: 'Promoter', config: { name: 'Promoter', urls: ['https://promoter.example/'] }, events: [eagleNight, { ...eagleNight, bar: 'Rockbar', address: '185 Christopher St, New York, NY 10014' }], closureNotices: [closed()] }] };
+  assert.equal(core.buildVenueStatementCandidates(promoter, saved, options).candidates.length, 0);
+});
+
+test('venue statements: a saved night that only venue-contradicted aggregator copies support becomes a date-moved removal card; one first-party match keeps it off the deck', () => {
+  const core = w1210Core();
+  const savedUnderbear = w1210Saved({ identifier: '5EFD6516-6021-4ABF-BCF4-9351357E86BE', title: 'Underbear Party', startDate: '2026-12-26T03:00:00.000Z', endDate: '2026-12-26T09:00:00.000Z' });
+  savedUnderbear.notes = 'bar: Rockbar NYC\naddress: 185 Christopher St, New York, NY 10014, USA\nwebsite: https://theurbanbear.com';
+  const site = [w1210RockbarNight('UNDERBEAR: Bad Santa', '2026-12-19T03:00:00.000Z'), w1210RockbarNight('GORDITOS', '2026-12-27T03:00:00.000Z')];
+  const copy = w1210Underbear();
+  const parserResults = [{ name: 'Rockbar', config: W1210_ROCKBAR, events: site }, { name: 'Thotyssey', config: W1210_THOTYSSEY, events: [copy] }];
+  w1210Quiet(() => core.reconcileAggregatorPointers([...site, copy], { parserResults, now: new Date('2026-12-10T21:00:00.000Z') }));
+  const merged = { ...copy, _action: 'merge', _existingEvent: { identifier: savedUnderbear.identifier, title: 'Underbear Party' } };
+  const options = { cities: W1210_CITIES, now: new Date('2026-12-10T21:00:00.000Z') };
+  const out = core.buildVenueStatementCandidates({ parserResults, analyzedEvents: [merged] }, { nyc: { events: [savedUnderbear] } }, options);
+  assert.deepEqual(out.summary, { closures: 0, closedNights: 0, otherNights: 1 });
+  const [card] = out.candidates;
+  assert.equal(card.key, 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE');
+  assert.equal(card.reason, 'date-moved');
+  assert.equal(card.source, 'Rockbar');
+  assert.equal(card.proof.kind, 'venue-other-night');
+  assert.match(card.proof.detail, /Rockbar's own calendar lists "UNDERBEAR: Bad Santa" on 2026-12-18 and nothing by that name on 2026-12-25; only Thotyssey names this night/);
+  assert.deepEqual(card.instead.sameTitle.map((row) => row.day), ['2026-12-18']);
+
+  const firstParty = { title: 'Underbear', _action: 'merge', city: 'nyc', _existingEvent: { identifier: savedUnderbear.identifier } };
+  assert.equal(core.buildVenueStatementCandidates({ parserResults, analyzedEvents: [merged, firstParty] }, { nyc: { events: [savedUnderbear] } }, options).candidates.length, 0, 'a first-party record matched it too');
+  assert.equal(core.buildVenueStatementCandidates({ parserResults, analyzedEvents: [merged] }, { nyc: { events: [{ ...savedUnderbear, series: true }] } }, options).candidates.length, 0, 'never a series');
 });

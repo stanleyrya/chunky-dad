@@ -945,7 +945,12 @@ function renderReviewPointerFacts(display = {}) {
         rows.push(`<div class="fact"><span class="fact-k">${escapeHtmlText(unbacked.aggregator || 'aggregator')} says</span><span class="fact-v">${escapeHtmlText(unbacked.day || 'undated')}</span></div>`);
         rows.push(`<div class="fact"><span class="fact-k">points at</span><span class="fact-v">${unbacked.link ? reviewAnchor(unbacked.link, reviewUrlLabel(unbacked.link, 60)) : escapeHtmlText(unbacked.site || '∅')}</span></div>`);
         const sameNight = Array.isArray(unbacked.sameNight) ? unbacked.sameNight : [];
-        if (sameNight.length > 0) {
+        const otherNights = unbacked.kind === 'venue-other-night' && Array.isArray(unbacked.otherNights) ? unbacked.otherNights : [];
+        if (otherNights.length > 0) {
+            // The venue's own calendar lists this party on another night.
+            const describe = (entry) => `${entry.url ? reviewAnchor(entry.url, escapeHtmlText(entry.title || 'event')) : escapeHtmlText(entry.title || 'event')} · ${escapeHtmlText(entry.day || '')}${entry.bar ? ` · ${escapeHtmlText(entry.bar)}` : ''}`;
+            rows.push(`<div class="fact"><span class="fact-k">${escapeHtmlText(unbacked.source || 'the venue')} lists it on</span><span class="fact-v warn">${otherNights.map(describe).join(' · ')} — and nothing by that name on ${escapeHtmlText(unbacked.day || 'that night')}</span></div>`);
+        } else if (sameNight.length > 0) {
             // A same-DAY neighbour hours away is not "that night": a 4pm tea
             // beside a 10pm party. Each entry says its hour and the distance.
             const allClose = sameNight.every((entry) => Number.isFinite(entry.hoursApart) && Math.abs(entry.hoursApart) < 3);
@@ -960,7 +965,7 @@ function renderReviewPointerFacts(display = {}) {
             rows.push(`<div class="fact"><span class="fact-k">that site lists</span><span class="fact-v warn">${escapeHtmlText(`${unbacked.siteEvents} event${unbacked.siteEvents === 1 ? '' : 's'} (read by ${unbacked.source || 'its source'} this run) — none that night`)}</span></div>`);
         }
         const nearest = unbacked.nearest;
-        if (sameNight.length === 0) rows.push(`<div class="fact"><span class="fact-k">nearest there</span><span class="fact-v">${nearest ? `${nearest.url ? reviewAnchor(nearest.url, escapeHtmlText(nearest.title || 'event')) : escapeHtmlText(nearest.title || 'event')} · ${escapeHtmlText(nearest.day || '')}${nearest.bar ? ` · ${escapeHtmlText(nearest.bar)}` : ''}` : '<span class="none">nothing</span>'}</span></div>`);
+        if (sameNight.length === 0 && otherNights.length === 0) rows.push(`<div class="fact"><span class="fact-k">nearest there</span><span class="fact-v">${nearest ? `${nearest.url ? reviewAnchor(nearest.url, escapeHtmlText(nearest.title || 'event')) : escapeHtmlText(nearest.title || 'event')} · ${escapeHtmlText(nearest.day || '')}${nearest.bar ? ` · ${escapeHtmlText(nearest.bar)}` : ''}` : '<span class="none">nothing</span>'}</span></div>`);
     }
     if (reused) {
         rows.push(`<div class="fact"><span class="fact-k">its picture</span><span class="fact-v warn">${reused.image ? reviewAnchor(reused.image, 'the flyer') : 'the flyer'} of ${reused.url ? reviewAnchor(reused.url, escapeHtmlText(reused.title || 'another event')) : escapeHtmlText(reused.title || 'another event')} (${escapeHtmlText(reused.day || 'another night')}, ${escapeHtmlText(reused.source || 'its source')}) — cleared</span></div>`);

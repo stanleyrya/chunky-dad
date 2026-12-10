@@ -998,6 +998,12 @@ function buildReviewDisplayContext(event, payload, core, extras = {}) {
             hoursApart: Number.isFinite(Number(entry.hoursApart)) && entry.hoursApart !== null ? Number(entry.hoursApart) : null
         })),
         claimClock: String(unbacked.claimClock || ''),
+        // 'venue-other-night': the venue's own calendar lists the party on
+        // these nights instead (shared-core findVenueOtherNights).
+        kind: String(unbacked.kind || ''),
+        otherNights: (Array.isArray(unbacked.otherNights) ? unbacked.otherNights : []).filter((entry) => entry && typeof entry === 'object').map((entry) => ({
+            title: String(entry.title || ''), day: String(entry.day || ''), bar: String(entry.bar || ''), url: String(entry.url || '')
+        })),
         nearest: unbacked.nearest && typeof unbacked.nearest === 'object' ? {
             title: String(unbacked.nearest.title || ''),
             day: String(unbacked.nearest.day || ''),

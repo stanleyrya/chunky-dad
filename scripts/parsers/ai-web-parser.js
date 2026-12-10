@@ -1295,6 +1295,10 @@ class AiWebParser {
             // Rows this page's assembly dropped as undated (assessUndatedRow),
             // handed back on the result so SharedCore can show them.
             this.undatedRowDrops = [];
+            // The venue's own "closed" rows (isVenueClosureNoticeTitle): not
+            // events, but a statement about that day — handed back the same
+            // way so SharedCore can hold it against saved nights there.
+            this.closureNoticeDrops = [];
             // The object the CALLER holds. A page is parsed through COPIES of
             // it (a linearized JSON payload, an html-augmented twin, the
             // per-segment spreads), so a page-level determination resolved on
@@ -1772,6 +1776,7 @@ class AiWebParser {
                     const event = structuredEvents[index];
                     if (event && this.isVenueClosureNoticeTitle(event.title)) {
                         console.log(`🚪 CLOSED: "${event.title}" is a closure notice, not an event — dropped`);
+                        this.noteClosureNotice(event, sourceUrl);
                         structuredEvents.splice(index, 1);
                     }
                 }
@@ -1873,6 +1878,7 @@ class AiWebParser {
                     : keptStructuredEvents;
                 return {
                     events: structuredSessionEvents,
+                    closureNoticeDrops: this.closureNoticeDrops,
                     additionalLinks: additionalLinks,
                     discoveredSegments: null,
                     ocrResults: [],
@@ -2118,6 +2124,7 @@ class AiWebParser {
             return {
                 events: foldedEvents,
                 undatedRowDrops: this.undatedRowDrops,
+                closureNoticeDrops: this.closureNoticeDrops,
                 additionalLinks,
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -3607,7 +3614,10 @@ class AiWebParser {
     // calendar widget carries nine such rows (one on a monthly rule) and a
     // real party merged INTO one of them (audit 2026-09-12).
     isVenueClosureNoticeTitle(title) {
-        const text = String(title || '').replace(/&#?[0-9a-z]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+        // A notice often opens on decoration ("🎄 CLOSED FOR CHRISTMAS EVE |
+        // HAPPY HOLIDAYS", eagle-ny.com, run 20261210-103600 — proposed as a
+        // party): what the title SAYS starts at its first letter or digit.
+        const text = String(title || '').replace(/&#?[0-9a-z]+;/gi, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ').trim();
         if (!text) return false;
         // "CLOSED CIRCUIT: a leather party" is a name; "CLOSED FOR …",
         // "CLOSED X-MAS EVE", "Bar closed" are notices.
@@ -3620,6 +3630,36 @@ class AiWebParser {
         // EVENT"). A private party with a name is still a name.
         if (/^(?:a\s+)?private\s+(?:event|party|function|hire|booking)\s*[!.]*$/i.test(text)) return true;
         return false;
+    }
+
+    // Is the closure for the whole day? "CLOSED FOR CHRISTMAS EVE", "Closed
+    // for Labor Day", "Bar closed" say so; a private hire, or a notice that
+    // names an hour ("CLOSED UNTIL 9PM", "closed after 10pm"), covers only
+    // part of it.
+    static isWholeDayClosureTitle(title) {
+        const text = String(title || '').toLowerCase();
+        if (/\bprivate\b|\buntil\b|\btill\b|\bafter\b|\bbefore\b|\bre-?open/.test(text)) return false;
+        return !/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/.test(text);
+    }
+
+    // A venue's own closure row, kept for the caller (parseEvents returns
+    // the list as `closureNoticeDrops`): never an event, but the venue's
+    // statement about that day.
+    noteClosureNotice(event, pageUrl) {
+        if (!event || typeof event !== 'object') return;
+        if (!Array.isArray(this.closureNoticeDrops)) this.closureNoticeDrops = [];
+        const hostMatch = String(pageUrl || event.url || '').match(/^https?:\/\/([^/?#]+)/i);
+        this.closureNoticeDrops.push({
+            title: event.title,
+            startDate: event.startDate,
+            venue: event.bar || '',
+            reason: 'closed: the venue\'s own closure notice',
+            detail: AiWebParser.isWholeDayClosureTitle(event.title) ? 'whole day' : 'part of the day',
+            wholeDay: AiWebParser.isWholeDayClosureTitle(event.title),
+            host: hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, '') : '',
+            sourcePageUrl: String(pageUrl || ''),
+            event: { ...event }
+        });
     }
 
     // One card, two "events": the model split a listing card into the event
@@ -28674,6 +28714,14 @@ TEXT:
         }
         if (title && this.isVenueClosureNoticeTitle(title)) {
             console.log(`🚪 CLOSED: "${title}" is a closure notice, not an event — no event`);
+            this.noteClosureNotice({
+                title,
+                startDate: aiEvent.startDate || aiEvent.date || '',
+                endDate: aiEvent.endDate || '',
+                bar: aiEvent.bar || aiEvent.venue || '',
+                address: aiEvent.address || '',
+                url: aiEvent.url || ''
+            }, htmlData && typeof htmlData.url === 'string' ? htmlData.url : '');
             return null;
         }
         // Restore a title extraction truncated, proven by containment in the
