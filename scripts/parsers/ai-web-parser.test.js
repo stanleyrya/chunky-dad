@@ -26192,12 +26192,30 @@ test('coverage audit: shared card notes claim nothing, and a window opening on a
     <p>Bear Tea</p><p>Sun, Jan 3, 2027</p><p>4:00 PM</p><p>Club Cafe</p><p>Every first Sunday, come early for the tea dance.</p>
   </main></body></html>`;
   const cards = [
-    { lines: ['Alley Bears - Gear Night!', 'Sat, Dec 26, 2026', '9:00 PM', 'Sun, Dec 27, 2026', '12:00 AM', 'The Alley Bar'], html: '' },
+    { lines: ['Alley Bears - Gear Night!', 'Sat, Dec 26, 2026', '9:00 PM', 'Sun, Dec 27, 2026', '12:00 AM', 'The Alley Bar', 'Join us for Alley Bears, our monthly bar Gear night at the Alley Bar, cocktails…'], html: '' },
     { lines: ['Bear Tea', 'Sun, Jan 3, 2027', '4:00 PM', 'Club Cafe', 'Every first Sunday, come early for the tea dance.'], html: '' }
   ];
   lines = withCapturedLogs(() => { covered = parser.coverUnclaimedDatedWindows(tail, cards, sourceUrl); });
   assert.equal(covered.length, 2);
   assert.ok(lines.some(line => line.includes('🧩 CARD TAIL:') && line.includes('Alley Bears - Gear Night!')), `got: ${lines.join(' | ')}`);
+  // The NEXT card can open on the day a card closes on: its name under the date is not the first card's text.
+  const nextDay = tail.replace('Join us for Alley Bears, our monthly bar Gear night at the Alley Bar, cocktails downstairs first and then upstairs to the dance floor.', 'THE MUSCLE MOMMY PAGEANT, A NIGHT OF DRAG AND IRON');
+  lines = withCapturedLogs(() => { covered = parser.coverUnclaimedDatedWindows(nextDay, cards, sourceUrl); });
+  assert.ok(!lines.some(line => line.includes('🧩 CARD TAIL:')), `got: ${lines.join(' | ')}`);
+});
+
+test('a venue’s opening-hours table is not listing text; a "this week" board of cards is', () => {
+  const parser = createParser();
+  const hours = ['Our Calendar', 'Monday', '11:30 AM - 11:00 PM', 'Tuesday', 'Closed All Day', 'Wednesday', 'Thursday', 'Friday', '11:30 AM - 1:00 AM', 'Saturday', 'Sunday', '11:30 AM - 12:00 AM', 'Facebook', 'Instagram'];
+  assert.deepEqual([...parser.findOpeningHoursLineIndexes(hours)].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const board = ['THIS WEEK', 'WEDNESDAY', '10pm-3am', 'Pup Pride', 'THURSDAY', '10pm-3am', 'Bear Night', 'FRIDAY', '10pm-3am', 'Leather Social', 'SATURDAY', '2pm-8pm', 'Tea Dance'];
+  assert.equal(parser.findOpeningHoursLineIndexes(board).size, 0);
+  assert.equal(parser.findOpeningHoursLineIndexes(['Friday', 'Saturday', '10pm-3am', 'Big Party']).size, 0);
+  const html = `<html><body><main><h1>Our Calendar</h1>${hours.slice(1).map(line => `<p>${line}</p>`).join('')}<p>No Events</p></main></body></html>`;
+  let segments;
+  const lines = withCapturedLogs(() => { segments = parser.buildFlatTextMultiEventSegments(html); });
+  assert.ok(!segments.some(segment => segment.lines.some(line => /^(Sunday|Monday|11:30 AM)/.test(line))), JSON.stringify(segments.map(s => s.lines)));
+  assert.ok(lines.some(line => line.includes('🕰️ HOURS:')), `got: ${lines.join(' | ')}`);
 });
 
 test('a record dropped as a button hands its ticket link to the card the button stands under', () => {

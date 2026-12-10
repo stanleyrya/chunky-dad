@@ -5900,14 +5900,22 @@ class AiWebParser {
             // (massbearsandcubs.org/new-dropdown, run 20261210-103600).
             // Asked only when that bare date line is the window's one date
             // and the card states another day before it.
+            // The card must also hold the text under that line (its blurb,
+            // whole or cut short): the next card can open on the same day
+            // (studsf.com/calendar: "DORK" closes on "Fri, Nov 20, 2026",
+            // the day THE MUSCLE MOMMY PAGEANT opens on).
             if (borrowsItsDate && dateKeys.length === 1 && lineKey(lines[0]) === dateKeys[0]
+                && lines.length >= 2
+                && this.collectCardStatedDates([lines[0]]).length > 0
                 && !this.statesListingClockTime(lines[0])) {
-                const owner = structured.find(segment => {
+                const blurbHead = lineKey(lines[1]).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 40);
+                const owner = blurbHead.length < 20 ? null : structured.find(segment => {
                     const ownerKeys = (Array.isArray(segment.lines) ? segment.lines : []).map(lineKey);
                     const at = ownerKeys.indexOf(dateKeys[0]);
                     return at > 0 && ownerKeys.slice(0, at).some((key, index) => key !== dateKeys[0]
                         && this.hasMultiEventDateSignal(segment.lines[index])
-                        && this.collectCardStatedDates([segment.lines[index]]).length > 0);
+                        && this.collectCardStatedDates([segment.lines[index]]).length > 0)
+                        && ownerKeys.some(key => key.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 40) === blurbHead);
                 });
                 if (owner) {
                     console.log(`🧩 CARD TAIL: "${lines[0]}" is the date "${this.deriveSegmentListingTitle(owner) || owner.lines[0]}" closes on, and the text under it is that card's — not a listing of its own`);
@@ -6380,7 +6388,15 @@ class AiWebParser {
             rawSegments.push(closed);
         };
 
+        // A venue's opening-hours table is not listing text (see
+        // findOpeningHoursLineIndexes).
+        const hoursLineIndexes = this.findOpeningHoursLineIndexes(bodyParts);
+        if (hoursLineIndexes.size > 0 && recordStats) {
+            console.log(`🕰️ HOURS: ${hoursLineIndexes.size} line(s) of an opening-hours table ("${bodyParts[Math.min(...hoursLineIndexes)]}" … "${bodyParts[Math.max(...hoursLineIndexes)]}") are not listing text — left out of every window`);
+        }
+
         for (let lineIndex = 0; lineIndex < bodyParts.length; lineIndex++) {
+            if (hoursLineIndexes.has(lineIndex)) continue;
             const line = this.trimToMaxLength(this.normalizeWhitespace(bodyParts[lineIndex]), this.extractionLimits.multiEventLineMaxChars);
             if (!line) continue;
             // Compact event lines (date + event name in one line) can start a new segment
@@ -6623,6 +6639,42 @@ class AiWebParser {
         const arriving = new Set(this.statedDayKeys(dateLine));
         if (arriving.size !== 1) return -1;
         return dated.every(entry => { const stated = this.statedDayKeys(entry); return stated.length > 0 && stated.every(key => arriving.has(key)); }) ? titleIndex : -1;
+    }
+
+    // A venue's opening hours, printed as a table: "Monday / 11:30 AM -
+    // 11:00 PM / Tuesday / Closed All Day / Wednesday / Thursday / Friday
+    // / 11:30 AM - 1:00 AM / Saturday / Sunday / 11:30 AM - 12:00 AM".
+    // Each weekday over a clock range is the shape of a "this week" card
+    // (see findWeekdayTagIndex), so the table became a window, and the
+    // first line after it its event: "Facebook", every Sunday at 11:30
+    // (woofsatlanta.com/calendar, whose page says "No Events"; runs
+    // 20261011 to 20261210). A table differs from a board by what stands
+    // between its days: nothing. Returns the indexes of a run of lines
+    // that are each a bare weekday, a clock or a "closed" note, when the
+    // run names at least four different weekdays and one clock. A board's
+    // card puts a name under its clock, which ends the run at one day.
+    findOpeningHoursLineIndexes(bodyLines) {
+        const lines = (Array.isArray(bodyLines) ? bodyLines : []).map(line => this.normalizeWhitespace(String(line || '')));
+        const found = new Set();
+        const isClosedNote = (line) => /^(?:closed|cerrado|ferm[ée]|geschlossen|chiuso|fechado)(?:\s+\S+){0,2}\.?$/i.test(line);
+        let index = 0;
+        while (index < lines.length) {
+            let end = index;
+            const weekdays = new Set();
+            let clocks = 0;
+            while (end < lines.length) {
+                const line = lines[end];
+                if (this.isBareWeekdayLine(line)) weekdays.add(this.bareWeekdayLineIndex(line));
+                else if (this.isTimeOnlyLineText(line)) clocks++;
+                else if (!isClosedNote(line)) break;
+                end++;
+            }
+            if (weekdays.size >= 4 && clocks >= 1) {
+                for (let at = index; at < end; at++) found.add(at);
+            }
+            index = Math.max(end, index + 1);
+        }
+        return found;
     }
 
     // A day section's FIRST card whose name is no heading element:
