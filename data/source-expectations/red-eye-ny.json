@@ -186,7 +186,7 @@
         "extracted": true
       },
       "bearVerdict": null,
-      "note": "Ticket link is gaytherings.com/events/eve4954176, not the house ticket site. Solo run 2026-12-10: kept as bear on the title; the record's bar came out as the JSON-LD Place name with the street in it (\"Red Eye NY- 355 W 41st Street, NY, NY\") rather than the curated bar name."
+      "note": "Ticket link is gaytherings.com/events/eve4954176, not the house ticket site. Solo run 2026-12-10: kept as bear on the title; the record's bar came out as the JSON-LD Place name with the street in it (\"Red Eye NY- 355 W 41st Street, NY, NY\"); the reader now takes the name before the street (VENUE NAME log line)."
     },
     {
       "id": "slut-bop-merry-fistmas-2026-12-14",
@@ -1049,11 +1049,6 @@
   "openQuestions": [
     {
       "q": "At urlDiscoveryDepth 0 the run still opens each row's ticket page as enrichment (redeyetickets.com, gaytherings.com): about nine extra page reads on other hosts per run. Fine for the two bear nights; whether the non-bear rows need it is an owner call.",
-      "raisedOn": "2026-12-10",
-      "blocking": false
-    },
-    {
-      "q": "A record whose only venue statement is the JSON-LD Place name with the street inside keeps that string as its bar when the AI merge prefers it (Bear It Zine row). A venue's own site naming itself with trailing street text could resolve to the curated bar; not built.",
       "raisedOn": "2026-12-10",
       "blocking": false
     }

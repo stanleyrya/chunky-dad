@@ -26575,3 +26575,31 @@ test('a closure notice behind decoration is still a closure notice, and the venu
   assert.equal(drop.event.startDate, '2026-12-24');
   assert.equal(drop.event.bar, 'Eagle NYC');
 });
+
+// ---------------------------------------------------------------------------
+// NYC venue sources 2026-12-10: a JSON-LD Place whose name carries the street
+
+test('buildEventFromJsonLdNode takes the venue name from a Place name that also carries the street', () => {
+  const parser = createParser();
+  // redeyeny.com/events/ (Themify Event Post), read 2026-12-10: the row's
+  // own JSON-LD, streetAddress empty. The whole string shipped as the bar.
+  const node = {
+    '@context': 'https://schema.org', '@type': 'Event', name: 'Bear It Zine – GO DEEPER Magazine Tour',
+    startDate: '2026-12-13T22:00:00-05:00', endDate: '2026-12-14T02:00:00-05:00',
+    location: { '@type': 'Place', name: 'Red Eye NY- 355 W 41st Street, NY, NY', address: { '@type': 'PostalAddress', streetAddress: '' } }
+  };
+  const event = parser.buildEventFromJsonLdNode(node, 'https://redeyeny.com/events/');
+  assert.equal(event.bar, 'Red Eye NY');
+  assert.equal(event.address, '355 W 41st Street, NY, NY');
+  // The same row's other spelling: a numbered street with no street word.
+  assert.deepEqual(parser.splitVenueNameFromTrailingStreet('Red Eye NY- 355 W 41st, NY, NY'), { name: 'Red Eye NY', street: '355 W 41st, NY, NY' });
+  assert.deepEqual(parser.splitVenueNameFromTrailingStreet('HOLO, 10-90 Wyckoff Ave'), { name: 'HOLO', street: '10-90 Wyckoff Ave' });
+  // A stated address is never replaced by the name's tail.
+  const stated = parser.buildEventFromJsonLdNode({ ...node, location: { '@type': 'Place', name: 'Red Eye NY- 355 W 41st, NY, NY', address: { '@type': 'PostalAddress', streetAddress: '355 West 41st Street', addressLocality: 'New York', addressRegion: 'NY' } } }, 'https://redeyeny.com/events/');
+  assert.equal(stated.bar, 'Red Eye NY');
+  assert.match(stated.address, /^355 West 41st Street/);
+  // Names with numbers, dashes or commas that are not a street stay whole.
+  for (const name of ['Studio 54', 'The Hub @ Eden', 'Club 21 - 100 Years of Jazz', 'Bar X, 3 Floors', 'Pier 17 - Rooftop', 'Stonewall Inn (Second Floor)', '9th Avenue Saloon', 'The 244 Spot']) {
+    assert.equal(parser.splitVenueNameFromTrailingStreet(name), null, name);
+  }
+});
