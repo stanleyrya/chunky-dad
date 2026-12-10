@@ -4594,6 +4594,35 @@ class SharedCore {
         return String(value === null || value === undefined ? '' : value).trim();
     }
 
+    // The zone two records of one event are read in: the first that states
+    // one, else its city's. null when neither says.
+    getArbitrationTimezone(...records) {
+        for (const record of records) {
+            const zone = record && typeof record === 'object' && typeof record.timezone === 'string' ? record.timezone.trim() : '';
+            if (zone) return zone;
+        }
+        for (const record of records) {
+            const zone = record && typeof record === 'object' && record.city ? this.getCityTimezone(record.city) : null;
+            if (zone) return zone;
+        }
+        return null;
+    }
+
+    // A date as the arbitration model should REASON about it: the event's
+    // own wall clock ("2027-02-21 17:00"), never the UTC instant it must
+    // copy. Shown only "2027-02-21T22:00:00.000Z" for a 5 PM start in New
+    // York, the model reasoned about "an event starting at 10 PM" and kept
+    // a 4 AM end (run 20261210-103600, "BLUF NEW YORK"). '' when there is
+    // no zone to read it in.
+    formatArbitrationLocalTime(value, timezone = null) {
+        if (!timezone) return '';
+        const ms = this.toEpochMillis(value);
+        if (ms === null) return '';
+        const day = this.normalizeEventDateLocal(new Date(ms), timezone);
+        const clock = this.formatLocalClockTime(new Date(ms), timezone);
+        return day && clock ? `${day} ${clock}` : '';
+    }
+
     // Cover values that differ only in whitespace are the SAME price: the old
     // formatter spaced the range dash ("$22.10 - $39.98"), the sticker-price
     // formatter doesn't ("$22.10-$39.98"), and that formatting twin burned an
@@ -10076,7 +10105,7 @@ Rules:
     // EVENT line is derived from slot order — identical for swapped inputs —
     // instead of a caller-baked (order-dependent) string. The provenance
     // segment renders only when a side declares `source`.
-    async arbitrateMergeConflicts({ conflicts, labels, aiConfig, httpAdapter, context = null, organizer = '' }) {
+    async arbitrateMergeConflicts({ conflicts, labels, aiConfig, httpAdapter, context = null, organizer = '', timezone = null }) {
         const list = Array.isArray(conflicts) ? conflicts.filter(Boolean) : [];
         if (list.length === 0) return null;
         if (!aiConfig || aiConfig.enabled === false || aiConfig.arbitrateMerges === false) return null;
@@ -10125,6 +10154,33 @@ Rules:
             eventContext = `"${title}" starting ${startDate}${provenance}`;
         }
 
+        // The instants above are UTC; what they mean on the night is the
+        // event's own wall clock (formatArbitrationLocalTime). Listed once,
+        // in slot order, for every date in play — the values to copy stay
+        // the instants.
+        const localTimeLines = [];
+        if (timezone) {
+            const seenInstants = new Set();
+            const note = (value) => {
+                const instant = this.serializeArbitrationValue('startDate', value);
+                const local = this.formatArbitrationLocalTime(value, timezone);
+                if (!instant || !local || seenInstants.has(instant)) return;
+                seenInstants.add(instant);
+                localTimeLines.push(`- ${instant} is ${local}`);
+            };
+            const dateConflicts = sortedConflicts.filter(conflict => conflict.field === 'startDate' || conflict.field === 'endDate');
+            if (dateConflicts.length > 0) {
+                for (const label of [slotOneLabel, slotTwoLabel]) {
+                    const info = context && typeof context === 'object' && context[label] && typeof context[label] === 'object' ? context[label] : {};
+                    note(info.startDate);
+                }
+                for (const conflict of dateConflicts) {
+                    note(conflict.values[slotOneLabel]);
+                    note(conflict.values[slotTwoLabel]);
+                }
+            }
+        }
+
         const prompt = [
             'You are resolving merge conflicts between two records of the SAME event.',
             eventContext ? `EVENT: ${eventContext}` : '',
@@ -10135,6 +10191,9 @@ Rules:
             '',
             'CONFLICTS:',
             ...conflictLines,
+            ...(localTimeLines.length > 0
+                ? ['', `LOCAL TIMES — the date values are UTC instants; on the event's own clock (${timezone}, 24-hour):`, ...localTimeLines, 'Judge start and end times by these local times; still copy the chosen value exactly as given.']
+                : []),
             '',
             'Rules:',
             '- You MUST copy one of the two provided values EXACTLY. Never invent, edit, merge, or reformat a value.',
@@ -11082,9 +11141,18 @@ Rules:
         // Undated-row drops ride with the bear-check drops: one drop list in
         // the results UI, one dropReasons tally per host in the ledger. Their
         // reason ('undated: …') tells them apart.
-        const droppedRows = [...bearDropCollector, ...undatedDropCollector];
+        // …except the venue's own closure notices, which rode the same
+        // channel (reason 'closed: …'): they are no dropped events — nothing
+        // to rescue, nothing an aggregator's copy can lean on — and travel
+        // on their own key for the venue-statement check.
+        const isClosureDrop = (drop) => Boolean(drop && typeof drop === 'object' && /^closed:/.test(String(drop.reason || '')));
+        const closureNotices = undatedDropCollector.filter(isClosureDrop);
+        const droppedRows = [...bearDropCollector, ...undatedDropCollector.filter(drop => !isClosureDrop(drop))];
         if (droppedRows.length > 0) {
             result.bearDroppedEvents = droppedRows;
+        }
+        if (closureNotices.length > 0) {
+            result.closureNotices = closureNotices;
         }
 
         if (discoveryOnly && discoveryTreeCollector) {
@@ -13721,6 +13789,19 @@ Rules:
                             await displayAdapter.logWarn(`SYSTEM: 🚫 NOT READ: configured URL ${url} carries a door that could not be read this run — the source counts as NOT READ, never as empty`);
                         }
                     }
+                }
+                // The venue's own "closed" rows (AiWebParser.noteClosureNotice):
+                // never events, carried with the other drops (reason
+                // 'closed: …') so the venue-statement check can hold them
+                // against saved nights there (buildVenueStatementCandidates).
+                if (undatedDropCollector && parseResult && Array.isArray(parseResult.closureNoticeDrops) && parseResult.closureNoticeDrops.length > 0) {
+                    for (const drop of parseResult.closureNoticeDrops) {
+                        if (!drop || typeof drop !== 'object') continue;
+                        if (!drop.sourcePageUrl) drop.sourcePageUrl = url;
+                        if (drop.event && typeof drop.event === 'object' && !drop.event._sourcePageUrl) drop.event._sourcePageUrl = drop.sourcePageUrl;
+                        undatedDropCollector.push(drop);
+                    }
+                    await displayAdapter.logInfo(`SYSTEM: ${url} → ${parseResult.closureNoticeDrops.length} closure notice(s) set aside (the venue says it is closed): ${parseResult.closureNoticeDrops.map(drop => `"${drop && drop.title || 'Unknown'}"`).join(', ')}`);
                 }
 
                 if (discoveryTreeCollector && segmentCount > 0) {
@@ -21483,18 +21564,353 @@ Rules:
         return fold(a) === fold(b);
     }
 
+    // ── The venue's own calendar outranks an aggregator's cadence ───────
+    // Run 20261210-103600: Rockbar's own calendar lists "UNDERBEAR: Bad
+    // Santa" on Friday Dec 18 (and its earlier editions on third Fridays)
+    // and nothing on Dec 25; Thotyssey lists "Underbear Party at Rockbar"
+    // on every fourth Friday — Dec 25, Jan 22, Feb 26. The site showed the
+    // party on Christmas night. An aggregator's dated row is often a rule
+    // it applies by itself; the venue's calendar is the venue speaking.
+    //
+    // Every first-party source that read cleanly this run, with every
+    // record it listed (kept or dropped by the bear check) and the furthest
+    // night it showed. Same fail-closed reading as the pointer coverage: a
+    // read with crawl errors, an unread configured url or no events states
+    // nothing.
+    buildFirstPartyVenueListings(parserResults) {
+        const listings = [];
+        for (const result of Array.isArray(parserResults) ? parserResults : []) {
+            const config = result && result.config && typeof result.config === 'object' ? result.config : null;
+            if (!config || this.isAggregatorConfig(config)) continue;
+            const events = Array.isArray(result.events) ? result.events.filter(Boolean) : [];
+            if (events.length === 0) continue;
+            if (Array.isArray(result.crawlErrors) && result.crawlErrors.length > 0) continue;
+            if (Array.isArray(result.unreadUrls) && result.unreadUrls.length > 0) continue;
+            const dropped = (Array.isArray(result.bearDroppedEvents) ? result.bearDroppedEvents : [])
+                .map(entry => entry && typeof entry === 'object' ? entry.event : null)
+                .filter(Boolean);
+            const records = [...events, ...dropped].map(record => ({
+                record,
+                day: this.normalizeEventDateLocal(record.startDate, record.timezone || this.getCityTimezone(record.city) || null),
+                shape: this.buildIdentityComparisonShape(record)
+            })).filter(entry => entry.day);
+            if (records.length === 0) continue;
+            const horizonDay = records.reduce((furthest, entry) => (entry.day > furthest ? entry.day : furthest), '');
+            const floorDay = records.reduce((earliest, entry) => (entry.day < earliest ? entry.day : earliest), horizonDay);
+            const hosts = SharedCore.sourceLedgerParserHosts(result);
+            listings.push({ source: String(config.name || result.name || ''), host: hosts.primary, records, floorDay, horizonDay, siteEvents: events.length });
+        }
+        return listings;
+    }
+
+    // The words that NAME a party: the title up to its first separator
+    // ("UNDERBEAR: Bad Santa" → underbear), without filler and generic
+    // event words ("Underbear Party" → underbear). `whole` reads the whole
+    // title instead.
+    getPartyNameWords(title, whole = false) {
+        const generic = new Set(['the', 'and', 'with', 'for', 'at', 'of', 'in', 'on', 'by', 'to', 'party', 'night', 'nights', 'event', 'events', 'presents', 'nyc']);
+        let text = this.decodeBasicHtmlEntities(String(title || '')).toLowerCase();
+        if (!whole) {
+            const head = text.split(/\s*[:|\u2013\u2014\u2022]\s*|\s+-\s+/)[0];
+            if (head && /[a-z0-9]/.test(head)) text = head;
+        }
+        return text.replace(/[^a-z0-9]+/g, ' ').split(' ').filter(word => word && !generic.has(word) && !/^\d+$/.test(word));
+    }
+
+    // One party under two wordings: the same name words, or one side's
+    // name opening the other's whole title ("underbear" ← "UNDERBEAR BAD
+    // SANTA") when that name is long enough to be a name (two words, or
+    // one of 8+ letters — "leather" opening "Leather & Lace" names nothing).
+    arePartyNamesTheSame(titleA, titleB) {
+        const a = this.getPartyNameWords(titleA);
+        const b = this.getPartyNameWords(titleB);
+        if (a.length === 0 || b.length === 0) return false;
+        if (a.join(' ') === b.join(' ')) return true;
+        const opens = (name, otherTitle) => {
+            if (name.length < 2 && name.join('').length < 8) return false;
+            const whole = this.getPartyNameWords(otherTitle, true);
+            return whole.length >= name.length && name.every((word, index) => whole[index] === word);
+        };
+        return opens(a, titleB) || opens(b, titleA);
+    }
+
+    // A title without the tail that only says where ("Underbear Party at
+    // Rockbar" at Rockbar NYC → "Underbear Party").
+    getPartyTitleWithoutVenue(record) {
+        const title = String((record && (record.title || record.name)) || '');
+        const bar = String((record && record.bar) || '').trim();
+        return title && bar ? this.stripVenueSuffixFromTitle(title, bar) : title;
+    }
+
+    // The nights a first-party source lists this aggregator record's party
+    // on, at the same place, INSTEAD of the record's own night — or null.
+    // All of: the source lists the party (arePartyNamesTheSame) at the same
+    // place (positive agreement, no contradicting place evidence) on
+    // another night of the same calendar month or within a week; it lists
+    // no such night on the record's own day; and its listing covers that
+    // day — from the first night it shows to the last (a feed that drops
+    // what is over, or stops before the night, says nothing about it). A
+    // night already past is nobody's question.
+    findVenueOtherNights(record, listings, options = {}) {
+        if (!record || !this.isAggregatorRecord(record) || !Array.isArray(listings) || listings.length === 0) return null;
+        const shape = this.buildIdentityComparisonShape(record);
+        if (!(shape.bar || shape.address)) return null;
+        const day = this.normalizeEventDateLocal(record.startDate, shape.timezone || null);
+        if (!day) return null;
+        const dayMs = Date.parse(`${day}T12:00:00Z`);
+        const nowMs = options.now instanceof Date ? options.now.getTime() : (Number.isFinite(options.now) ? options.now : Date.now());
+        const today = this.normalizeEventDateLocal(new Date(nowMs), shape.timezone || null);
+        if (today && day < today) return null;
+        const ownTitle = this.getPartyTitleWithoutVenue(record);
+        for (const listing of listings) {
+            if (!listing.horizonDay || listing.horizonDay < day || !listing.floorDay || listing.floorDay > day) continue;
+            const sameParty = listing.records.filter(entry => (entry.shape.bar || entry.shape.address)
+                && this.arePartyNamesTheSame(ownTitle, this.getPartyTitleWithoutVenue(entry.record))
+                && this.areIdentityPlacesSimilar(shape, entry.shape)
+                && !this.haveContradictingPlaceEvidence(shape, entry.shape, record, entry.record));
+            if (sameParty.length === 0 || sameParty.some(entry => entry.day === day)) continue;
+            const near = sameParty.filter(entry => entry.day.slice(0, 7) === day.slice(0, 7)
+                || Math.abs(Date.parse(`${entry.day}T12:00:00Z`) - dayMs) <= 7 * 24 * 60 * 60 * 1000);
+            if (near.length === 0) continue;
+            const seen = new Set();
+            const nights = near.sort((a, b) => a.day.localeCompare(b.day)).filter(entry => !seen.has(entry.day) && seen.add(entry.day)).map(entry => ({
+                title: String(entry.record.title || ''),
+                startDate: entry.record.startDate instanceof Date ? entry.record.startDate.toISOString() : String(entry.record.startDate || ''),
+                day: entry.day,
+                bar: String(entry.record.bar || ''),
+                url: String(entry.record.url || entry.record.website || '')
+            }));
+            return { source: listing.source, host: listing.host, horizonDay: listing.horizonDay, siteEvents: listing.siteEvents, nights };
+        }
+        return null;
+    }
+
+    // ── What the venue itself says about a saved night ──────────────────
+    // Two statements a first-party source makes that the gone-from-source
+    // check cannot hear, because the saved night's links point elsewhere
+    // (an aggregator-born record links the promoter, or nothing):
+    //   • CLOSED: the venue's own row says it is closed that day
+    //     (parserResults[].closureNotices — eagle-ny.com's "🎄 CLOSED FOR
+    //     CHRISTMAS EVE" while the saved "Bear Happy Hour" stood on Dec 24,
+    //     run 20261210-103600). Every saved single night at that place that
+    //     day is raised; a part-day closure (a private hire, a stated hour)
+    //     only raises the nights starting at or after it.
+    //   • ANOTHER NIGHT: every record of this run that matched the saved
+    //     night is an aggregator's copy the venue's own calendar contradicts
+    //     (reconcileAggregatorPointers, kind 'venue-other-night').
+    // Both come out as ordinary gone cards (kind 'gone', reason 'gone' /
+    // 'date-moved') with the venue's statement as their proof: the owner
+    // decides, and the phone's existing approved-removal path does the rest.
+    // No streak: the proof is this run's positive read, not an absence.
+    // Series occurrences are never raised. `options.carded`: keys that
+    // already have a card.
+    buildVenueStatementCandidates(results, savedByCity, options = {}) {
+        const run = results && typeof results === 'object' ? results : {};
+        const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+        const nowIso = now.toISOString();
+        const todayKey = nowIso.slice(0, 10);
+        const cityConfigs = options.cities && typeof options.cities === 'object' ? options.cities : (this.cities || {});
+        const carded = options.carded instanceof Set ? options.carded : new Set();
+        const parserResults = Array.isArray(run.parserResults) ? run.parserResults : [];
+        const analyzedEvents = Array.isArray(run.analyzedEvents) ? run.analyzedEvents : [];
+        const cities = savedByCity && typeof savedByCity === 'object' ? savedByCity : {};
+        const summary = { closures: 0, closedNights: 0, otherNights: 0 };
+        const candidates = [];
+        const iso = (value) => {
+            const ms = SharedCore.toEpochMillis(value);
+            return ms === null ? null : new Date(ms).toISOString();
+        };
+        const fold = (value) => String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
+        const savedOf = (city) => {
+            const entry = cities[city];
+            return Array.isArray(entry) ? entry : (entry && Array.isArray(entry.events) ? entry.events : []);
+        };
+        const zoneOf = (city) => (cityConfigs[city] && cityConfigs[city].timezone) || (cities[city] && cities[city].timezone) || '';
+        const card = (city, record, extra) => {
+            const identifier = String(record.identifier || '').trim();
+            const uid = String(record.uid || '').trim() || SharedCore.savedEventUid(identifier);
+            const key = `gone|${city}|${uid}`;
+            if (!uid || carded.has(key) || candidates.some(candidate => candidate.key === key)) return null;
+            const notes = typeof record.notes === 'string' ? record.notes : '';
+            const fields = notes ? this.parseNotesIntoFields(notes) : {};
+            const candidate = Object.assign({
+                key,
+                kind: 'gone',
+                reason: 'gone',
+                duplicateOf: null,
+                city,
+                uid,
+                identifier,
+                title: String(record.title || ''),
+                startDate: iso(record.startDate),
+                endDate: iso(record.endDate),
+                timezone: zoneOf(city),
+                isAllDay: record.isAllDay === true,
+                bar: String(fields.bar || ''),
+                address: String(fields.address || ''),
+                location: String(record.location || ''),
+                url: String(fields.website || record.url || ''),
+                ticketUrl: String(fields.ticketUrl || ''),
+                image: String(fields.image || ''),
+                cover: String(fields.cover || ''),
+                description: String(fields.description || '').slice(0, 400),
+                link: '',
+                misses: 1,
+                firstMiss: nowIso,
+                deepCheck: null,
+                instead: { sameNight: [], sameTitle: [] }
+            }, extra);
+            candidates.push(candidate);
+            return candidate;
+        };
+        const savedShape = (record) => {
+            const fields = typeof record.notes === 'string' && record.notes ? this.parseNotesIntoFields(record.notes) : {};
+            return this.buildIdentityComparisonShape({ title: record.title, startDate: record.startDate, bar: fields.bar, address: fields.address, location: record.location, notes: record.notes });
+        };
+        const isSeries = (record) => record.series === true || Boolean(record.recurrence) || Boolean(record.recurrenceRule);
+
+        // CLOSED.
+        for (const parser of parserResults) {
+            const config = parser && parser.config && typeof parser.config === 'object' ? parser.config : null;
+            const notices = parser && Array.isArray(parser.closureNotices) ? parser.closureNotices : [];
+            if (!config || this.isAggregatorConfig(config) || notices.length === 0) continue;
+            const source = String(config.name || parser.name || '');
+            const hosts = SharedCore.sourceLedgerParserHosts(parser);
+            // The venue a notice with no place of its own speaks for: the
+            // one place every placed record of this source shares. A source
+            // listing several places (a promoter) names none.
+            const placed = (Array.isArray(parser.events) ? parser.events : []).filter(event => event && (event.bar || event.address));
+            const firstShape = placed.length > 0 ? this.buildIdentityComparisonShape(placed[0]) : null;
+            const soleVenue = firstShape && placed.every(event => this.areIdentityPlacesSimilar(firstShape, this.buildIdentityComparisonShape(event))) ? placed[0] : null;
+            for (const notice of notices) {
+                const row = notice && notice.event && typeof notice.event === 'object' ? notice.event : null;
+                if (!row) continue;
+                const place = (row.bar || row.address) ? row : soleVenue;
+                if (!place) continue;
+                const city = String(row.city || place.city || (soleVenue && soleVenue.city) || '').trim().toLowerCase();
+                const zone = row.timezone || place.timezone || this.getCityTimezone(city) || zoneOf(city) || null;
+                const rawStart = typeof row.startDate === 'string' ? row.startDate.trim() : '';
+                const day = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : this.normalizeEventDateLocal(row.startDate, zone);
+                if (!day || day < todayKey) continue;
+                summary.closures += 1;
+                const startMs = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? null : SharedCore.toEpochMillis(row.startDate);
+                const wholeDay = notice.wholeDay !== false;
+                const placeShape = this.buildIdentityComparisonShape({ bar: place.bar, address: place.address, location: place.location, city });
+                for (const savedCity of Object.keys(cities)) {
+                    if (city && savedCity !== city) continue;
+                    for (const record of savedOf(savedCity)) {
+                        if (!record || typeof record !== 'object' || isSeries(record)) continue;
+                        if (SharedCore.sourceLedgerLocalDay(record.startDate, zoneOf(savedCity)) !== day) continue;
+                        // The saved record that IS the notice is no night to raise.
+                        if (fold(record.title) === fold(row.title)) continue;
+                        const shape = savedShape(record);
+                        if (!(shape.bar || shape.address) || !this.areIdentityPlacesSimilar(placeShape, shape)
+                            || this.haveContradictingPlaceEvidence(placeShape, shape)) continue;
+                        const savedMs = SharedCore.toEpochMillis(record.startDate);
+                        if (!wholeDay && startMs !== null && savedMs !== null && savedMs < startMs) continue;
+                        const made = card(savedCity, record, {
+                            reason: 'gone',
+                            site: hosts.primary,
+                            host: hosts.primary,
+                            source,
+                            siteEvents: Array.isArray(parser.events) ? parser.events.length : 0,
+                            horizonDay: '',
+                            proof: { kind: 'venue-closed', detail: `${source}'s own listing says "${String(row.title || '').trim()}" on ${day}${wholeDay ? '' : ' (part of the day)'} — the venue is closed` },
+                            instead: { sameNight: [{ title: String(row.title || ''), startDate: startMs === null ? null : iso(row.startDate), day, bar: String(place.bar || ''), url: String(row.url || row.website || ''), samePlace: true, titleOverlap: 0, similar: false, dropped: false }], sameTitle: [] }
+                        });
+                        if (made) summary.closedNights += 1;
+                    }
+                }
+            }
+        }
+
+        // ANOTHER NIGHT.
+        const bySavedUid = new Map();
+        for (const event of analyzedEvents) {
+            const existing = event && event._existingEvent && typeof event._existingEvent === 'object' ? event._existingEvent : null;
+            const uid = existing ? SharedCore.savedEventUid(String(existing.identifier || '')) || String(existing.identifier || '') : '';
+            if (!uid) continue;
+            if (!bySavedUid.has(uid)) bySavedUid.set(uid, []);
+            bySavedUid.get(uid).push(event);
+        }
+        for (const [uid, matches] of bySavedUid) {
+            const stamps = matches.map(event => (event._aggregatorUnbackedWithheld && typeof event._aggregatorUnbackedWithheld === 'object'
+                && event._aggregatorUnbackedWithheld.kind === 'venue-other-night' ? event._aggregatorUnbackedWithheld : null));
+            if (stamps.length === 0 || stamps.some(stamp => !stamp)) continue;
+            const stamp = stamps[0];
+            const city = String(matches[0].city || '').trim().toLowerCase();
+            const record = savedOf(city).find(saved => saved && (String(saved.uid || '').trim() || SharedCore.savedEventUid(String(saved.identifier || ''))) === uid);
+            if (!record || isSeries(record)) continue;
+            const day = SharedCore.sourceLedgerLocalDay(record.startDate, zoneOf(city));
+            if (!day || day < todayKey) continue;
+            const nights = Array.isArray(stamp.otherNights) ? stamp.otherNights : [];
+            const made = card(city, record, {
+                reason: 'date-moved',
+                site: String(stamp.site || ''),
+                host: String(stamp.site || ''),
+                source: String(stamp.source || ''),
+                siteEvents: Number(stamp.siteEvents) || 0,
+                horizonDay: String(stamp.horizonDay || ''),
+                proof: { kind: 'venue-other-night', detail: `${stamp.source}'s own calendar lists ${nights.map(night => `"${night.title}" on ${night.day}`).join(', ')} and nothing by that name on ${day}; only ${[...new Set(stamps.map(item => item.aggregator))].join(' and ')} name${stamps.length === 1 ? 's' : ''} this night` },
+                instead: { sameNight: [], sameTitle: nights.map(night => ({ title: night.title, startDate: night.startDate, day: night.day, bar: night.bar, url: night.url, samePlace: true, titleOverlap: 1, similar: true, dropped: false })) }
+            });
+            if (made) summary.otherNights += 1;
+        }
+        return { candidates, summary };
+    }
+
     reconcileAggregatorPointers(events, results = {}) {
         const list = Array.isArray(events) ? events.filter(event => event && typeof event === 'object') : [];
-        const summary = { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0 };
+        const summary = { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 };
         if (list.length === 0) return summary;
         const coverage = this.buildFirstPartySiteCoverage(results && results.parserResults);
+        const venueListings = this.buildFirstPartyVenueListings(results && results.parserResults);
         const firstPartyImages = this.indexFirstPartyImages(list);
         for (const event of list) {
             if (!this.isAggregatorRecord(event)) continue;
             const aggregator = String((event._parserConfig && event._parserConfig.name) || 'an aggregator');
             if (this.clearReusedAggregatorImage(event, firstPartyImages, aggregator)) summary.imagesCleared++;
-            if (coverage.size === 0) continue;
-            const target = this.getAggregatorPointerTarget(event, coverage);
+            // The venue's own calendar, read this run, lists this party on
+            // another night of the same period and not on this one
+            // (findVenueOtherNights): the aggregator's night is a guess the
+            // venue does not back. Withheld from every automatic write. A
+            // NEW night goes to the deck with both sides' facts, like every
+            // unbacked copy (a venue's ticket feed may simply not carry a
+            // free regular night); a copy that matched a SAVED night raises
+            // no card of its own (buildAnalyzedCalendarEvent) — the saved
+            // night only it supports is raised by
+            // buildVenueStatementCandidates. The site the copy itself
+            // points at is left to the pointer rules below, which show the
+            // owner both sides.
+            const target = coverage.size > 0 ? this.getAggregatorPointerTarget(event, coverage) : null;
+            const elsewhere = this.findVenueOtherNights(event, venueListings.filter(listing => !target || listing.source !== target.source), { now: results && results.now });
+            if (elsewhere) {
+                const eventDay = this.normalizeEventDateLocal(event.startDate, event.timezone || null);
+                const nights = elsewhere.nights.map(night => `"${night.title}" on ${night.day}`).join(', ');
+                event._aggregatorUnbackedWithheld = {
+                    kind: 'venue-other-night',
+                    aggregator,
+                    site: elsewhere.host,
+                    source: elsewhere.source,
+                    link: '',
+                    siteEvents: elsewhere.siteEvents,
+                    horizonDay: elsewhere.horizonDay,
+                    day: eventDay,
+                    claim: {
+                        title: String(event.title || ''),
+                        startDate: event.startDate instanceof Date ? event.startDate.toISOString() : String(event.startDate || ''),
+                        bar: String(event.bar || '')
+                    },
+                    sameNight: [],
+                    claimClock: this.formatLocalClockTime(event.startDate, event.timezone || null),
+                    nearest: elsewhere.nights[0],
+                    otherNights: elsewhere.nights,
+                    reason: `${elsewhere.source}'s own calendar lists ${nights} at the same place and nothing by that name on ${eventDay} (it lists through ${elsewhere.horizonDay}) — only ${aggregator} names this night`
+                };
+                console.log(`🧭📆 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${eventDay}) — ${elsewhere.source}'s own calendar lists ${nights} at the same place and nothing by that name that night (it lists through ${elsewhere.horizonDay}). The venue's night stands; this copy is withheld from every automatic write.`);
+                summary.venueOtherNight++;
+                continue;
+            }
             if (!target) continue;
             const day = this.normalizeEventDateLocal(event.startDate, event.timezone || null);
             if (!day) continue;
@@ -22343,6 +22759,7 @@ Rules:
                         existing: { title: existingEvent.title, startDate: existingEvent.startDate, source: existingEvent.source || 'unknown' },
                         incoming: { title: newEvent.title, startDate: newEvent.startDate, source: newEvent.source || 'unknown' }
                     },
+                    timezone: this.getArbitrationTimezone(newEvent, existingEvent),
                     organizer: this.getKnownOrganizer(newEvent, existingEvent)
                 });
             } catch (error) {
@@ -22858,6 +23275,20 @@ Rules:
             && this.isDefaultShapedEnd(calendarObject.startDate, calendarObject.endDate)
             && scrapedEndMs !== calendarEndMs;
 
+        // SLOT TAKEOVER, the end: the slot the taker inherits is where the
+        // night is and when it STARTS. How long the taking party runs is its
+        // own fact: Eagle NYC's "BLUF NEW YORK" (5–8 PM, stated by the bar's
+        // feed) took the weekly Beer Blast's slot and was left running until
+        // 4 AM, the beer blast's stored end, because the two ends went to
+        // arbitration as a conflict (run 20261210-103600). A stated end on
+        // the taking party always stands; with none stated the saved end
+        // stays, as before.
+        const slotTakerStatesEnd = Boolean(options && options.slotTakeover)
+            && !keepCalendarEndOverDegenerateScrape
+            && newEvent._endDateDefaulted !== true
+            && scrapedEndMs !== null && scrapedStartMs !== null && scrapedEndMs > scrapedStartMs
+            && calendarEndMs !== null && scrapedEndMs !== calendarEndMs;
+
         const scrapedIsAggregator = this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent);
         const aggregatorKeptFields = [];
         const aggregatorLinkBlanksKept = [];
@@ -22889,6 +23320,21 @@ Rules:
 
             if (fieldName === 'endDate' && keepCalendarEndOverDegenerateScrape) {
                 mergedObject[fieldName] = calendarValue;
+                continue;
+            }
+
+            if (fieldName === 'endDate' && slotTakerStatesEnd) {
+                mergedObject[fieldName] = scraperValue;
+                clobberedFields.push(fieldName);
+                console.log(`🪑🕓 SLOT: "${mergeTitle}" keeps its own stated end — the saved night it replaces ran to another hour, and only the slot's start is inherited`);
+                aiDecisionRecords.push({
+                    field: fieldName,
+                    existingValue: calendarValue,
+                    newValue: scraperValue,
+                    chosenValue: scraperValue,
+                    reason: 'slot takeover — the taking party keeps its own stated end',
+                    source: 'deterministic'
+                });
                 continue;
             }
 
@@ -23364,6 +23810,7 @@ Rules:
                         calendar: { title: calendarObject.title, startDate: calendarObject.startDate },
                         scraped: { title: scraperObject.title, startDate: scraperObject.startDate }
                     },
+                    timezone: this.getArbitrationTimezone(scraperObject, calendarObject, newEvent),
                     organizer: this.getKnownOrganizer(scraperObject, calendarObject)
                 });
             } catch (error) {
@@ -30174,6 +30621,16 @@ Rules:
             if (analysis.action === 'merge' && analysis.existingEvent) {
                 // Create final merged event that represents exactly what will be saved
                 analyzedEvent = await this.createFinalEventObject(analysis.existingEvent, event, { httpAdapter: calendarAdapter, globalConfig: config, slotTakeover: analysis.slotTakeover || null });
+                // The merged record is a new object and parse-time stamps
+                // do not ride onto it. One must: an aggregator's copy the
+                // venue's own calendar contradicts (reconcileAggregatorPointers,
+                // kind 'venue-other-night') that matched a SAVED night is
+                // how buildVenueStatementCandidates learns that the saved
+                // night has no other support.
+                if (event._aggregatorUnbackedWithheld && typeof event._aggregatorUnbackedWithheld === 'object'
+                    && event._aggregatorUnbackedWithheld.kind === 'venue-other-night') {
+                    analyzedEvent._aggregatorUnbackedWithheld = JSON.parse(JSON.stringify(event._aggregatorUnbackedWithheld));
+                }
                 
                 // Calculate merge diff for display purposes
                 analyzedEvent._mergeDiffBaselineNotes = analysis.existingEvent.notes || '';
@@ -30995,6 +31452,13 @@ Rules:
                 // over is nothing the owner can act on.
                 const pointer = analyzedEvent._aggregatorUnbackedWithheld && typeof analyzedEvent._aggregatorUnbackedWithheld === 'object'
                     ? analyzedEvent._aggregatorUnbackedWithheld : null;
+                // …and a copy the venue's own calendar contradicts
+                // (kind 'venue-other-night') that matched a SAVED night
+                // changes nothing by itself: the saved night gets the
+                // removal card, this record gets none.
+                if (pointer && !pointer.noCard && pointer.kind === 'venue-other-night' && analyzedEvent._action !== 'new') {
+                    pointer.noCard = 'the saved night it matched is on the deck by itself';
+                }
                 if (pointer && !pointer.noCard && this.isEventSpanFullyPast(analyzedEvent, Date.now())) {
                     pointer.noCard = 'the night is already over';
                     console.log(`🧭 AGGREGATOR: "${analyzedEvent.title || 'Unknown'}" (${pointer.aggregator || 'an aggregator'}, ${pointer.day || 'undated'}) points at ${pointer.site || 'a site'} for a night that is already over — still withheld, no deck card`);
@@ -31783,6 +32247,23 @@ Rules:
             // saved rarer party (withheld, never a duplicate beside it).
             const slotHost = SharedCore.isRecurringSeriesEvent(event) ? null : this.findSlotHost(event, timeConflicts);
             const precedence = slotHost ? this.getSlotPrecedence(event, slotHost) : null;
+            // AN AGGREGATOR NEVER TAKES A SAVED NIGHT'S SLOT. Taking the
+            // slot sheds every field of the saved party (createFinalEventObject,
+            // SLOT_TAKEOVER_KEPT_FIELDS), so the "an aggregator only fills
+            // blanks" guard found nothing but blanks: Gathr's "Thursday at
+            // Animal" would have renamed the saved "Bears Are Animals",
+            // dropped its own link and moved its end from 10 PM to 3 AM (run
+            // 20261210-103600). An aggregator's label for a night is not a
+            // rarer party; its record yields, whatever cadence it states.
+            if (precedence && precedence.winner === event && this.isAggregatorRecord(event)) {
+                const aggregatorName = String((event._parserConfig && event._parserConfig.name) || 'an aggregator');
+                console.log(`🪑🧭 SLOT: "${event.title || 'Unknown'}" (${aggregatorName}, ${precedence.winnerCadence}) sits in the slot of the saved ${precedence.loserCadence} night "${slotHost.title || slotHost.name || 'Unknown'}" — an aggregator's record never takes a saved night's slot; the saved night stands and this copy is withheld`);
+                return finalize({
+                    action: 'new',
+                    reason: 'Overlapping event with different title/venue',
+                    slotYield: { to: String(slotHost.title || slotHost.name || ''), toCadence: precedence.loserCadence, cadence: precedence.winnerCadence, source: 'calendar', aggregator: aggregatorName }
+                });
+            }
             if (precedence && precedence.winner === event) {
                 return finalize({
                     action: 'merge',
@@ -32684,7 +33165,11 @@ Rules:
                 // party never shipped. Across two sources the brand still
                 // relates a pair, exactly as before.
                 || (this.recordsShareEventBrand(newEvent, existingEvent) && !this.recordsShareSourcePage(newEvent, existingEvent))
-                || this.recordsShareImageFile(newEvent, existingEvent))) {
+                || this.recordsShareImageFile(newEvent, existingEvent)
+                // An aggregator's copy words the night its own way; a
+                // two-word phrase both names carry relates the pair
+                // (aggregatorCopySharesNamePhrase).
+                || this.aggregatorCopySharesNamePhrase(newEvent, existingEvent))) {
             return 'place-exact-start';
         }
         // A PROMOTER's programme row with no place beside the venue's own
@@ -33311,6 +33796,45 @@ Rules:
             return prev[y.length] <= max;
         };
         return a.some(x => b.some(y => x === y || (x.length >= 6 && y.length >= 6 && within(x, y, 1))));
+    }
+
+    // ONE NIGHT, AN AGGREGATOR'S WORDING. namesHaveAffinity asks for a shared
+    // word of five letters or more, and short party names have none: the
+    // Lodge's own "Bear Party + Bear Milk", Thotyssey's "The Bear Party &
+    // Bear Milk Holiday Mixxer" and Gathr's "Bear Milk x The Bear Party |
+    // Round 2" — one door, one 6 PM, three records, nothing folded (run
+    // 20261210-103600). When at least one side is an aggregator's copy
+    // (names are what an aggregator rewords; it never wins a field), two
+    // consecutive name words both sides carry, in the same order, relate
+    // the pair: "bear milk", "bear party". A phrase made only of generic
+    // event words ("dance party", "happy hour") relates nothing, and the
+    // caller has already required one slot, one place and no contradicting
+    // place evidence. Two first-party records never reach this.
+    aggregatorCopySharesNamePhrase(eventA, eventB) {
+        if (!this.isAggregatorRecord(eventA) && !this.isAggregatorRecord(eventB)) return false;
+        const generic = new Set(['party', 'night', 'nights', 'weekend', 'event', 'events', 'presents', 'annual', 'live', 'show', 'club',
+            'friday', 'saturday', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'tickets', 'dance', 'social', 'happy', 'hour',
+            'holiday', 'special', 'edition', 'every', 'weekly', 'monthly', 'tonight', 'drag', 'queer', 'beer']);
+        const filler = new Set(['the', 'and', 'with', 'for', 'at', 'of', 'in', 'on', 'by', 'to', 'la', 'el', 'de']);
+        const phrases = (event) => {
+            const name = [event && event.title, event && event.name].find(value => typeof value === 'string' && value.trim());
+            if (!name) return new Set();
+            const words = this.decodeBasicHtmlEntities(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ')
+                .filter(word => word.length >= 2 && !filler.has(word) && !/^\d+$/.test(word));
+            const out = new Set();
+            for (let index = 0; index + 1 < words.length; index++) {
+                const first = words[index];
+                const second = words[index + 1];
+                if (first === second || first.length + second.length < 8) continue;
+                if (generic.has(first) && generic.has(second)) continue;
+                out.add(`${first} ${second}`);
+            }
+            return out;
+        };
+        const a = phrases(eventA);
+        if (a.size === 0) return false;
+        const b = phrases(eventB);
+        return [...a].some(phrase => b.has(phrase));
     }
 
     // TRUE when both street lines (the first comma segment, diacritics

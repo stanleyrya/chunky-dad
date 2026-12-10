@@ -19,7 +19,9 @@ Point it at the worktree that holds the new rule. It prints three tables: title-
 
 A bear-check rule (keyword tier, poster rule: anything that changes a keep or a drop) has its own script, `scripts/replay-bear-tier.js <base checkout> <branch checkout> <outDir> [N]`: it runs both checkouts' bear check over every kept and dropped record, with the owner's verdict store and the cached AI answers, and writes one row per record whose decision differs.
 
-For a rule that is none of those, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
+`scripts/replay-aggregator-rules.js <base-repo> <new-repo> [--runs N]` replays the aggregator rules the same way, old tree against new: titles newly read as closure notices, record pairs the fold now joins (or no longer joins), aggregator copies the venue's own calendar lists on another night, and aggregator slot takeovers.
+
+For a rule that is not one of those two, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after
 When the rule changes what the crawl follows, compare two runs — the last one before and the first one after — per parser: upcoming titles lost and gained. A title that vanishes from every run after the change, while its page still passes the validator, is normal drift; one whose page the rule now refuses is a loss. The 2026-10-20 check of this kind is in the session's memory under `crawl-junk-2026-10-18`.

@@ -26539,3 +26539,39 @@ test('an edition count waits for the name it counts; a link label answered for t
   const twoDoors = { html: `${html}<a href="https://tickets.example/e/other">GET TIX HERE NOW</a>`, url: 'https://party.example/' };
   assert.equal(parser.findSoleAnchorWithLabel(twoDoors, 'GET TIX HERE NOW'), '');
 });
+
+test('a closure notice behind decoration is still a closure notice, and the venue\'s statement is handed back instead of lost (eagle-ny.com, run 20261210-103600)', () => {
+  const parser = createParser();
+  for (const title of ['🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', '** Closed for Labor Day **', '🚫 CLOSED', '— We will reopen Tuesday']) {
+    assert.equal(parser.isVenueClosureNoticeTitle(title), true, title);
+  }
+  for (const title of ['🎄 CLOSED CIRCUIT: a leather party', '🐻 BEAR HAPPY HOUR | NO COVER', '🎄 Christmas Eve: open till close', '🍺']) {
+    assert.equal(parser.isVenueClosureNoticeTitle(title), false, title);
+  }
+  const AiWebParser = parser.constructor;
+  assert.equal(AiWebParser.isWholeDayClosureTitle('🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS'), true);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('Bar closed'), true);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('CLOSED FOR A PRIVATE EVENT'), false, 'a private hire covers part of the day');
+  assert.equal(AiWebParser.isWholeDayClosureTitle('CLOSED UNTIL 9PM'), false);
+  assert.equal(AiWebParser.isWholeDayClosureTitle('PRIVATE EVENT'), false);
+
+  parser.closureNoticeDrops = [];
+  const logs = [];
+  const original = console.log;
+  console.log = (line) => logs.push(String(line));
+  let event;
+  try {
+    event = parser.normalizeAiEvent({ title: '🎄 CLOSED FOR CHRISTMAS EVE | HAPPY HOLIDAYS', startDate: '2026-12-24', bar: 'Eagle NYC' }, {}, { html: '', url: 'https://venue.example/calendar' });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(event, null, 'never an event');
+  assert.ok(logs.some((line) => /🚪 CLOSED: "🎄 CLOSED FOR CHRISTMAS EVE \| HAPPY HOLIDAYS" is a closure notice/.test(line)));
+  assert.equal(parser.closureNoticeDrops.length, 1);
+  const [drop] = parser.closureNoticeDrops;
+  assert.equal(drop.reason, 'closed: the venue\'s own closure notice');
+  assert.equal(drop.wholeDay, true);
+  assert.equal(drop.host, 'venue.example');
+  assert.equal(drop.event.startDate, '2026-12-24');
+  assert.equal(drop.event.bar, 'Eagle NYC');
+});
