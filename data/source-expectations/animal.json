@@ -1,0 +1,529 @@
+{
+  "schemaVersion": 1,
+  "source": "Animal",
+  "slug": "animal",
+  "status": "complete",
+  "recheckAfter": "2027-01-10",
+  "recon": {
+    "date": "2026-12-10",
+    "method": [
+      "page-cache",
+      "static"
+    ],
+    "parserUrlsAtRecon": [
+      "https://animal.nyc/"
+    ],
+    "doors": [
+      {
+        "url": "https://animal.nyc/robots.txt",
+        "kind": "text",
+        "role": "other",
+        "rowsReturned": 0,
+        "truthFlag": "User-Agent: * / Allow: /",
+        "note": "Scraper page cache of 2026-12-10T13:41Z. Allows everything; names a sitemap."
+      },
+      {
+        "url": "https://animal.nyc/",
+        "kind": "html",
+        "role": "listing",
+        "rowsReturned": 18,
+        "truthFlag": "JSON-LD ItemList: 18 MusicEvent items; the streamed schedule holds 31 nights (2026-12-10 to 2027-01-09), 13 of them with no DJ slot and no JSON-LD item",
+        "note": "Scraper page cache of 2026-12-10T13:41Z (137,444 bytes; the aggregator crawl had fetched the page and refused it as a bare home page), re-read live by the solo run the same evening. Next.js on Vercel. The \"What's Going On\" section is server-rendered (ul.schedule__days) and stated twice more: as the ScheduleDays component's nights[] in the streamed payload and as one application/ld+json ItemList. Each MusicEvent carries identifier (the date), name, doorTime, startDate, endDate with offset, offers.description (the cover line), performer[], and location: BarOrPub \"ANIMAL\", 307 Meeker Av, Brooklyn NY 11211, geo 40.7173904, -73.9493112. The list's name is the night's party title when it has one (\"Bears Are Animals\", \"86'D\", \"CUIR\"), else the DJ names."
+      }
+    ]
+  },
+  "coverage": {
+    "confidence": "high",
+    "basis": "One door, read whole: the home page's JSON-LD ItemList (18 items) checked item by item against the same page's schedule rows (31 nights). Every night with a DJ slot has exactly one item; nights with opening hours only have none. No paging control changes the list in the served HTML.",
+    "publishedEventCount": 19,
+    "documentedEventCount": 19,
+    "occurrenceWindow": {
+      "start": "2026-12-10",
+      "end": "2027-03-10"
+    },
+    "pastListingsPresent": false,
+    "knownGaps": []
+  },
+  "defaults": {
+    "city": "nyc",
+    "timezone": "America/New_York",
+    "bar": "ANIMAL",
+    "address": "307 Meeker Av, Brooklyn, NY 11211",
+    "location": "40.7173904, -73.9493112",
+    "website": "https://animal.nyc",
+    "instagram": "https://www.instagram.com/animal.nyc"
+  },
+  "events": [
+    {
+      "id": "bears-are-animals-2026-12-10",
+      "kind": "single",
+      "title": "Bears Are Animals",
+      "startDate": "2026-12-10",
+      "startTime": "19:00",
+      "endDate": "2026-12-11",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-10\",\"name\":\"Bears Are Animals\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-10T16:00:00-05:00\",\"startDate\":\"2026-12-10T19:00:00-05:00\",\"endDate\":\"2026-12-11T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The weekly Thursday bear night. The site states each Thursday as its own dated night and never as a repeat, so each is a single here; Thursdays without a DJ booked yet (2026-12-24, 2026-12-31) are schedule rows with no title. Solo run 2026-12-10: built, kept as bear on the title, and attached to the saved weekly calendar series as that night's occurrence."
+    },
+    {
+      "id": "patrick-kyle-ryan-smith-2026-12-11",
+      "kind": "single",
+      "title": "Patrick Kyle, Ryan Smith",
+      "startDate": "2026-12-11",
+      "startTime": "19:00",
+      "endDate": "2026-12-12",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-11\",\"name\":\"Patrick Kyle, Ryan Smith\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-11T16:00:00-05:00\",\"startDate\":\"2026-12-11T19:00:00-05:00\",\"endDate\":\"2026-12-12T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "ali-irl-4am-nyc-2026-12-12",
+      "kind": "single",
+      "title": "ALI IRL, 4AM NYC",
+      "startDate": "2026-12-12",
+      "startTime": "16:00",
+      "endDate": "2026-12-13",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-12\",\"name\":\"ALI IRL, 4AM NYC\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-12T14:00:00-05:00\",\"startDate\":\"2026-12-12T16:00:00-05:00\",\"endDate\":\"2026-12-13T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "gregorio-p-loftus-2026-12-13",
+      "kind": "single",
+      "title": "Gregorio P, Loftus",
+      "startDate": "2026-12-13",
+      "startTime": "16:00",
+      "endDate": "2026-12-14",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-13\",\"name\":\"Gregorio P, Loftus\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-13T14:00:00-05:00\",\"startDate\":\"2026-12-13T16:00:00-05:00\",\"endDate\":\"2026-12-14T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "86-d-2026-12-14",
+      "kind": "single",
+      "title": "86'D",
+      "startDate": "2026-12-14",
+      "startTime": "20:00",
+      "endDate": "2026-12-15",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-14\",\"name\":\"86'D\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-14T16:00:00-05:00\",\"startDate\":\"2026-12-14T20:00:00-05:00\",\"endDate\":\"2026-12-15T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "mark-holcomb-2026-12-15",
+      "kind": "single",
+      "title": "Mark Holcomb",
+      "startDate": "2026-12-15",
+      "startTime": "20:00",
+      "endDate": "2026-12-16",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-15\",\"name\":\"Mark Holcomb\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-15T16:00:00-05:00\",\"startDate\":\"2026-12-15T20:00:00-05:00\",\"endDate\":\"2026-12-16T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "cuir-2026-12-16",
+      "kind": "single",
+      "title": "CUIR",
+      "startDate": "2026-12-16",
+      "startTime": "22:00",
+      "endDate": "2026-12-17",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-16\",\"name\":\"CUIR\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-16T16:00:00-05:00\",\"startDate\":\"2026-12-16T22:00:00-05:00\",\"endDate\":\"2026-12-17T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "bears-are-animals-2026-12-17",
+      "kind": "single",
+      "title": "Bears Are Animals",
+      "startDate": "2026-12-17",
+      "startTime": "19:00",
+      "endDate": "2026-12-18",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-17\",\"name\":\"Bears Are Animals\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-17T16:00:00-05:00\",\"startDate\":\"2026-12-17T19:00:00-05:00\",\"endDate\":\"2026-12-18T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The weekly Thursday bear night. The site states each Thursday as its own dated night and never as a repeat, so each is a single here; Thursdays without a DJ booked yet (2026-12-24, 2026-12-31) are schedule rows with no title. Solo run 2026-12-10: built, kept as bear on the title, and attached to the saved weekly calendar series as that night's occurrence."
+    },
+    {
+      "id": "maenad-major-artist-2026-12-18",
+      "kind": "single",
+      "title": "Maenad + Major Artist",
+      "startDate": "2026-12-18",
+      "startTime": "19:00",
+      "endDate": "2026-12-19",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-18\",\"name\":\"Maenad + Major Artist\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-18T16:00:00-05:00\",\"startDate\":\"2026-12-18T19:00:00-05:00\",\"endDate\":\"2026-12-19T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The night's JSON-LD item carries two subEvent entries: \"Gay Matchbooks Release Party\" (19:00-22:00, documented as its own entry) and the DJ set that names the night."
+    },
+    {
+      "id": "gay-matchbooks-release-party-2026-12-18",
+      "kind": "single",
+      "title": "Gay Matchbooks Release Party",
+      "description": "Cruising: Gay Matchbooks by Darian Newman (edited by Lucas Hilderbrand, with photographs by Linda Simpson) is a hardcover design and history book archiving 200 matchbooks from gay bars, clubs, and bathhouses. Published by Dark Entries Editions (256 pages, roughly 8 x 10 inches), it pairs the matchbook archive with 12 essays from contributors like Peter Berlin, Rick Castro, AA Bronson, and Michael Bullock.",
+      "startDate": "2026-12-18",
+      "startTime": "19:00",
+      "endDate": "2026-12-18",
+      "endTime": "22:00",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"subEvent\":[{\"@type\":\"Event\",\"name\":\"Gay Matchbooks Release Party\""
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "Published only as a subEvent inside the night's item (and as a titled slot in the schedule row). The JSON-LD reader builds one record per list item, so this early-evening event has no record of its own; solo run 2026-12-10 built 18 records for 18 items."
+    },
+    {
+      "id": "will-jack-peter-napoli-2026-12-19",
+      "kind": "single",
+      "title": "Will Jack, Peter Napoli",
+      "startDate": "2026-12-19",
+      "startTime": "16:00",
+      "endDate": "2026-12-20",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-19\",\"name\":\"Will Jack, Peter Napoli\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-19T14:00:00-05:00\",\"startDate\":\"2026-12-19T16:00:00-05:00\",\"endDate\":\"2026-12-20T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "w-jeremy-2026-12-20",
+      "kind": "single",
+      "title": "W. Jeremy",
+      "startDate": "2026-12-20",
+      "startTime": "16:00",
+      "endDate": "2026-12-21",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-20\",\"name\":\"W. Jeremy\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-20T14:00:00-05:00\",\"startDate\":\"2026-12-20T16:00:00-05:00\",\"endDate\":\"2026-12-21T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "befeki-2026-12-22",
+      "kind": "single",
+      "title": "Befeki",
+      "startDate": "2026-12-22",
+      "startTime": "20:00",
+      "endDate": "2026-12-23",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-22\",\"name\":\"Befeki\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-22T16:00:00-05:00\",\"startDate\":\"2026-12-22T20:00:00-05:00\",\"endDate\":\"2026-12-23T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "tigga-calore-2026-12-23",
+      "kind": "single",
+      "title": "Tigga Calore",
+      "startDate": "2026-12-23",
+      "startTime": "22:00",
+      "endDate": "2026-12-24",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-23\",\"name\":\"Tigga Calore\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-23T16:00:00-05:00\",\"startDate\":\"2026-12-23T22:00:00-05:00\",\"endDate\":\"2026-12-24T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "ian-mcandrew-thoughtknot-2026-12-26",
+      "kind": "single",
+      "title": "Ian McAndrew, Thoughtknot",
+      "startDate": "2026-12-26",
+      "startTime": "16:00",
+      "endDate": "2026-12-27",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-26\",\"name\":\"Ian McAndrew, Thoughtknot\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-26T14:00:00-05:00\",\"startDate\":\"2026-12-26T16:00:00-05:00\",\"endDate\":\"2026-12-27T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "86-d-2026-12-28",
+      "kind": "single",
+      "title": "86'D",
+      "startDate": "2026-12-28",
+      "startTime": "20:00",
+      "endDate": "2026-12-29",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-28\",\"name\":\"86'D\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-28T16:00:00-05:00\",\"startDate\":\"2026-12-28T20:00:00-05:00\",\"endDate\":\"2026-12-29T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "bruno-coviello-mauri-m-2026-12-29",
+      "kind": "single",
+      "title": "Bruno Coviello + Mauri M.",
+      "startDate": "2026-12-29",
+      "startTime": "20:00",
+      "endDate": "2026-12-30",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2026-12-29\",\"name\":\"Bruno Coviello + Mauri M.\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2026-12-29T16:00:00-05:00\",\"startDate\":\"2026-12-29T20:00:00-05:00\",\"endDate\":\"2026-12-30T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    },
+    {
+      "id": "bears-are-animals-2027-01-07",
+      "kind": "single",
+      "title": "Bears Are Animals",
+      "startDate": "2027-01-07",
+      "startTime": "22:00",
+      "endDate": "2027-01-08",
+      "endTime": "04:00",
+      "cover": "No Cover",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2027-01-07\",\"name\":\"Bears Are Animals\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2027-01-07T16:00:00-05:00\",\"startDate\":\"2027-01-07T22:00:00-05:00\",\"endDate\":\"2027-01-08T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The weekly Thursday bear night. The site states each Thursday as its own dated night and never as a repeat, so each is a single here; Thursdays without a DJ booked yet (2026-12-24, 2026-12-31) are schedule rows with no title. Solo run 2026-12-10: built, kept as bear on the title, and attached to the saved weekly calendar series as that night's occurrence. The first DJ slot this night is 10PM, so the item starts 22:00 where the other Thursdays start 19:00."
+    },
+    {
+      "id": "tigga-calore-2027-01-09",
+      "kind": "single",
+      "title": "Tigga Calore",
+      "startDate": "2027-01-09",
+      "startTime": "22:00",
+      "endDate": "2027-01-10",
+      "endTime": "04:00",
+      "cover": "$10 After 10 PM",
+      "ticketUrl": null,
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"identifier\":\"2027-01-09\",\"name\":\"Tigga Calore\",\"url\":\"https://animal.nyc/#schedule\",\"doorTime\":\"2027-01-09T14:00:00-05:00\",\"startDate\":\"2027-01-09T22:00:00-05:00\",\"endDate\":\"2027-01-10T04:00:00-05:00\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "A DJ night with no party name: the site titles the item with the DJ names. A real night at the bar, not a branded party."
+    }
+  ],
+  "traps": [
+    {
+      "id": "hours-only-nights",
+      "kind": "venue-header",
+      "label": "Schedule rows that show only the day, \"Open 4PM-4AM\" and the cover line (13 of the 31 nights on 2026-12-10, among them Thursday December 24 and Thursday December 31)",
+      "why": "Opening hours for a night with no DJ or party announced yet. Not an event, and the site leaves these nights out of its own JSON-LD list. An aggregator's weekly cadence fills these Thursdays with \"Bears Are Animals\" before the bar has said so.",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"slug\":\"2026-12-24\",\"date\":\"2026-12-24\",\"dayOfWeek\":\"Thursday\",\"monthAndDay\":\"December 24\",\"openingHours\":\"Open 4PM-4AM\",\"slots\":[],\"cover\":\"No Cover\""
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    },
+    {
+      "id": "logo-as-every-image",
+      "kind": "gallery",
+      "label": "\"image\":\"https://animal.nyc/og-image.png\" on every night",
+      "why": "The site's share image (the logo), identical on all 18 items. It is not a flyer for any night; a record that carries it has no artwork of its own. The solo run stored it as the image of each kept night.",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"image\":\"https://animal.nyc/og-image.png\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "seenInRun": null
+    },
+    {
+      "id": "shared-schedule-anchor",
+      "kind": "navigation",
+      "label": "\"url\":\"https://animal.nyc/#schedule\" and offers.url \"https://animal.nyc\" on every night",
+      "why": "No night has a page of its own: every item points at the same anchor and the same site root. Neither is an event identity or a ticket link (the run cleared the root as a ticket link and counted it as a pass page shared by 18 records).",
+      "evidence": {
+        "url": "https://animal.nyc/",
+        "quote": "\"offers\":{\"@type\":\"Offer\",\"description\":\"No Cover\",\"url\":\"https://animal.nyc\"}"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    }
+  ],
+  "openQuestions": [
+    {
+      "q": "DJ-only nights (no party name) are built as events titled with the DJ names; the bear check drops them one by one (14 of 15 on 2026-12-10, one flagged unsure). Whether such a night should be recognised structurally (name equals the performer list) and skipped before the bear check is undecided.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    },
+    {
+      "q": "The schedule showed 31 nights on 2026-12-10; whether the site extends it by a further request (a \"load more\" control) was not probed. The served HTML is the only door read.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    }
+  ]
+}

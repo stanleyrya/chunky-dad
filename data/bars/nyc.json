@@ -4,6 +4,7 @@
     "city": "nyc",
     "address": "307 Meeker Ave, NY 11211",
     "coordinates": "40.7173904, -73.9493112",
+    "website": "https://animal.nyc",
     "instagram": "https://www.instagram.com/animal.nyc",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJdaGX6E9ZwokRrcrhq8cMM-8",
     "gayCities": "https://newyork.gaycities.com/bars/312406-animal",
@@ -228,5 +229,12 @@
     "city": "nyc",
     "address": "1090 Wyckoff Avenue, Ridgewood, Queens, NY 11385",
     "coordinates": "40.6942754, -73.9021778"
+  },
+  {
+    "name": "The Stonewall Inn",
+    "city": "nyc",
+    "address": "53 Christopher St, New York, NY 10014",
+    "coordinates": "40.7338379, -74.0021637",
+    "website": "https://thestonewallinnnyc.com"
   }
 ]

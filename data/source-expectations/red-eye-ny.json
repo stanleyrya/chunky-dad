@@ -1,0 +1,1061 @@
+{
+  "schemaVersion": 1,
+  "source": "Red Eye NY",
+  "slug": "red-eye-ny",
+  "status": "complete",
+  "recheckAfter": "2027-01-10",
+  "recon": {
+    "date": "2026-12-10",
+    "method": [
+      "page-cache",
+      "static"
+    ],
+    "parserUrlsAtRecon": [
+      "https://redeyeny.com/events/"
+    ],
+    "doors": [
+      {
+        "url": "https://redeyeny.com/robots.txt",
+        "kind": "text",
+        "role": "other",
+        "rowsReturned": 0,
+        "truthFlag": "User-agent: * / Disallow: /wp-content/uploads/wpforms/ ; Yoast block: Disallow: (empty)",
+        "note": "Scraper page cache of 2026-12-10T13:38Z. Nothing the listing or its event pages live under is disallowed."
+      },
+      {
+        "url": "https://redeyeny.com/events/",
+        "kind": "html",
+        "role": "listing",
+        "rowsReturned": 9,
+        "truthFlag": "15 JSON-LD Event blocks for 9 distinct dated rows; no pagination control in the served HTML",
+        "note": "Scraper page cache of 2026-12-10T13:38Z (196,011 bytes; last-modified 2026-12-09T04:48Z, served from the CDN cache), read by the solo run the same evening. WordPress with Themify Event Post (article.tep_upcoming_event). Three blocks: an \"UPCOMING EVENTS\" strip repeating the first rows, the weekday blocks MONDAYS to SUNDAYS (house weeklies, a blurb each, no dates), and \"FULL EVENTS CALENDAR\" with every dated row. Each dated row prints title, \"December 12, 2026 @ 9:00 pm\", a BUY TICKETS link (redeyetickets.com, once gaytherings.com) and its own JSON-LD Event with ISO start and end, flyer and description. The JSON-LD Place has the street in name (\"Red Eye NY- 355 W 41st, NY, NY\") and an empty streetAddress. The site's Tribe, wp/v2/events and feed.json routes answer 404 (the scraper's machine-door probe)."
+      }
+    ]
+  },
+  "coverage": {
+    "confidence": "high",
+    "basis": "One door, read whole: the listing's FULL EVENTS CALENDAR block, 9 dated rows, each matched to its JSON-LD Event; plus the nine weekday blurbs. The row dated 2026-12-09 was already a day old in the cached copy.",
+    "publishedEventCount": 18,
+    "documentedEventCount": 18,
+    "occurrenceWindow": {
+      "start": "2026-12-10",
+      "end": "2027-03-10"
+    },
+    "pastListingsPresent": false,
+    "knownGaps": []
+  },
+  "defaults": {
+    "city": "nyc",
+    "timezone": "America/New_York",
+    "bar": "Red Eye NY",
+    "address": "355 W 41st Street, NY, NY 10036",
+    "website": "https://redeyeny.com"
+  },
+  "events": [
+    {
+      "id": "jos-tara-s-almost-entirely-rock-show-2026-12-09",
+      "kind": "single",
+      "title": "Jos & Tara’s *Almost* Entirely Rock Show",
+      "startDate": "2026-12-09",
+      "startTime": "19:30",
+      "endDate": "2026-12-09",
+      "endTime": "21:30",
+      "website": "https://redeyeny.com/event/jos-taras-almost-entirely-rock-show/",
+      "ticketUrl": "https://redeyetickets.com/events/jos-taras-almost-entirely-rock-show",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:810/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2026/11/jos-taras-almost-entirely-rock-show-portrait-cover.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Jos &#038; Tara’s *Almost* Entirely Rock Show\",\"startDate\":\"2026-12-09T19:30:00-05:00\",\"endDate\":\"2026-12-09T21:30:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st Street, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "Dated the day before the recon; still on the page because the CDN copy was a day old."
+    },
+    {
+      "id": "undressed-the-musical-2026-12-10",
+      "kind": "single",
+      "title": "Undressed: The Musical",
+      "startDate": "2026-12-10",
+      "startTime": "20:00",
+      "endDate": "2026-12-10",
+      "endTime": "21:30",
+      "website": "https://redeyeny.com/event/undressed-the-musical/",
+      "ticketUrl": "https://redeyetickets.com/events/undressed-the-musical",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:864/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2025/02/undressed-the-musical-portrait-cover.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Undressed: The Musical\",\"startDate\":\"2026-12-10T20:00:00-05:00\",\"endDate\":\"2026-12-10T21:30:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"355 W 41st Street, NY, NY 10036\""
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "Its JSON-LD Place name is only the street (\"355 W 41st Street, NY, NY 10036\"), which the reader refuses as a bar name; the solo run of 2026-12-10 built 8 records for the 9 rows and this row was the one absent. Not followed further: not a bear night."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "the-bad-judies-present-the-grinch-2026-12-11",
+      "kind": "single",
+      "title": "The Bad Judies present THE GRINCH",
+      "startDate": "2026-12-11",
+      "startTime": "19:00",
+      "endDate": "2026-12-11",
+      "endTime": "21:00",
+      "website": "https://redeyeny.com/event/the-bad-judies-grinch/",
+      "ticketUrl": "https://redeyetickets.com/events/thegrinch",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:609/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2024/11/thegrinch-portrait-cover.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"The Bad Judies present THE GRINCH\",\"startDate\":\"2026-12-11T19:00:00-05:00\",\"endDate\":\"2026-12-11T21:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "tiny-tim-rescue-fund-2026-12-12",
+      "kind": "single",
+      "title": "Tiny Tim Rescue Fund",
+      "startDate": "2026-12-12",
+      "startTime": "17:00",
+      "endDate": "2026-12-12",
+      "endTime": "20:00",
+      "website": "https://redeyeny.com/event/tiny-tim-rescue-fund/",
+      "ticketUrl": null,
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:1053/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2026/11/IMG_7990.jpg",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Tiny Tim Rescue Fund\",\"startDate\":\"2026-12-12T17:00:00-05:00\",\"endDate\":\"2026-12-12T20:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st Street, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "goldiloxx-holiday-2026-12-12",
+      "kind": "single",
+      "title": "GOLDILOXX Holiday",
+      "startDate": "2026-12-12",
+      "startTime": "21:00",
+      "endDate": "2026-12-13",
+      "endTime": "04:00",
+      "website": "https://redeyeny.com/event/goldiloxx/",
+      "ticketUrl": "https://redeyetickets.com/events/goldiloxx-holiday",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:863/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2024/04/goldiloxx-holiday-portrait-cover.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"GOLDILOXX Holiday\",\"startDate\":\"2026-12-12T21:00:00-05:00\",\"endDate\":\"2026-12-13T04:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The Goldiloxx promoter source reads the same night from the ticket API (slug goldiloxx-holiday). Solo run 2026-12-10: built here, the ticket page read as enrichment, both folded on the shared ticket link https://redeyetickets.com/events/goldiloxx-holiday; kept as bear by the AI tier on the description (\"an NYC based monthly bear party for bears and their admirers\")."
+    },
+    {
+      "id": "bear-it-zine-go-deeper-magazine-tour-2026-12-13",
+      "kind": "single",
+      "title": "Bear It Zine – GO DEEPER Magazine Tour",
+      "startDate": "2026-12-13",
+      "startTime": "22:00",
+      "endDate": "2026-12-14",
+      "endTime": "02:00",
+      "website": "https://redeyeny.com/event/bear-it-zine-go-deeper-magazine-tour/",
+      "ticketUrl": "https://gaytherings.com/events/eve4954176",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:mnsW.2bf11/w:828/h:828/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2026/12/1796249470662-mx6ok1xjdh7s6q1p3gh-square.webp",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Bear It Zine &#8211; GO DEEPER Magazine Tour\",\"startDate\":\"2026-12-13T22:00:00-05:00\",\"endDate\":\"2026-12-14T02:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st Street, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "Ticket link is gaytherings.com/events/eve4954176, not the house ticket site. Solo run 2026-12-10: kept as bear on the title; the record's bar came out as the JSON-LD Place name with the street in it (\"Red Eye NY- 355 W 41st Street, NY, NY\") rather than the curated bar name."
+    },
+    {
+      "id": "slut-bop-merry-fistmas-2026-12-14",
+      "kind": "single",
+      "title": "Slut Bop: Merry Fistmas",
+      "startDate": "2026-12-14",
+      "startTime": "19:00",
+      "endDate": "2026-12-14",
+      "endTime": "22:30",
+      "website": "https://redeyeny.com/event/corey-manteiga-presents-slut-bop/",
+      "ticketUrl": "https://redeyetickets.com/events/slut-bop",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:863/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2024/04/slut-bop-portrait-cover-4.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Slut Bop: Merry Fistmas\",\"startDate\":\"2026-12-14T19:00:00-05:00\",\"endDate\":\"2026-12-14T22:30:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st Street, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "drag-is-family-2026-12-15",
+      "kind": "single",
+      "title": "Drag Is Family",
+      "startDate": "2026-12-15",
+      "startTime": "19:00",
+      "endDate": "2026-12-15",
+      "endTime": "21:00",
+      "website": "https://redeyeny.com/event/drag-is-family/",
+      "ticketUrl": null,
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:834/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2026/11/Drag-Is-Family-Print-Flyer.jpg",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Drag Is Family\",\"startDate\":\"2026-12-15T19:00:00-05:00\",\"endDate\":\"2026-12-15T21:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st Street, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "madonna-worship-night-holiday-edition-ii-2026-12-19",
+      "kind": "single",
+      "title": "Madonna Worship Night: Holiday Edition II",
+      "startDate": "2026-12-19",
+      "startTime": "22:00",
+      "endDate": "2026-12-20",
+      "endTime": "04:00",
+      "website": "https://redeyeny.com/event/madonna-worship-night/",
+      "ticketUrl": "https://redeyetickets.com/events/madonna-worship-night-safety-in-numbers-edition",
+      "image": "https://ml9kkvouff94.i.optimole.com/cb:OguK.2bdcd/w:835/h:1080/q:mauto/f:best/https://redeyeny.com/wp-content/uploads/2024/12/madonna-worship-night-holiday-edition-ii-portrait-cover.png",
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"name\":\"Madonna Worship Night: Holiday Edition II\",\"startDate\":\"2026-12-19T22:00:00-05:00\",\"endDate\":\"2026-12-20T04:00:00-05:00\",\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st, NY, NY\""
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "third-eye-yoga-weekly",
+      "kind": "series",
+      "title": "Third Eye Yoga",
+      "startTime": "17:00",
+      "recurrence": "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+      "recurrenceStatedAs": "Join instructor John for an hour long Vinyasa Flow Yoga class in the heart of Manhattan. Every Monday, Wednesday, and Friday at 5pm!",
+      "occurrences": [
+        {
+          "startDate": "2026-12-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-10",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "Join instructor John for an hour long Vinyasa Flow Yoga class in the heart of Manhattan. Every Monday, Wednesday, and Friday at 5pm!"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "crash-landing-comedy-weekly",
+      "kind": "series",
+      "title": "Crash Landing Comedy",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=MO",
+      "recurrenceStatedAs": "MONDAYS … Crash Landing Comedy Join Host Ashley Ryan for Crash Landing, a weekly comic night with special guests",
+      "occurrences": [
+        {
+          "startDate": "2026-12-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-08",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "MONDAYS … Crash Landing Comedy Join Host Ashley Ryan for Crash Landing, a weekly comic night with special guests"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "scuff-queer-country-dancing-weekly",
+      "kind": "series",
+      "title": "SCUFF - Queer Country Dancing",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=TU",
+      "recurrenceStatedAs": "TUESDAYS SCUFF - Queer Country Dancing",
+      "occurrences": [
+        {
+          "startDate": "2026-12-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-09",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "TUESDAYS SCUFF - Queer Country Dancing"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "wilma-s-drag-derby-weekly",
+      "kind": "series",
+      "title": "Wilma's Drag Derby",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=TU",
+      "recurrenceStatedAs": "TUESDAYS … Wilma's Drag Derby This 10-week drag competition features 18 competitors",
+      "occurrences": [
+        {
+          "startDate": "2026-12-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-09",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "TUESDAYS … Wilma's Drag Derby This 10-week drag competition features 18 competitors"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "stage-fright-weekly",
+      "kind": "series",
+      "title": "STAGE FRIGHT",
+      "startTime": "22:00",
+      "recurrence": "FREQ=WEEKLY;BYDAY=WE",
+      "recurrenceStatedAs": "Weekly special guests. Wednesdays at 10pm- No cover",
+      "occurrences": [
+        {
+          "startDate": "2026-12-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-10",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "Weekly special guests. Wednesdays at 10pm- No cover"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "drama-club-weekly",
+      "kind": "series",
+      "title": "Drama Club",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=TH",
+      "recurrenceStatedAs": "Every Thursday, buy a drink and sing a song at DRAMA CLUB",
+      "occurrences": [
+        {
+          "startDate": "2026-12-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-31",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-07",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-04",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "Every Thursday, buy a drink and sing a song at DRAMA CLUB"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "rupaul-s-drag-race-season-19-weekly",
+      "kind": "series",
+      "title": "RuPaul’s Drag Race Season 19",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=FR",
+      "recurrenceStatedAs": "FRIDAYS … RuPaul’s Drag Race Season 19 A LIVE screening of RuPaul’s Drag Race Season 19",
+      "occurrences": [
+        {
+          "startDate": "2026-12-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-05",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "FRIDAYS … RuPaul’s Drag Race Season 19 A LIVE screening of RuPaul’s Drag Race Season 19"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "vogue-with-jason-rodriguez-weekly",
+      "kind": "series",
+      "title": "Vogue with Jason Rodriguez",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=SA",
+      "recurrenceStatedAs": "SATURDAYS Vogue with Jason Rodriguez",
+      "occurrences": [
+        {
+          "startDate": "2026-12-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-06",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "SATURDAYS Vogue with Jason Rodriguez"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    },
+    {
+      "id": "nada-naked-bar-night-weekly",
+      "kind": "series",
+      "title": "NADA: Naked Bar Night",
+      "startTime": null,
+      "recurrence": "FREQ=WEEKLY;BYDAY=SU",
+      "recurrenceStatedAs": "SUNDAYS NADA: Naked Bar Night … NYC’s Hottest Naked Party Goes Weekly!",
+      "occurrences": [
+        {
+          "startDate": "2026-12-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-31",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-07",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-07",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "SUNDAYS NADA: Naked Bar Night … NYC’s Hottest Naked Party Goes Weekly!"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "bearVerdict": null,
+      "note": "A weekday-block blurb: a heading for the day and a paragraph, no date and no JSON-LD. The listing is read through its JSON-LD rows, so the blurbs produce no record (solo run 2026-12-10). The blurb links a /event/ page of its own, not read at depth 0."
+    }
+  ],
+  "traps": [
+    {
+      "id": "upcoming-strip-repeats-rows",
+      "kind": "duplicate-listing",
+      "label": "\"UPCOMING EVENTS\" strip above the weekday blocks: the first four rows again (and the first two a third time in a mobile copy)",
+      "why": "The same rows as FULL EVENTS CALENDAR with the same JSON-LD blocks: 15 blocks for 9 nights on 2026-12-10. Counted once each; the solo run built one record per night.",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "UPCOMING EVENTS Jos & Tara’s *Almost* Entirely Rock Show December 9, 2026 @ 7:30 pm BUY TICKETS!"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    },
+    {
+      "id": "place-name-carries-the-street",
+      "kind": "venue-header",
+      "label": "JSON-LD location.name \"Red Eye NY- 355 W 41st, NY, NY\" with an empty streetAddress (one row: only \"355 W 41st Street, NY, NY 10036\")",
+      "why": "The venue name and the street are typed into one field, three spellings across nine rows. It is not a bar name to store; the bar is the curated \"Red Eye NY\".",
+      "evidence": {
+        "url": "https://redeyeny.com/events/",
+        "quote": "\"location\":{\"@type\":\"Place\",\"name\":\"Red Eye NY- 355 W 41st, NY, NY\",\"address\":{\"@type\":\"PostalAddress\",\"streetAddress\":\"\"}}"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    }
+  ],
+  "openQuestions": [
+    {
+      "q": "At urlDiscoveryDepth 0 the run still opens each row's ticket page as enrichment (redeyetickets.com, gaytherings.com): about nine extra page reads on other hosts per run. Fine for the two bear nights; whether the non-bear rows need it is an owner call.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    },
+    {
+      "q": "A record whose only venue statement is the JSON-LD Place name with the street inside keeps that string as its bar when the AI merge prefers it (Bear It Zine row). A venue's own site naming itself with trailing street text could resolve to the curated bar; not built.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    }
+  ]
+}
