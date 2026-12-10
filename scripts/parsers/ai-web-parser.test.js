@@ -26253,20 +26253,26 @@ test('a record dropped as a button hands its ticket link to the card the button 
 
 test('the site naming itself and its year before a dash is an edition label, not part of the party’s name', () => {
   const parser = createParser();
-  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'), 'WET & WILD POOL PARTY');
-  assert.equal(parser.stripSiteEditionLead('Beef Dip 2027: SWEAT: THE LOCKER ROOM', 'https://www.beefdip.com/planned-events/'), 'SWEAT: THE LOCKER ROOM');
-  // Another name before the year, no year, no dash, no page address: unchanged.
-  for (const [title, url] of [
-    ['FURBALL 2027 — GEAR NIGHT', 'https://beefdip.com/planned-events/'],
-    ['BEEFDIP — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'],
-    ['BEEFDIP 2027 WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/'],
-    ['BEEFDIP 2027 — WET & WILD POOL PARTY', null]
-  ]) assert.equal(parser.stripSiteEditionLead(title, url), title);
+  const page = `<html><body>
+    <p><strong>BEEFDIP 2027 — WET &amp; WILD POOL PARTY</strong></p><p><strong>BEEFDIP 2027 — SWEAT: THE LOCKER ROOM</strong></p>
+    <p><strong>BEEFDIP 2027 — THE BLACK BALL</strong></p></body></html>`;
+  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page), 'WET & WILD POOL PARTY');
+  assert.equal(parser.stripSiteEditionLead('BEEFDIP 2027 — SWEAT: THE LOCKER ROOM', 'https://www.beefdip.com/planned-events/', page), 'SWEAT: THE LOCKER ROOM');
+  // One headline in that shape names its own subject; another name before the year, no year, no dash, no page: unchanged.
+  const headline = '<html><head><title>BEAR CARNIVAL 2027: men at work</title></head><body><h1>BEAR CARNIVAL 2027: men at work</h1></body></html>';
+  for (const [title, url, html] of [
+    ['BEAR CARNIVAL 2027: men at work', 'https://bearcarnival.com/', headline],
+    ['FURBALL 2027 — GEAR NIGHT', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP 2027 WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', page],
+    ['BEEFDIP 2027 — WET & WILD POOL PARTY', null, page],
+    ['BEEFDIP 2027 — WET & WILD POOL PARTY', 'https://beefdip.com/planned-events/', '']
+  ]) assert.equal(parser.stripSiteEditionLead(title, url, html), title);
   // Through the name the model is told, under a slogan.
   let told;
   withCapturedLogs(() => {
     told = parser.deriveSegmentEventName({ lines: ['🌴 WILD BY NATURE. UNAPOLOGETIC BY CHOICE.', 'BEEFDIP 2027 — WET & WILD POOL PARTY', 'Saturday, January 30 • Noon – 7 PM'] },
-      'https://beefdip.com/planned-events/', { refuseProse: true });
+      'https://beefdip.com/planned-events/', { refuseProse: true, pageHtml: page });
   });
   assert.equal(told, 'WET & WILD POOL PARTY');
 });

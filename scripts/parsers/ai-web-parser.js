@@ -4348,7 +4348,7 @@ class AiWebParser {
         return this.stripSiteEditionLead(this.stripPageSiteNameTail(
             this.completeDanglingListingTitle(segment, named ? named.name : listingTitle),
             sourceUrl
-        ), sourceUrl);
+        ), sourceUrl, options.pageHtml);
     }
 
     // "BEEFDIP 2027 — WET & WILD POOL PARTY" on beefdip.com is "WET & WILD
@@ -4358,17 +4358,24 @@ class AiWebParser {
     // BEACH PARTY") no longer matched its own card (replay 2026-12-10).
     // The site's name is read from the page's own address, never from a
     // list: the words before the year, letters only, are the host's first
-    // label. The mirror of stripPageSiteNameTail, and like it the result
+    // label. And it is a label only when the page wears it on three or
+    // more differently named parties — one headline in that shape names
+    // its own subject ("BEAR CARNIVAL 2027: men at work" on
+    // bearcarnival.com is the carnival, not a party called "men at
+    // work"). The mirror of stripPageSiteNameTail, and like it the result
     // is verbatim page text. Returns the title unchanged otherwise.
-    stripSiteEditionLead(title, sourceUrl = null) {
+    stripSiteEditionLead(title, sourceUrl = null, pageHtml = '') {
         const text = String(title || '');
-        const match = /^(.{2,40}?)\s+(?:19|20)\d{2}\s*(?:[—–|:]|\s-)\s+(\S.*)$/u.exec(text);
-        if (!match || !sourceUrl) return text;
+        const match = /^(.{2,40}?)\s+((?:19|20)\d{2})\s*(?:[—–|:]|\s-)\s+(\S.*)$/u.exec(text);
+        if (!match || !sourceUrl || !pageHtml) return text;
+        const labelPattern = new RegExp(`${match[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s+${match[2]}\\s*(?:[—–|:]|\\s-|&mdash;|&ndash;|&#8212;|&#8211;)\\s*([^<]{3,14})`, 'giu');
+        const labelledNames = new Set(Array.from(String(pageHtml).matchAll(labelPattern), found => found[1].toLowerCase().replace(/\s+/g, ' ').trim()));
+        if (labelledNames.size < 3) return text;
         let hostLabel = '';
         try { hostLabel = new URL(String(sourceUrl)).hostname.replace(/^www\./i, '').split('.')[0]; } catch (_) { return text; }
         const fold = (value) => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
         if (!hostLabel || fold(hostLabel).length < 4 || fold(match[1]) !== fold(hostLabel)) return text;
-        const rest = match[2].trim();
+        const rest = match[3].trim();
         return /\p{L}{3,}/u.test(rest) ? rest : text;
     }
 
@@ -5443,7 +5450,10 @@ class AiWebParser {
             aiEvent: null,
             aiExtraction: null,
             ocrResults: segmentOcrResults,
-            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, { refuseProse: true }),
+            segmentListingTitle: this.deriveSegmentEventName(segment, sourceUrl, {
+                refuseProse: true,
+                pageHtml: htmlData && typeof htmlData.html === 'string' ? htmlData.html : ''
+            }),
             segmentDateContext: segmentDateContextLine,
             // The card's own lines and the page's date anchor, for the
             // printed-date fallback (see readCardPrintedDate).
