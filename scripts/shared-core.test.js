@@ -35798,6 +35798,12 @@ test('the source\'s own clock stands: a feed-stated start and end replace the sa
   assert.ok(logs.some((line) => /🕰️ MERGE: ".*" field=endDate takes the source's stated clock "2027-01-04T03:00:00.000Z" over the saved "2027-01-04T09:00:00.000Z"/.test(line)));
   assert.ok((stated._mergeDecisions || []).some((decision) => decision.field === 'endDate' && decision.source === 'deterministic' && /states this end/.test(decision.reason)), 'decided by rule, never by the model');
   assert.ok(!logs.some((line) => /AI MERGE/.test(line)), 'nothing was sent to arbitration');
+  // The live date strategy is 'ai' (replay 2026-12-10: the rule sat behind 'clobber' only and never ran).
+  const arbitrated = await w1210Quiet(() => core.createFinalEventObject(saved(), row({ _fieldPriorities: { endDate: { merge: 'ai' }, startDate: { merge: 'ai' } } }), {}));
+  assert.equal(new Date(arbitrated.result.endDate).toISOString(), '2027-01-04T03:00:00.000Z');
+  assert.ok(arbitrated.logs.some((line) => /🕰️ MERGE/.test(line)));
+  const kept = await w1210Quiet(() => core.createFinalEventObject(saved(), row({ _fieldPriorities: { endDate: { merge: 'preserve' }, startDate: { merge: 'preserve' } } }), {}));
+  assert.equal(new Date(kept.result.endDate).toISOString(), '2027-01-04T09:00:00.000Z', 'a strategy that never arbitrates is not overridden');
 
   // "BEAR HAPPY HOUR": the feed says 18:00 to 22:00, the saved weekly night 17:00 to 21:00. Both come from the feed.
   const happy = await w1210Quiet(() => core.createFinalEventObject(

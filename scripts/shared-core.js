@@ -23780,11 +23780,12 @@ Rules:
                 }
             }
 
-            const routeDateConflictToAi = (fieldName === 'startDate' || fieldName === 'endDate')
-                && mergeStrategy === 'clobber'
+            // Asked wherever the conflict would otherwise reach the arbiter: the
+            // date strategies that arbitrate are 'ai' and 'clobber'.
+            if ((fieldName === 'startDate' || fieldName === 'endDate')
+                && (mergeStrategy === 'ai' || mergeStrategy === 'clobber')
                 && this.isArbitrationEligibleField(fieldName)
-                && this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue);
-            if (routeDateConflictToAi) {
+                && this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue)) {
                 // THE SOURCE'S OWN CLOCK. A start or end read from the site's
                 // machine-readable data is a statement, not an opinion to weigh
                 // against the saved value (see sourceStatedClockStands).
@@ -23803,6 +23804,13 @@ Rules:
                     });
                     continue;
                 }
+            }
+
+            const routeDateConflictToAi = (fieldName === 'startDate' || fieldName === 'endDate')
+                && mergeStrategy === 'clobber'
+                && this.isArbitrationEligibleField(fieldName)
+                && this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue);
+            if (routeDateConflictToAi) {
                 queueArbitrationConflict(fieldName, calendarValue, scraperValue);
                 continue;
             }
