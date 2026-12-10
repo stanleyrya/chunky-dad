@@ -35702,3 +35702,21 @@ test('venue statements: a saved night that only venue-contradicted aggregator co
   assert.equal(core.buildVenueStatementCandidates({ parserResults, analyzedEvents: [merged, firstParty] }, { nyc: { events: [savedUnderbear] } }, options).candidates.length, 0, 'a first-party record matched it too');
   assert.equal(core.buildVenueStatementCandidates({ parserResults, analyzedEvents: [merged] }, { nyc: { events: [{ ...savedUnderbear, series: true }] } }, options).candidates.length, 0, 'never a series');
 });
+
+test('venue statements: the venue-other-night stamp rides across the calendar merge — the copy raises no card of its own, and the saved night it matched can be raised', async () => {
+  const core = createCore();
+  const start = new Date(Date.now() + 9 * 86400000);
+  start.setUTCHours(3, 0, 0, 0);
+  const end = new Date(start.getTime() + 4 * 3600000);
+  const stamp = { kind: 'venue-other-night', aggregator: 'Gathr', site: 'venue.example', source: 'Venue', day: start.toISOString().slice(0, 10), otherNights: [{ title: 'UNDERBEAR: Bad Santa', day: '2026-12-18' }], reason: 'Venue\'s own calendar lists "UNDERBEAR: Bad Santa" on 2026-12-18' };
+  const copy = { title: 'Underbear Party', bar: 'STATION 4', address: '3911 Cedar Springs Rd, Dallas, TX 75219', city: 'dallas', timezone: 'America/Chicago', source: 'ai-web', startDate: start, endDate: end, isBearEvent: true, shortName: 'UNDERBEAR', _parserConfig: GATHR, _aggregatorUnbackedWithheld: stamp };
+  const saved = { identifier: 'AAAA2222-0000-4000-8000-000000000001', title: 'Underbear Party', startDate: start, endDate: end, notes: 'bar: STATION 4\naddress: 3911 Cedar Springs Rd, Dallas, TX 75219\ntimezone: America/Chicago\nshortName: UNDERBEAR' };
+  const { result: analyzed } = await withLogsAsync(() => core.prepareEventsForCalendar([copy], buildPrepCalendarAdapter([saved]), {}));
+  const merged = analyzed.find(event => event.title === 'Underbear Party');
+  assert.equal(merged._action, 'merge');
+  assert.equal(merged._aggregatorUnbackedWithheld.kind, 'venue-other-night', 'the stamp survives the merge');
+  assert.equal(merged._aggregatorUnbackedWithheld.noCard, 'the saved night it matched is on the deck by itself');
+  assert.equal(copy._aggregatorUnbackedWithheld.noCard, undefined, 'the parsed record is not rewritten');
+  assert.equal(core.isOwnerReviewCandidate(merged), false);
+  assert.deepEqual(SharedCore.filterEventsForExecution([merged]), [], 'and it writes nothing');
+});

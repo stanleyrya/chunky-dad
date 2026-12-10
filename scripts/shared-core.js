@@ -30373,6 +30373,16 @@ Rules:
             if (analysis.action === 'merge' && analysis.existingEvent) {
                 // Create final merged event that represents exactly what will be saved
                 analyzedEvent = await this.createFinalEventObject(analysis.existingEvent, event, { httpAdapter: calendarAdapter, globalConfig: config, slotTakeover: analysis.slotTakeover || null });
+                // The merged record is a new object and parse-time stamps
+                // do not ride onto it. One must: an aggregator's copy the
+                // venue's own calendar contradicts (reconcileAggregatorPointers,
+                // kind 'venue-other-night') that matched a SAVED night is
+                // how buildVenueStatementCandidates learns that the saved
+                // night has no other support.
+                if (event._aggregatorUnbackedWithheld && typeof event._aggregatorUnbackedWithheld === 'object'
+                    && event._aggregatorUnbackedWithheld.kind === 'venue-other-night') {
+                    analyzedEvent._aggregatorUnbackedWithheld = JSON.parse(JSON.stringify(event._aggregatorUnbackedWithheld));
+                }
                 
                 // Calculate merge diff for display purposes
                 analyzedEvent._mergeDiffBaselineNotes = analysis.existingEvent.notes || '';

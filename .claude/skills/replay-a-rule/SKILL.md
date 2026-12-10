@@ -17,6 +17,8 @@ A rule that looks right on its fixture can still eat real parties. On 2026-10-20
 
 Point it at the worktree that holds the new rule. It prints three tables: title-shape hits, event URLs the crawler would now refuse, classified pages it would now refuse — each with how many runs the record appeared in, so a real event (kept in 12 of 12) stands out from junk (1 of 12, "Events for July 27").
 
+`scripts/replay-aggregator-rules.js <base-repo> <new-repo> [--runs N]` replays the aggregator rules the same way, old tree against new: titles newly read as closure notices, record pairs the fold now joins (or no longer joins), aggregator copies the venue's own calendar lists on another night, and aggregator slot takeovers.
+
 For a rule that is not one of those two, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after
