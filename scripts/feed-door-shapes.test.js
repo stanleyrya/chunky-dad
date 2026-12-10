@@ -126,7 +126,10 @@ test('source audit: an iCalendar door lists running series and dated nights and 
     assert.ok(readable.text.includes('Blow Buddies in the East Village'));
 });
 
-test('source audit: an HTML page is not a feed — the page reader keeps its job', async () => {
+test('source audit: an HTML page is not a feed — the page reader keeps its job', async (t) => {
+    // The fixture's records are October–November 2026; the feed renderer keeps
+    // current records only, so the clock is pinned to the day the feed was read.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-17T12:00:00Z') });
     assert.equal(sourceAudit.readableTextFromFeedBody('<html><body><h1>GRRR</h1></body></html>'), null);
     assert.equal(sourceAudit.feedRecordsFromBody(''), null);
     const adapter = { fetchData: async (url) => ({ url, fetchedAt: '2026-10-17T00:00:00.000Z', html: readFixture('ticketsauce-events-by-organization.json') }) };
