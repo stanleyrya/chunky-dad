@@ -143,13 +143,25 @@ function shouldShowEvent(event) {
     return event.visible !== false;
 }
 
+// A festival's dates are calendar DAYS ("2026-12-03"), not instants.
+// `new Date('2026-12-03')` reads a date-only string as midnight UTC, which is
+// the evening of the 2nd anywhere west of Greenwich — the home page's Bear
+// Runs strip showed every date one day early for US visitors (Mad.Bear
+// 12/2-12/8 for 12/3-12/9). A date-only string is read as that day in the
+// visitor's own zone; anything else (a full timestamp) as before.
+function parseEventDay(value) {
+    const dayOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+    if (dayOnly) return new Date(Number(dayOnly[1]), Number(dayOnly[2]) - 1, Number(dayOnly[3]));
+    return new Date(value);
+}
+
 // Check if the event's configured dates are current (i.e. the event has not ended
 // more than 1 week ago). Events failing this degrade to the undated display.
 function hasCurrentEventDates(event) {
     if (!event.startDate || !event.endDate) {
         return false;
     }
-    const eventEnd = new Date(event.endDate);
+    const eventEnd = parseEventDay(event.endDate);
     if (Number.isNaN(eventEnd.getTime())) {
         return false;
     }
@@ -179,7 +191,7 @@ async function getAvailableBearEvents() {
             }
         });
 
-    dated.sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime());
+    dated.sort((a, b) => parseEventDay(a.startDate).getTime() - parseEventDay(b.startDate).getTime());
     undated.sort((a, b) => a.name.localeCompare(b.name));
 
     return dated.concat(undated);
@@ -203,7 +215,7 @@ function getUpcomingEventDates(event) {
 
     const now = new Date();
     const currentYear = now.getFullYear();
-    const eventEnd = new Date(event.endDate);
+    const eventEnd = parseEventDay(event.endDate);
     
     // If event has passed (end date + 1 week buffer), show next year's dates
     const bufferTime = 7 * 24 * 60 * 60 * 1000; // 1 week in milliseconds
@@ -222,8 +234,8 @@ function formatEventDates(event) {
     const upcomingDates = getUpcomingEventDates(event);
     if (!upcomingDates.startDate || !upcomingDates.endDate) return '';
     
-    const start = new Date(upcomingDates.startDate);
-    const end = new Date(upcomingDates.endDate);
+    const start = parseEventDay(upcomingDates.startDate);
+    const end = parseEventDay(upcomingDates.endDate);
     
     // Format as M/D (e.g., 8/11, 12/3)
     const startFormatted = `${start.getMonth() + 1}/${start.getDate()}`;
