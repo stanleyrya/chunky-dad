@@ -2337,7 +2337,7 @@ class AiWebParser {
         // Title↔OCR consistency gate: with OCR coverage complete, correct
         // flyer↔segment pairings whose flyer text names a sibling listing —
         // BEFORE any per-segment prompt content is built below.
-        this.applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl);
+        this.applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl, html);
 
         // Another event's poster on a card states nothing about that card.
         this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, htmlData);
@@ -4431,6 +4431,35 @@ class AiWebParser {
         return /\p{L}{3,}/u.test(rest) ? rest : text;
     }
 
+    // The same label on a title the MODEL wrote. Where no listing title is
+    // told (a card that opens on a shout, see nameUnderTaglineLine) the
+    // model reads the card itself and copies the line whole: "BEEFDIP 2027
+    // — FLOWER POWER DISCO" and "BEEFDIP 2027 — BEARS ON ALL 4’S" kept the
+    // label the other cards of the week had lost (replay 2026-12-10). The
+    // card's own lines are asked the stripSiteEditionLead question against
+    // the whole page when the window is built; a title that is one of
+    // those lines, label and all, becomes that line's bare name.
+    collectSegmentEditionLeadNames(segment, sourceUrl = null, pageHtml = '') {
+        const names = [];
+        if (!sourceUrl || !pageHtml) return names;
+        for (const rawLine of (segment && Array.isArray(segment.lines) ? segment.lines : [])) {
+            const line = this.normalizeWhitespace(this.decodeBasicEntities(String(rawLine || '')));
+            if (!line || line.length > this.extractionLimits.multiEventTitleMaxChars) continue;
+            const bare = this.stripSiteEditionLead(line, sourceUrl, pageHtml);
+            if (bare && bare !== line) names.push({ full: line, bare });
+        }
+        return names;
+    }
+
+    stripSiteEditionLeadFromExtractedTitle(title, htmlData) {
+        const names = htmlData && Array.isArray(htmlData.segmentEditionLeadNames) ? htmlData.segmentEditionLeadNames : [];
+        if (names.length === 0 || !title) return title;
+        const fold = (value) => this.foldDiacritics(this.decodeEntitiesFully(String(value || ''))).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        const wanted = fold(title);
+        const hit = names.find(entry => fold(entry.full) === wanted);
+        return hit ? hit.bare : title;
+    }
+
     // A slogan printed over a card's name is not the name. A card that
     // opens "Big Boys. Tight Fleece. Stiff Drinks. Naughty Decisions." over
     // "BEARS IN ONESIES" over its date shipped under the slogan
@@ -5149,8 +5178,77 @@ class AiWebParser {
             const trimmed = this.trimLeadingChromeLines(segment.lines);
             if (trimmed !== segment.lines) segment.lines = trimmed;
         }
+        this.returnParagraphTailLines(html, segments);
         segments = this.dropRateTableSegments(segments);
         return this.attachSequentialImageHintsToSegments(html, segments, sourceUrl, ocrResults);
+    }
+
+    // A WINDOW NEVER OPENS IN THE MIDDLE OF A PARAGRAPH. Lines the page
+    // prints in one block, broken only by <br>, are one card's text: the
+    // block cannot belong to two cards. beefdip.com/planned-events closes a
+    // card on "<p>🎟️ Included with Tag<br />🕺🏻 Dance Party<br />🎭 Theme
+    // Night<br />👕 DRESSCODE: …</p>"; the cut fell after the first of those
+    // lines, the other three opened the next window, and the next card
+    // ("BEEFDIP TAKEOVER 2027 AT THE EAGLE") was told to the model, and
+    // shipped, as a party called "Dance Party" (run 20261210-103600).
+    //
+    // Read from the page's markup only: the last line of a window and the
+    // first line of the window after it are neighbours across a <br> inside
+    // one block. Such lines go back to the window their paragraph started
+    // in, for as long as the <br> chain runs. A window is never emptied,
+    // and never loses its first date line (then the cut is left alone).
+    returnParagraphTailLines(html, segments) {
+        const list = Array.isArray(segments) ? segments : [];
+        if (list.length < 2 || !/<br\b/i.test(String(html || ''))) return 0;
+        let pairs = null;
+        const fold = (value) => this.foldHeadingFollowerText(String(value || '').replace(/&#?[0-9a-z]+;/gi, ' '));
+        const buildPairs = () => {
+            const found = new Set();
+            const blocks = String(html)
+                .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1[^>]*>|$)/gi, ' ')
+                .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+                .replace(/<br\b[^>]*>/gi, '\u0001')
+                .replace(/<\/?(?:span|strong|b|em|i|u|a|small|font|mark|sup|sub)\b[^>]*>/gi, '')
+                .replace(/<[^>]*(?:>|$)/g, '\n')
+                .split('\n');
+            for (const block of blocks) {
+                if (!block.includes('\u0001')) continue;
+                const pieces = block.split('\u0001').map(fold).filter(Boolean);
+                for (let i = 0; i + 1 < pieces.length; i++) found.add(`${pieces[i]}\n${pieces[i + 1]}`);
+            }
+            return found;
+        };
+        let moved = 0;
+        for (let index = 1; index < list.length; index++) {
+            const previous = list[index - 1];
+            const current = list[index];
+            if (!previous || !current || !Array.isArray(previous.lines) || !Array.isArray(current.lines)) continue;
+            if (previous.lines.length === 0 || current.lines.length < 2) continue;
+            if (pairs === null) pairs = buildPairs();
+            if (pairs.size === 0) return 0;
+            let count = 0;
+            let tail = fold(previous.lines[previous.lines.length - 1]);
+            while (count < current.lines.length - 1) {
+                const head = fold(current.lines[count]);
+                if (tail.length < 3 || head.length < 3 || !pairs.has(`${tail}\n${head}`)) break;
+                if (this.hasMultiEventDateSignal(current.lines[count])) break;
+                tail = head;
+                count++;
+            }
+            if (count === 0) continue;
+            const returned = current.lines.slice(0, count);
+            const rest = current.lines.slice(count);
+            if (!this.segmentHasDateSignal(rest)) continue;
+            previous.lines = previous.lines.concat(returned);
+            current.lines = rest;
+            for (const segment of [previous, current]) {
+                const rebuilt = this.extractRawHtmlForMultiEventSegment(html, segment.lines);
+                if (rebuilt) segment.html = rebuilt;
+            }
+            moved += count;
+            console.log(`🧵 PARAGRAPH: ${count} line(s) ("${returned[0]}"${count > 1 ? ` … "${returned[count - 1]}"` : ''}) share a paragraph with the end of "${this.deriveSegmentListingTitle(previous) || previous.lines[0]}" — returned to it; the next window opens at "${rest[0]}"`);
+        }
+        return moved;
     }
 
     // A line that states prices and little else: "Weekday $150 | Weekend
@@ -5506,6 +5604,10 @@ class AiWebParser {
                 refuseProse: true,
                 pageHtml: htmlData && typeof htmlData.html === 'string' ? htmlData.html : ''
             }),
+            // The card's lines that wear the site's edition label, each with
+            // its bare name (see stripSiteEditionLeadFromExtractedTitle).
+            segmentEditionLeadNames: this.collectSegmentEditionLeadNames(segment, sourceUrl,
+                htmlData && typeof htmlData.html === 'string' ? htmlData.html : ''),
             segmentDateContext: segmentDateContextLine,
             // The card's own lines and the page's date anchor, for the
             // printed-date fallback (see readCardPrintedDate).
@@ -21175,6 +21277,30 @@ class AiWebParser {
         return extras;
     }
 
+    // The names a slogan-headed card may go by, for "is this poster this
+    // card's own": the line under the slogan (nameUnderTaglineLine), with
+    // the site's edition label dropped off its front (stripSiteEditionLead:
+    // a label every poster of the week prints names no one card). A shout
+    // may itself be the name, so both lines are returned there. [] for a
+    // card that does not open on a slogan: its listing title is its name
+    // and the caller already has it.
+    getCardOwnNameCandidates(segment, listingTitle, sourceUrl = '', pageHtml = '') {
+        const named = this.nameUnderTaglineLine(segment, listingTitle);
+        if (!named) return [];
+        const title = this.normalizeWhitespace(String(listingTitle || ''));
+        let under = named.name;
+        if (!under) {
+            const lines = (segment && Array.isArray(segment.lines) ? segment.lines : [])
+                .map(line => this.normalizeWhitespace(String(line || '')))
+                .filter(line => line && !/^(SEGMENT_[A-Z_]+|OCR_IMAGE_TEXT)/i.test(line));
+            const next = lines[lines.findIndex(line => line === title) + 1] || '';
+            if (!next || this.isLikelyMultiEventLocationLine(next)) return [];
+            under = next;
+        }
+        const bare = this.stripSiteEditionLead(this.decodeBasicEntities(under), sourceUrl, pageHtml);
+        return named.name ? [bare] : [title, bare];
+    }
+
     // Post-pairing title↔OCR consistency gate: once segment OCR coverage is
     // complete, every OCR flyer's text is checked against its owner segment's
     // listing title. A flyer sharing NO title token with its owner that
@@ -21184,7 +21310,7 @@ class AiWebParser {
     // matches its owner at all — or matches nobody — is left alone, so correct
     // exact-URL pairings can never thrash (fail open). Ownership is judged by
     // getSegmentImageUrlKeys, the SAME keys filterOcrResultsForSegment uses.
-    applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl = '') {
+    applySegmentOcrConsistencyGate(segments, ocrResults, sourceUrl = '', pageHtml = '') {
         const sourceSegments = Array.isArray(segments) ? segments : [];
         const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
         if (sourceSegments.length < 2 || ocrList.length === 0) return sourceSegments;
@@ -21193,10 +21319,28 @@ class AiWebParser {
         const pairingEligibility = this.buildSegmentPairingEligibility(sourceSegments);
         const segmentInfos = sourceSegments.map((segment, index) => {
             const title = this.deriveSegmentListingTitle(segment);
+            // A card that opens on a slogan is NAMED by the line under it
+            // (nameUnderTaglineLine), and its own poster prints that name,
+            // not the slogan. Judged by the slogan, "🖤 WHEN DARKNESS BECOMES
+            // DESIRE." shared no word with the Black Ball poster on its own
+            // card, the poster was moved to "SPECIAL EVENT AT CC SLAUGHTERS"
+            // two days earlier on the venue's name alone, and that
+            // placeholder shipped as a second "BLACK BALL"
+            // (beefdip.com/planned-events, replay 2026-12-10; the splash and
+            // furball pool posters left their cards the same way). The
+            // owner is judged by its card's name; where the first line is a
+            // shout that may itself be the name, by both lines. Which
+            // sibling a homeless poster names is still asked of the listing
+            // titles, as before.
+            const ownNames = this.getCardOwnNameCandidates(segment, title, sourceUrl, pageHtml);
+            const ownTitleTokens = ownNames.length > 0
+                ? Array.from(new Set(ownNames.flatMap(name => this.core.getCrossSourceTitleTokens(name))))
+                : null;
             return {
                 segment,
                 title,
                 titleTokens: this.core.getCrossSourceTitleTokens(title),
+                ownTitleTokens,
                 eligible: pairingEligibility[index],
                 keys: this.getSegmentImageUrlKeys(segment, sourceUrl)
             };
@@ -21221,6 +21365,10 @@ class AiWebParser {
                 if (!ownsImage) continue;
                 // Any title-token overlap corroborates the current pairing.
                 if (matchedCount(owner) > 0) continue;
+                if (owner.ownTitleTokens && owner.ownTitleTokens.some(token => ocrTokens.has(token))) {
+                    console.log(`🖼️💬 POSTER HOME: ${ocr.url} stays on its card — the poster prints the card's name ("${this.getCardOwnNameCandidates(owner.segment, owner.title, sourceUrl, pageHtml).join('" / "')}"), which stands under the slogan "${owner.title}"`);
+                    continue;
+                }
                 const candidates = [];
                 for (let j = 0; j < segmentInfos.length; j++) {
                     if (j === i) continue;
@@ -21234,7 +21382,24 @@ class AiWebParser {
                 }
                 if (candidates.length === 0) continue; // names nobody → leave alone
                 const maxMatched = Math.max(...candidates.map(candidate => candidate.matched));
-                const topCandidates = candidates.filter(candidate => candidate.matched === maxMatched);
+                let topCandidates = candidates.filter(candidate => candidate.matched === maxMatched);
+                // One card printed more than once is one target. A week
+                // programme repeats a standing night's card under every day
+                // ("BEEFDIP TAKEOVER 2027 AT THE EAGLE", seven times): its
+                // posters matched all the copies equally, were detached as
+                // naming "multiple sibling titles", and one came back as a
+                // party of its own, an all-day "THE BEEFDIP TAKEOVER 2027"
+                // (replay 2026-12-10). Siblings that carry the very same
+                // listing title are that one listing; the first copy on the
+                // page takes the poster.
+                if (topCandidates.length > 1) {
+                    const titleKey = (candidate) => this.normalizeWhitespace(String(segmentInfos[candidate.index].title || '')).toLowerCase();
+                    const firstKey = titleKey(topCandidates[0]);
+                    if (firstKey && topCandidates.every(candidate => titleKey(candidate) === firstKey)) {
+                        console.log(`🖼️👯 SAME CARD: ${ocr.url} names "${segmentInfos[topCandidates[0].index].title}", a card this page prints ${topCandidates.length} times — one listing, the first copy takes the poster`);
+                        topCandidates = [topCandidates[0]];
+                    }
+                }
                 if (!(owner.segment.ocrExcludedUrlKeys instanceof Set)) {
                     owner.segment.ocrExcludedUrlKeys = new Set();
                 }
@@ -29481,6 +29646,15 @@ TEXT:
             if (unclockedTitle !== title) {
                 console.log(`🤖 AI Web: Stripped leading clock from title "${title}" → "${unclockedTitle}"`);
                 title = unclockedTitle;
+            }
+        }
+        // …and the site's edition label, where the model copied a card line
+        // that wears it (see stripSiteEditionLeadFromExtractedTitle).
+        if (title) {
+            const unlabelledTitle = this.stripSiteEditionLeadFromExtractedTitle(title, htmlData);
+            if (unlabelledTitle !== title) {
+                console.log(`🏷️✂️ EDITION LEAD: "${title}" → "${unlabelledTitle}" — the site's own name and year before a dash is a label this page wears on three or more parties, not part of this one's name`);
+                title = unlabelledTitle;
             }
         }
         const aiDescription = this.firstNonEmpty(aiEvent.description, aiEvent.desc, '');
