@@ -2140,6 +2140,11 @@ class WebAdapter {
     // ignore the cap entirely — including the overflow retry's explicit 768px
     // request, which therefore returned identical bytes and was skipped.
     async fetchImageAsBase64(url, timeoutSeconds = 30, maxDimension = 1024, imageMeta = null) {
+        // A picture download is a request too, and it does not pass
+        // fetchData: the never-requested hosts (the social networks and
+        // their picture hosts) are refused here as well, whoever asks.
+        const neverReason = this.getNeverRequestReason(url);
+        if (neverReason) throw this.buildNeverRequestRefusal(`Failed to fetch image as base64: ${neverReason}`, url);
         if (this.isNode) {
             try {
                 let bytes;

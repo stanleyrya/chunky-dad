@@ -21153,12 +21153,38 @@ class AiWebParser {
     // still-salvaged fresh result and suppresses the negative-cache write (a
     // context-overflow verdict must not clobber a cache entry that already
     // holds legitimate salvaged text).
+    // A PICTURE ON A HOST THIS PIPELINE NEVER REQUESTS (the social networks
+    // and their picture hosts — the core's one rule,
+    // FetchPoliteness.neverRequestReason). A venue page that embeds its
+    // Instagram feed lists scontent-*.cdninstagram.com pictures as plain
+    // <img> tags; picture downloads do not pass the page gate, so eight of
+    // them were requested (all 403) in run 20261210-103600. Every picture
+    // download in this parser asks here first. The address may stay on the
+    // event as text — it is only never fetched. One log line per address
+    // per run; '' when the picture may be downloaded.
+    getNeverRequestedImageReason(imageUrl) {
+        const Core = this.core && this.core.constructor;
+        const gate = Core && Core.FetchPoliteness;
+        const reason = gate && typeof gate.neverRequestReason === 'function' ? gate.neverRequestReason(imageUrl) : '';
+        if (!reason) return '';
+        if (!this.neverRequestedImageUrls) this.neverRequestedImageUrls = new Set();
+        if (!this.neverRequestedImageUrls.has(imageUrl)) {
+            this.neverRequestedImageUrls.add(imageUrl);
+            console.log(`📵 AI Web: Picture not downloaded — ${reason}: ${String(imageUrl).split('?')[0]}`);
+        }
+        return reason;
+    }
+
     async requestAndCacheOcrResult(imageUrl, ocrConfig = {}, passLabel = 'ocr', httpAdapter = null, healContext = null) {
         const rawUrl = String(imageUrl || '').trim();
         const normalizedUrl = this.normalizeHttpUrlValue(this.unwrapImageProxyUrl(rawUrl) || rawUrl);
         if (!normalizedUrl) {
             throw new Error('Missing image URL');
         }
+        // Never requested, never cached as a failure: nothing was learned
+        // about the picture, only that it is not ours to fetch.
+        const neverReason = this.getNeverRequestedImageReason(normalizedUrl);
+        if (neverReason) throw new Error(`${neverReason} — not downloading the picture`);
         // PER-RUN MEMORY OF DEAD IMAGES. A site's chrome (a masthead, a
         // "buy tickets" badge) is on every page it serves, so a broken one is
         // re-downloaded once per page — sickeningevents.com/ticket2.png 404'd
@@ -32712,6 +32738,7 @@ TEXT:
         if (!httpAdapter || typeof httpAdapter.fetchImageAsBase64 !== 'function') return null;
         // A picture whose download already failed this run is not asked again.
         if (this.failedImageDownloadUrls && this.failedImageDownloadUrls.has(url)) return null;
+        if (this.getNeverRequestedImageReason(url)) return null;
         let base64Image;
         try {
             base64Image = await httpAdapter.fetchImageAsBase64(url, ocrConfig.timeoutSeconds);
@@ -32785,7 +32812,7 @@ TEXT:
                 const cached = await this.readCachedOcrResult(this.upgradeCdnThumbnailUrl(imageUrl), ocrConfig);
                 if (cached) return cached.failureKind ? null : shaped(cached);
             }
-            if (!httpAdapter || /^https?:\/\/[^/?#]*(?:cdninstagram\.com|fbcdn\.net|instagram\.com|facebook\.com)(?:[:/?#]|$)/i.test(String(imageUrl || ''))) return null;
+            if (!httpAdapter || this.getNeverRequestedImageReason(String(imageUrl || ''))) return null;
             return shaped(await this.getOcrTextForImage(imageUrl, ocrConfig, 'flyer evidence', httpAdapter));
         } catch (_) {
             return null;

@@ -318,6 +318,32 @@ function getSocialIdentityFieldForHost(host) {
     return undefined;
 }
 
+// THE SOCIAL NETWORKS' OTHER DOORS. Instagram and Facebook serve their
+// pictures and files from hosts of their own (scontent-*.cdninstagram.com,
+// *.fbcdn.net, *.fbsbx.com; fb.com is Facebook's short address). A venue
+// page that embeds its Instagram feed carries those addresses as plain
+// <img> tags, and the picture downloads went to them (run 20261210-103600,
+// Crown & Anchor: 8 downloads of scontent-*.cdninstagram.com, all 403).
+// A request to one of these is a request to the network itself, so the
+// never-request rule (FetchPoliteness.neverRequestReason) reads this beside
+// SOCIAL_IDENTITY_FIELD_BY_HOST. Value = the network the host belongs to.
+const SOCIAL_NETWORK_ASSET_HOSTS = {
+    'cdninstagram.com': 'Instagram',
+    'fbcdn.net': 'Facebook',
+    'fbsbx.com': 'Facebook',
+    'fb.com': 'Facebook'
+};
+
+// The network a host serves files for ('' when it is not one of theirs).
+function getSocialNetworkAssetOwner(host) {
+    const normalized = String(host || '').toLowerCase();
+    if (!normalized) return '';
+    for (const domain of Object.keys(SOCIAL_NETWORK_ASSET_HOSTS)) {
+        if (normalized === domain || normalized.endsWith(`.${domain}`)) return SOCIAL_NETWORK_ASSET_HOSTS[domain];
+    }
+    return '';
+}
+
 // Path extensions that mark a URL as a static ASSET (image/font/stylesheet/
 // script) — a file, never a page a person visits (observed 2026-08-02: a
 // webflow CDN ".../image-asset%20(4).jpeg" beat https://www.massive.club/ for
@@ -36278,7 +36304,12 @@ class FetchPoliteness {
     static neverRequestReason(url) {
         const match = String(url || '').match(/^https?:\/\/(?:[^/?#@]*@)?([^/?#:]+)/i);
         const host = match ? match[1].toLowerCase().replace(/\.$/, '') : '';
-        if (!host || getSocialIdentityFieldForHost(host) === undefined) return '';
+        if (!host) return '';
+        // Their picture and file hosts are theirs too (an embedded feed's
+        // <img> tags — see SOCIAL_NETWORK_ASSET_HOSTS).
+        const assetOwner = getSocialNetworkAssetOwner(host);
+        if (assetOwner) return `${host} belongs to ${assetOwner}, a social network never requested by this pipeline`;
+        if (getSocialIdentityFieldForHost(host) === undefined) return '';
         return `${host} is a social network, never requested by this pipeline`;
     }
 

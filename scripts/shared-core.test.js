@@ -32476,6 +32476,27 @@ test('off-site listing: a page is judged where the request landed, not where the
 // page. The refusal now sits in the gate, ahead of robots.txt.
 // ---------------------------------------------------------------------------
 
+test('never requested: the social networks\' picture and file hosts are theirs too — refused for every kind of request, a counted asset included', async () => {
+  // Run 20261210-103600: a venue page embedding its Instagram feed listed
+  // scontent-*.cdninstagram.com pictures and eight were downloaded (all 403).
+  const never = SharedCore.FetchPoliteness.neverRequestReason;
+  assert.equal(never('https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg?stp=dst-jpg'),
+    'scontent-lga3-2.cdninstagram.com belongs to Instagram, a social network never requested by this pipeline');
+  assert.equal(never('https://scontent.xx.fbcdn.net/v/t39/1.jpg'), 'scontent.xx.fbcdn.net belongs to Facebook, a social network never requested by this pipeline');
+  assert.equal(never('https://lookaside.fbsbx.com/lookaside/crawler/media/?media_id=1'), 'lookaside.fbsbx.com belongs to Facebook, a social network never requested by this pipeline');
+  assert.equal(never('https://fb.com/events/1'), 'fb.com belongs to Facebook, a social network never requested by this pipeline');
+  assert.equal(never('https://CDNINSTAGRAM.com/x.jpg'), 'cdninstagram.com belongs to Instagram, a social network never requested by this pipeline');
+  let performed = 0;
+  const { gate } = makePoliteness({ robots: 'enforce' });
+  for (const kind of ['page', 'asset', 'api']) {
+    await assert.rejects(
+      gate.run('https://scontent-lga3-2.cdninstagram.com/v/x.jpg', async () => { performed++; }, { kind }),
+      (error) => error.politeness.reason === 'never-request' && error.retryable === false);
+  }
+  assert.equal(performed, 0);
+  assert.match(gate.refusalReasonFor('https://scontent.xx.fbcdn.net/v/1.jpg'), /belongs to Facebook/);
+});
+
 test('never requested: a social network address is refused by the gate before its robots.txt is read, whatever the robots mode and whatever the kind of request', async () => {
   const never = SharedCore.FetchPoliteness.neverRequestReason;
   assert.equal(never('https://www.facebook.com/events/1657399302403721/'), 'www.facebook.com is a social network, never requested by this pipeline');
@@ -32484,7 +32505,8 @@ test('never requested: a social network address is refused by the gate before it
   assert.equal(never('https://user:pw@www.instagram.com:443/p/1'), 'www.instagram.com is a social network, never requested by this pipeline');
   // The host decides, never a mention of the name somewhere else.
   for (const other of [
-    'https://scontent-lga3-1.cdninstagram.com/v/t51/x.jpg',
+    'https://notcdninstagram.com/v/t51/x.jpg',
+    'https://fbcdn.net.pictures.example/x.jpg',
     'https://notfacebook.com/events/1',
     'https://facebook.com.tickets.example/e/1',
     'https://blackeagletoronto.com/?next=https://www.instagram.com/x',

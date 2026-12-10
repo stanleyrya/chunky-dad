@@ -69,6 +69,22 @@ global.logger = {
   apiCall: (component, message, data) => console.log(`[${component}] API: ${message}`, data || '')
 };
 
+// HOSTS THIS BOT NEVER REQUESTS: the social networks and their picture
+// hosts (Instagram, Facebook, cdninstagram.com, fbcdn.net …) — the scraper's
+// one rule, SharedCore.FetchPoliteness.neverRequestReason, asked at the two
+// places this tool puts a request on the wire (downloadFile, each redirect
+// hop included, and fetchPageContent). '' when the URL may be requested.
+const { SharedCore } = require('../scripts/shared-core.js');
+const neverRequestedLogged = new Set();
+function neverRequestReason(url) {
+  const reason = SharedCore.FetchPoliteness.neverRequestReason(url);
+  if (reason && !neverRequestedLogged.has(url)) {
+    neverRequestedLogged.add(url);
+    console.log(`📵 Not requested — ${reason}: ${String(url).split('?')[0]}`);
+  }
+  return reason;
+}
+
 // Import calendar core for parsing
 require('../js/event-schema.js');
 const CalendarCore = require('../js/calendar-core.js');
@@ -673,6 +689,11 @@ async function extractWikipediaLogo(wikipediaUrl) {
 // Fetch page content with proper headers
 async function fetchPageContent(url) {
   return new Promise((resolve, reject) => {
+    const never = neverRequestReason(url);
+    if (never) {
+      reject(new Error(never));
+      return;
+    }
     const parsedUrl = new URL(url);
     const client = parsedUrl.protocol === 'https:' ? https : http;
     const zlib = require('zlib');
@@ -770,6 +791,13 @@ function downloadFile(url, outputPath, timeout = 30000, maxRedirects = 5, valida
     const downloadWithRedirects = (currentUrl, redirectCount = 0) => {
       if (redirectCount > maxRedirects) {
         reject(new Error(`Too many redirects (max: ${maxRedirects})`));
+        return;
+      }
+      // The first address and every redirect hop: a never-requested host
+      // (a social network or its picture host) is not asked.
+      const never = neverRequestReason(currentUrl);
+      if (never) {
+        reject(new Error(never));
         return;
       }
       const parsedUrl = new URL(currentUrl);
@@ -1840,4 +1868,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { optimizeEventImage, optimizeExistingEventImages, downloadImage, downloadImageWithSize, downloadEventImage, extractImageUrls, extractLinktreeProfilePicture, isLinktreeUrl, extractWikipediaLogo, isWikipediaUrl, fetchPageContent, generateLinktreeFaviconFilename, generateWikipediaFaviconFilename, downloadImageWithCustomFilename, shouldDownloadImage, getGoogleFaviconDomain, buildFaviconFallbackLadder, shouldSkipKnownMiss, recordFaviconMiss, loadFaviconMissCache, saveFaviconMissCache, looksLikeImage, attemptFaviconRungDownload, downloadFaviconWithFallback };
+module.exports = { neverRequestReason, downloadFile, fetchPageContent, optimizeEventImage, optimizeExistingEventImages, downloadImage, downloadImageWithSize, downloadEventImage, extractImageUrls, extractLinktreeProfilePicture, isLinktreeUrl, extractWikipediaLogo, isWikipediaUrl, fetchPageContent, generateLinktreeFaviconFilename, generateWikipediaFaviconFilename, downloadImageWithCustomFilename, shouldDownloadImage, getGoogleFaviconDomain, buildFaviconFallbackLadder, shouldSkipKnownMiss, recordFaviconMiss, loadFaviconMissCache, saveFaviconMissCache, looksLikeImage, attemptFaviconRungDownload, downloadFaviconWithFallback };

@@ -26043,3 +26043,35 @@ test('one destination: a banner and a card of the same party on the same day are
   const inner = [card(0, 'Bearracuda', 12, 11, ''), card(1, 'Bear', 12, 11, '')];
   assert.deepEqual([0, 1].map(parser.groupCardsOfOneListing(inner)), [0, 1]);
 });
+
+test('pictures on a social network host are never downloaded: one log line per address, no adapter call, no failure cached', async () => {
+  // Run 20261210-103600, Crown & Anchor: the page embeds its Instagram feed
+  // and eight scontent-*.cdninstagram.com pictures were requested (all 403).
+  const parser = createParser();
+  let downloads = 0;
+  let cacheWrites = 0;
+  const httpAdapter = { fetchImageAsBase64: async () => { downloads++; return 'base64imagedata'; } };
+  parser.writeCachedOcrResult = async () => { cacheWrites++; return 'path'; };
+  parser.core.callAiGenerate = async () => 'TEXT';
+  const ocrConfig = { enabled: true, cacheEnabled: false, model: 'm', prompt: 'ocr prompt', timeoutSeconds: 5 };
+  const url = 'https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg?stp=dst-jpg_e35&_nc_ohc=abc';
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (message) => logs.push(String(message));
+  try {
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(() => parser.requestAndCacheOcrResult(url, ocrConfig, 'ocr-all', httpAdapter), /belongs to Instagram.*not downloading the picture/);
+    }
+    assert.equal(parser.getNeverRequestedImageReason('https://scontent.xx.fbcdn.net/v/1.jpg'), 'scontent.xx.fbcdn.net belongs to Facebook, a social network never requested by this pipeline');
+    assert.equal(parser.getNeverRequestedImageReason('https://onlyatthecrown.com/wp-content/uploads/flyer.jpg'), '');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(downloads, 0);
+  assert.equal(cacheWrites, 0, 'not remembered as a dead picture across runs');
+  const lines = logs.filter(line => line.startsWith('📵 AI Web: Picture not downloaded'));
+  assert.deepEqual(lines, [
+    '📵 AI Web: Picture not downloaded — scontent-lga3-2.cdninstagram.com belongs to Instagram, a social network never requested by this pipeline: https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg',
+    '📵 AI Web: Picture not downloaded — scontent.xx.fbcdn.net belongs to Facebook, a social network never requested by this pipeline: https://scontent.xx.fbcdn.net/v/1.jpg'
+  ]);
+});

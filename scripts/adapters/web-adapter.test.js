@@ -2054,6 +2054,27 @@ test('redirects: a cached page remembers where it landed; one that landed on a n
   }
 });
 
+test('never requested: a picture on a social network\'s host is not downloaded — fetchImageAsBase64 refuses before the network', async () => {
+  const originalFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async () => { calls++; return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) }; };
+  try {
+    for (const url of [
+      'https://scontent-lga3-2.cdninstagram.com/v/t51.82787-15/857843056_n.jpg?stp=dst-jpg',
+      'https://scontent.xx.fbcdn.net/v/t39/1.jpg',
+      'https://www.instagram.com/p/abc/media/?size=l'
+    ]) {
+      await assert.rejects(
+        () => makeAdapter().fetchImageAsBase64(url),
+        (error) => error.politeness && error.politeness.reason === 'never-request' && error.retryable === false
+          && /^Failed to fetch image as base64: .*social network/.test(error.message), url);
+    }
+    assert.equal(calls, 0, 'nothing went on the wire');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('never requested: a social network address is refused before memo, cache, robots.txt and network — with the gate, without it, and when fetch walked the hop itself', async () => {
   // 2026-11-08: an event's own ticket link, facebook.com/events/…, went to
   // the crawl without passing URL discovery; the gate requested
@@ -2077,8 +2098,10 @@ test('never requested: a social network address is refused before memo, cache, r
       () => makeAdapter().fetchData('https://forms.example/submit', { method: 'POST', body: 'a=1' }),
       /it redirects to https:\/\/m\.facebook\.com\/login — m\.facebook\.com is a social network, never requested by this pipeline; what came back is not kept/);
 
-    // Other hosts — a CDN that merely carries the name — are not the network.
-    assert.equal(makeAdapter().getNeverRequestReason('https://scontent-lga3-1.cdninstagram.com/v/t51/x.jpg'), '');
+    // The networks' own picture hosts are the network (2026-12-10: eight
+    // cdninstagram.com picture downloads from an embedded feed).
+    assert.match(makeAdapter().getNeverRequestReason('https://scontent-lga3-1.cdninstagram.com/v/t51/x.jpg'), /belongs to Instagram/);
+    // Other hosts — one that merely carries the name — are not the network.
     assert.equal(makeAdapter().getNeverRequestReason('https://notfacebook.com/events/1'), '');
     assert.equal(makeAdapter().getNeverRequestReason('https://blackeagletoronto.com/?next=https://www.instagram.com/x'), '');
   });
