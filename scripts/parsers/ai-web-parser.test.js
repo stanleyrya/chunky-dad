@@ -26666,3 +26666,32 @@ test('paragraph rule: lines that share a <br> paragraph with the end of a window
   assert.deepEqual(noBreaks[1].lines.length, 6);
   assert.equal(movedDateless, 0, 'a window is never left without its date line');
 });
+
+test('OCR consistency gate: a card the page prints more than once is one target for its poster, not "multiple siblings"', () => {
+  const parser = createParser();
+  const flyer = 'https://bearweek.example/uploads/takeover-04.webp';
+  const takeover = () => ({ lines: ['BEARWEEK TAKEOVER AT THE ANCHOR', 'Mon Jan 25 • 10PM • The Anchor', 'Seven nights of leather vibes and DJ sets.'], html: '', imageHintUrls: [] });
+  const build = (other) => [
+    { lines: ['FURBALL GEAR NIGHT', 'Friday, January 29 • 10 PM – 4 AM', 'Harbour Nightclub'], html: '', imageHintUrls: [flyer] },
+    takeover(),
+    other
+  ];
+  const ocrResults = [{ url: flyer, text: 'BEARWEEK TAKEOVER\n7 NIGHTS OF LEATHER\nTHE ANCHOR', eventSummary: '' }];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  const repeated = build(takeover());
+  const distinct = build({ lines: ['THE ANCHOR: BEARWEEK TAKEOVER', 'Sat Jan 30 • 4AM • The Anchor'], html: '', imageHintUrls: [] });
+  try {
+    parser.applySegmentOcrConsistencyGate(repeated, ocrResults, W1210B_WEEK_URL);
+    parser.applySegmentOcrConsistencyGate(distinct, ocrResults, W1210B_WEEK_URL);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.deepEqual(repeated[1].imageHintUrls, [flyer], 'the first copy of the card takes the poster');
+  assert.deepEqual(repeated[2].imageHintUrls, []);
+  assert.ok(logs.some((line) => /🖼️👯 SAME CARD: .*takeover-04\.webp names "BEARWEEK TAKEOVER AT THE ANCHOR", a card this page prints 2 times/.test(line)));
+  assert.deepEqual(distinct[1].imageHintUrls, [], 'two differently named siblings matched equally: detached, as before');
+  assert.deepEqual(distinct[2].imageHintUrls, []);
+  assert.ok(logs.some((line) => /Detached OCR image .*takeover-04\.webp/.test(line)));
+});

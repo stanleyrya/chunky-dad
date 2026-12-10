@@ -21349,7 +21349,24 @@ class AiWebParser {
                 }
                 if (candidates.length === 0) continue; // names nobody → leave alone
                 const maxMatched = Math.max(...candidates.map(candidate => candidate.matched));
-                const topCandidates = candidates.filter(candidate => candidate.matched === maxMatched);
+                let topCandidates = candidates.filter(candidate => candidate.matched === maxMatched);
+                // One card printed more than once is one target. A week
+                // programme repeats a standing night's card under every day
+                // ("BEEFDIP TAKEOVER 2027 AT THE EAGLE", seven times): its
+                // posters matched all the copies equally, were detached as
+                // naming "multiple sibling titles", and one came back as a
+                // party of its own, an all-day "THE BEEFDIP TAKEOVER 2027"
+                // (replay 2026-12-10). Siblings that carry the very same
+                // listing title are that one listing; the first copy on the
+                // page takes the poster.
+                if (topCandidates.length > 1) {
+                    const titleKey = (candidate) => this.normalizeWhitespace(String(segmentInfos[candidate.index].title || '')).toLowerCase();
+                    const firstKey = titleKey(topCandidates[0]);
+                    if (firstKey && topCandidates.every(candidate => titleKey(candidate) === firstKey)) {
+                        console.log(`🖼️👯 SAME CARD: ${ocr.url} names "${segmentInfos[topCandidates[0].index].title}", a card this page prints ${topCandidates.length} times — one listing, the first copy takes the poster`);
+                        topCandidates = [topCandidates[0]];
+                    }
+                }
                 if (!(owner.segment.ocrExcludedUrlKeys instanceof Set)) {
                     owner.segment.ocrExcludedUrlKeys = new Set();
                 }
