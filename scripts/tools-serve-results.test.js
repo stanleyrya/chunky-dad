@@ -2664,6 +2664,67 @@ test('review routes: the deck carries the run URL the phone fetches from, and th
   }
 });
 
+test('review routes: the execute link carries the decision store\'s stamp and keeps it current; the phone reads the store from the server (read only); approvals the last execution never read still wait', async () => {
+  const { buildScriptableExecuteLink } = require('../tools/serve-results');
+  assert.equal(buildScriptableExecuteLink('20300101-051500', 'display-saved-run', 'https://mac.example.ts.net/review/run/20300101-051500.json', { count: 1068, newest: '2030-01-01T03:51:42.000Z' }),
+    'scriptable:///run?scriptName=display-saved-run&runId=20300101-051500&reviewExecute=1&runUrl=https%3A%2F%2Fmac.example.ts.net%2Freview%2Frun%2F20300101-051500.json&decisions=1068&decisionsAt=2030-01-01T03%3A51%3A42.000Z');
+  assert.equal(buildScriptableExecuteLink('20300101-051500', 'display-saved-run', '', { count: 0, newest: '' }), 'scriptable:///run?scriptName=display-saved-run&runId=20300101-051500&reviewExecute=1&decisions=0&decisionsAt=');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-review-server-'));
+  const serverTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-server-dir-'));
+  fs.mkdirSync(path.join(dir, 'runs'));
+  // The run was executed at 03:55; the removal was approved at 03:51 and the
+  // phone's copy of the store did not have it yet.
+  const run = { ...reviewRunFixture('20300101-051500'), executions: [{ executedAt: '2020-01-01T03:55:55.000Z', via: 'owner-review', processed: 0, failed: 0 }] };
+  fs.writeFileSync(path.join(dir, 'runs', '20300101-051500.json'), JSON.stringify(run));
+  const card = { key: 'manual|remove-ptown-tea-dance-2030-10-04', kind: 'manual', action: 'remove', title: 'Tea Dance', why: 'not a bear event', city: 'ptown', uid: 'U9', identifier: 'U9', startDate: '2030-10-04T20:00:00.000Z', endDate: '2030-10-04T23:00:00.000Z', timezone: 'America/New_York', createdAt: '2030-01-01T00:00:00.000Z' };
+  fs.writeFileSync(path.join(dir, 'manual-cards.json'), JSON.stringify({ version: 1, cards: [card] }));
+  const stored = { version: 1, decisions: [{ key: card.key, kind: 'manual', verdict: 'approve', stampedAt: '2020-01-01T03:51:42.000Z', runId: '20300101-051500', reason: null, snapshot: card }] };
+  const storePath = path.join(dir, 'owner-decisions.json');
+  fs.writeFileSync(storePath, JSON.stringify(stored, null, 2));
+  const previousEnv = process.env.CHUNKY_SHARED_STORAGE_DIR;
+  const previousServerDir = process.env.CHUNKY_SERVER_DIR;
+  process.env.CHUNKY_SHARED_STORAGE_DIR = dir;
+  process.env.CHUNKY_SERVER_DIR = serverTmp;
+  const state = createServerState({ publicOrigin: 'https://mac.example.ts.net/' });
+  try {
+    // What the phone fetches: the store itself, and the request changes nothing.
+    const before = fs.readFileSync(storePath, 'utf8');
+    const served = await request(state, 'GET', '/review/decisions.json');
+    assert.equal(served.status, 200);
+    assert.deepEqual(JSON.parse(served.body).decisions.map((d) => d.key), [card.key]);
+    assert.equal(fs.readFileSync(storePath, 'utf8'), before, 'read only');
+
+    const deck = JSON.parse((await request(state, 'GET', '/review/deck.json')).body);
+    assert.deepEqual(deck.decisionStore, { count: 1, newest: '2020-01-01T03:51:42.000Z' });
+    const row = deck.decided.find((d) => d.key === card.key);
+    assert.equal(row.pendingExecute, true, 'approved before the last execution, never removed → waiting');
+    const page = await request(state, 'GET', '/review');
+    assert.ok(page.body.includes('"decisionStore":{"count":1,"newest":"2020-01-01T03:51:42.000Z"}'), 'the page knows the store it shows');
+    assert.ok(page.body.includes("'&decisions=' + stamp.count + '&decisionsAt=' + encodeURIComponent(String(stamp.newest || ''))"), 'and puts its stamp on the execute link');
+    assert.ok(page.body.includes(' approved before the last execution, which did not carry '), 'the button says which approvals the last execute never read');
+    assert.ok(page.body.includes("' in the store (' + (phoneTally.source === 'mac' ? 'from the Mac'"), 'the phone line shows the decision tally');
+
+    // Every answer that changes the store returns its new stamp (the page updates the link).
+    const swipe = JSON.parse((await request(state, 'POST', '/review/decide', JSON.stringify({ key: 'event|furball|rockbar|2030-10-03', kind: 'new', verdict: 'approve', runId: '20300101-051500', snapshot: { title: 'FURBALL NYC' } }))).body);
+    assert.equal(swipe.store.count, 2);
+    assert.equal(swipe.store.newest, swipe.decision.stampedAt);
+    const undone = JSON.parse((await request(state, 'POST', '/review/decide', JSON.stringify({ key: 'event|furball|rockbar|2030-10-03', verdict: 'clear' }))).body);
+    assert.deepEqual(undone.store, { count: 1, newest: '2020-01-01T03:51:42.000Z' });
+
+    // The phone's note with its tally comes back whole.
+    await request(state, 'POST', '/review/phone-note', JSON.stringify({ at: '2030-01-01T06:20:00.000Z', title: 'Executed', message: 'Run 20300101-051500 executed on the phone — decisions: 1 in the store (from the Mac), 1 acted on, 0 skipped', runId: '20300101-051500', summary: { created: 0, updated: 0, deleted: 1, decisions: { inStore: 1, source: 'mac', actedOn: 1, alreadyDone: 0, refused: 0, skipped: 0 } } }));
+    const notes = JSON.parse((await request(state, 'GET', '/review/phone-notes.json')).body).notes;
+    assert.deepEqual(notes[0].summary.decisions, { inStore: 1, source: 'mac', actedOn: 1, alreadyDone: 0, refused: 0, skipped: 0 });
+    assert.ok(notes[0].message.includes('1 in the store (from the Mac), 1 acted on, 0 skipped'));
+  } finally {
+    if (previousEnv === undefined) delete process.env.CHUNKY_SHARED_STORAGE_DIR; else process.env.CHUNKY_SHARED_STORAGE_DIR = previousEnv;
+    if (previousServerDir === undefined) delete process.env.CHUNKY_SERVER_DIR; else process.env.CHUNKY_SERVER_DIR = previousServerDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(serverTmp, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Labels of the removal card and the audit page (2026-11-09): the card says
 // what it rests on, and "the site removed it" is said only with proof — a
