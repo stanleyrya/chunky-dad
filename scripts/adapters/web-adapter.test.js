@@ -388,6 +388,71 @@ test('browser fetch: a 403 bot wall is the same refusal as a 429 — Chrome with
   }
 });
 
+test('browser fetch: a host that refuses the real browser too is left alone for the rest of the run — 429 at once, 403 before any page or three times running', async () => {
+  // 2026-12-10: ems.switchedapp.com answered the third browser read 429 and
+  // seventeen more browser reads followed until the per-site allowance ran out.
+  const shared = withSharedRoot();
+  const originalLog = console.log;
+  const originalGap = WebAdapter.BROWSER_FETCH_GAP_MS;
+  const lines = [];
+  try {
+    WebAdapter.BROWSER_FETCH_GAP_MS = 0;
+    const adapter = new WebAdapter({ cities: CITIES, politeness: {}, browserFetch: { executablePath: process.execPath } });
+    const answers = [];
+    let launches = 0;
+    adapter.loadPuppeteer = async () => ({
+      launch: async () => {
+        launches++;
+        return {
+          userAgent: async () => 'Mozilla/5.0 Chrome/155',
+          newPage: async () => ({ setUserAgent: async () => {}, goto: async () => ({ status: () => answers.shift() }), content: async () => `<html><body>${'rendered '.repeat(40)}</body></html>` }),
+          close: async () => {}
+        };
+      }
+    });
+    console.log = (line) => lines.push(String(line));
+    // Served twice, then 429: every later page of that host is not tried.
+    answers.push(200, 200, 429);
+    assert.ok((await adapter.fetchWithBrowser('https://ems.example/url/1')).html);
+    assert.ok((await adapter.fetchWithBrowser('https://ems.example/url/2')).html);
+    assert.equal(await adapter.fetchWithBrowser('https://ems.example/url/3'), null);
+    assert.equal(adapter.canFetchWithBrowser('https://www.ems.example/url/4'), false);
+    assert.equal(await adapter.fetchWithBrowser('https://ems.example/url/4'), null);
+    assert.equal(launches, 3, 'no browser launch after the 429');
+    assert.equal(adapter.canFetchWithBrowser('https://eagle.example/calendar'), true, 'another site is untouched');
+    // 403 on a host that served the browser before: one private route, not a wall — until three in a row.
+    answers.push(200, 403, 200, 403, 403);
+    assert.ok((await adapter.fetchWithBrowser('https://eagle.example/calendar')).html);
+    assert.equal(await adapter.fetchWithBrowser('https://eagle.example/members'), null);
+    assert.equal(adapter.canFetchWithBrowser('https://eagle.example/event/1'), true);
+    assert.ok((await adapter.fetchWithBrowser('https://eagle.example/event/1')).html);
+    assert.equal(await adapter.fetchWithBrowser('https://eagle.example/a'), null);
+    assert.equal(await adapter.fetchWithBrowser('https://eagle.example/b'), null);
+    assert.equal(adapter.canFetchWithBrowser('https://eagle.example/event/2'), true, 'two in a row is not three');
+    answers.push(403);
+    assert.equal(await adapter.fetchWithBrowser('https://eagle.example/c'), null);
+    assert.equal(adapter.canFetchWithBrowser('https://eagle.example/event/2'), false);
+    // 403 before the browser was served anything: a wall.
+    answers.push(403);
+    assert.equal(await adapter.fetchWithBrowser('https://wall.example/'), null);
+    assert.equal(adapter.canFetchWithBrowser('https://wall.example/events'), false);
+    // A 404 is the page's answer and says nothing about the host.
+    answers.push(404);
+    assert.deepEqual(await adapter.fetchWithBrowser('https://gone.example/old'), { answered: 404 });
+    assert.equal(adapter.canFetchWithBrowser('https://gone.example/new'), true);
+  } finally {
+    console.log = originalLog;
+    WebAdapter.BROWSER_FETCH_GAP_MS = originalGap;
+    shared.restore();
+  }
+  assert.deepEqual(lines.filter((line) => /leaves it alone/.test(line)), [
+    '🧭 BROWSER: ems.example answered a real browser 429 this run — the browser leaves it alone for the rest of this run, no retry',
+    '🧭 BROWSER: eagle.example answered a real browser 403 three times running — the browser leaves it alone for the rest of this run, no retry',
+    '🧭 BROWSER: wall.example answered a real browser 403 before serving it any page this run — the browser leaves it alone for the rest of this run, no retry'
+  ]);
+  assert.ok(lines.includes('🧭 BROWSER: https://ems.example/url/4 not tried — ems.example answered a real browser 429 this run'), lines.join('\n'));
+});
+
 test('browser fetch: a browser that never answers cannot hold the run — the attempt is abandoned at the hard deadline, the browser is closed or killed, and the refusal is reported as before', async () => {
   const shared = withSharedRoot();
   const originalFetch = global.fetch;

@@ -697,6 +697,7 @@ class WebAdapter {
     getBrowserFetchRefusal(url, settings, state) {
         if (state.count >= settings.cap) return `${settings.cap} browser fetches already this run`;
         const hostKey = this.getBrowserFetchHostKey(url);
+        if (hostKey && state.refusedHosts && state.refusedHosts[hostKey]) return `${hostKey} ${state.refusedHosts[hostKey]}`;
         const spent = hostKey && state.hosts ? Number(state.hosts[hostKey]) || 0 : 0;
         if (hostKey && spent >= settings.hostCap) return `${settings.hostCap} browser fetches of ${hostKey} already this run`;
         return '';
@@ -712,6 +713,42 @@ class WebAdapter {
         const state = this._browserFetch || { count: 0, unavailable: '', hosts: {} };
         if (state.unavailable || this.getBrowserFetchRefusal(url, settings, state)) return false;
         try { return this.fs.existsSync(settings.executablePath); } catch (_) { return false; }
+    }
+
+    // THE BROWSER IS TOLD NO, TOO. A host parked by the gate for answering
+    // a plain request 429/403 is still asked through the browser — on the
+    // hosts seen so far that refusal means "you are not a browser". But
+    // when the BROWSER is the one refused, the site has said no to the
+    // last door: on 2026-12-10 ems.switchedapp.com answered the third
+    // browser read 429 and seventeen more followed, three seconds apart,
+    // until the per-site allowance ran out. Same reading as the gate
+    // (FetchPoliteness.recordFailure): 429 = leave it alone at once; 403 =
+    // when the host never served a browser this run, or said it three
+    // times running. The pages left over go to the phone's inbox as for
+    // any other refusal.
+    noteBrowserAnswer(url, status, state) {
+        const hostKey = this.getBrowserFetchHostKey(url);
+        if (!hostKey) return;
+        if (!state.refusedHosts) state.refusedHosts = {};
+        if (!state.served) state.served = {};
+        if (!state.forbidden) state.forbidden = {};
+        if (status !== 429 && status !== 403) {
+            if (status >= 200 && status < 400) state.served[hostKey] = (state.served[hostKey] || 0) + 1;
+            state.forbidden[hostKey] = 0;
+            return;
+        }
+        if (state.refusedHosts[hostKey]) return;
+        let reason = '';
+        if (status === 429) {
+            reason = 'answered a real browser 429 this run';
+        } else {
+            state.forbidden[hostKey] = (state.forbidden[hostKey] || 0) + 1;
+            if (!state.served[hostKey]) reason = 'answered a real browser 403 before serving it any page this run';
+            else if (state.forbidden[hostKey] >= 3) reason = 'answered a real browser 403 three times running';
+        }
+        if (!reason) return;
+        state.refusedHosts[hostKey] = reason;
+        console.log(`🧭 BROWSER: ${hostKey} ${reason} — the browser leaves it alone for the rest of this run, no retry`);
     }
 
     async fetchWithBrowser(url, options = {}) {
@@ -783,6 +820,7 @@ class WebAdapter {
                 await page.setUserAgent(browserAgent ? `${browserAgent} ${token}` : token);
                 const response = await page.goto(url, { waitUntil: 'networkidle2', timeout: WebAdapter.BROWSER_FETCH_TIMEOUT_MS });
                 const status = response ? response.status() : 0;
+                this.noteBrowserAnswer(url, status, state);
                 if (status >= 400 || status === 0) {
                     console.log(`🧭 BROWSER: ${url} answered HTTP ${status || 'nothing'} to a real browser too`);
                     // Refused again (403/429, or nothing): the phone may
