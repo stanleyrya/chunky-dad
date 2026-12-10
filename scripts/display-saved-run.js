@@ -540,16 +540,42 @@ class SavedRunDisplay {
         }
         const resultsLike = this.buildResultsLike(saved, { readOnly: false });
         const adapter = this.createAdapter();
-        const decisions = typeof adapter.loadOwnerDecisions === 'function'
-            ? await adapter.loadOwnerDecisions()
-            : [];
-        this.note(`📱 Display: Reviewed execute of run ${runId} with ${decisions.length} owner decision(s) — run file loaded in ${loadedAt - startedAt}ms, adapter + decisions in ${Date.now() - loadedAt}ms`);
+        // The decisions take the same road as the run: the Mac's own copy
+        // first, iCloud's only when the Mac does not answer and only when it
+        // is the store the deck showed (the link's decisions/decisionsAt).
+        // An older copy is a refusal, never an execute on part of the
+        // swipes (2026-11-18: 79 approved removals unseen, nothing said).
+        let decisions = [];
+        let decisionSource = null;
+        if (typeof adapter.loadOwnerDecisionsForExecute === 'function') {
+            decisionSource = await adapter.loadOwnerDecisionsForExecute({
+                macOrigin: this.macOrigin,
+                expectedCount: Number.isInteger(options.decisionCount) ? options.decisionCount : null,
+                expectedNewest: options.decisionsAt || ''
+            });
+            if (decisionSource.refused) {
+                await this.failLoud(decisionSource.title, decisionSource.message, {
+                    runId, phoneDecisions: decisionSource.count, phoneNewest: decisionSource.newest || null,
+                    deckDecisions: Number.isInteger(options.decisionCount) ? options.decisionCount : null, deckNewest: options.decisionsAt || null,
+                    macNote: decisionSource.macNote
+                });
+                return null;
+            }
+            decisions = decisionSource.decisions;
+        } else if (typeof adapter.loadOwnerDecisions === 'function') {
+            decisions = await adapter.loadOwnerDecisions();
+        }
+        this.note(`📱 Display: Reviewed execute of run ${runId} with ${decisions.length} owner decision(s)${decisionSource ? ` from ${decisionSource.source === 'mac' ? 'the Mac' : 'the phone\'s iCloud copy'}` : ''} — run file loaded in ${loadedAt - startedAt}ms, adapter + decisions in ${Date.now() - loadedAt}ms`);
         if (typeof adapter.executeReviewedSavedRun !== 'function') {
             await this.showError('Adapter too old', 'This adapter has no executeReviewedSavedRun — update scripts/adapters/scriptable-adapter.js.');
             return null;
         }
-        const summary = await adapter.executeReviewedSavedRun(resultsLike, decisions);
-        await this.postPhoneNote('Executed', `Run ${runId} executed on the phone`, { runId, summary });
+        const summary = await adapter.executeReviewedSavedRun(resultsLike, decisions, { decisionSource });
+        const tally = summary && summary.decisions && typeof summary.decisions === 'object' ? summary.decisions : null;
+        const tallyText = tally
+            ? ` — decisions: ${tally.inStore} in the store (${tally.source === 'mac' ? 'from the Mac' : 'the phone\'s iCloud copy'}), ${tally.actedOn} acted on, ${tally.skipped} skipped`
+            : '';
+        await this.postPhoneNote('Executed', `Run ${runId} executed on the phone${tallyText}`, { runId, summary });
         return summary;
     }
 
@@ -661,6 +687,11 @@ function parseLaunchOptions(query = {}, widgetParam = null) {
     // for when iCloud has not delivered the file to this phone.
     const runUrlRaw = typeof params.runUrl === 'string' ? params.runUrl.trim() : '';
     const runUrl = reviewExecute && /^https:\/\//i.test(runUrlRaw) ? runUrlRaw : null;
+    // The Mac's decision store as the deck showed it (count + newest stamp):
+    // what the phone's iCloud copy must match when the Mac does not answer.
+    const decisionCountRaw = reviewExecute && /^\d+$/.test(String(params.decisions || '').trim()) ? Number(String(params.decisions).trim()) : null;
+    const decisionsAtRaw = typeof params.decisionsAt === 'string' ? params.decisionsAt.trim() : '';
+    const decisionsAt = reviewExecute && decisionCountRaw !== null && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(decisionsAtRaw) ? decisionsAtRaw : '';
     // scriptable:///run?scriptName=<this>&snapshot=1 (or the widget/shortcut
     // parameter "snapshot"): read the calendars and write the snapshot files
     // the Mac analyses against — no scrape, no run, no calendar write.
@@ -673,7 +704,9 @@ function parseLaunchOptions(query = {}, widgetParam = null) {
         presentHistory: toBool(params.presentHistory, presentHistoryDefault),
         readOnly: toBool(params.readOnly, true), // TOTAL OVERRIDE: forces isDryRun=true, set false for calendar updates
         reviewExecute,                          // execute the owner-reviewed plan, no results sheet
-        runUrl                                  // where the Mac serves this run when iCloud lags
+        runUrl,                                 // where the Mac serves this run when iCloud lags
+        // the deck's decision store stamp, when the link carries one
+        ...(decisionCountRaw !== null ? { decisionCount: decisionCountRaw, decisionsAt } : {})
     };
 }
 

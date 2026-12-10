@@ -12392,6 +12392,138 @@ test('executeReviewedSavedRun: a removal the ledger already records since the ap
   }
 });
 
+// ---------------------------------------------------------------------------
+// Fresh decisions at execute, and no silent drops (2026-11-18: the phone
+// executed on an iCloud copy of the store 72 decisions behind the Mac).
+// ---------------------------------------------------------------------------
+
+test('loadOwnerDecisionsForExecute: the Mac\'s copy first; iCloud only when the Mac does not answer AND it is the store the deck showed; an older copy refuses', async () => {
+  const macStore = { version: 1, decisions: [
+    { key: 'event|a', verdict: 'approve', stampedAt: '2030-01-01T03:40:00.000Z' },
+    { key: 'manual|remove-b', kind: 'manual', verdict: 'approve', stampedAt: '2030-01-01T03:51:00.000Z' }
+  ] };
+  const staleOnPhone = JSON.stringify({ version: 1, decisions: [macStore.decisions[0]] });
+  const requests = [];
+  const previousRequest = global.Request;
+  const installRequest = (answer) => {
+    global.Request = function (url) { const self = this; requests.push(self); self.url = url; self.response = { statusCode: 200 }; self.loadString = async () => answer(self); };
+  };
+  const logs = [];
+  const previousLog = console.log;
+  console.log = (line) => { logs.push(String(line)); };
+  try {
+    const adapter = buildAdapter();
+    let written = 0;
+    adapter.fm = { ...fileManagerStub, fileExists: () => true, downloadFileFromiCloud: async () => {}, readString: () => staleOnPhone, writeString: () => { written += 1; } };
+    const link = { macOrigin: 'https://mac.example.ts.net', expectedCount: 2, expectedNewest: '2030-01-01T03:51:00.000Z' };
+
+    // 1. The Mac answers: its copy is used, whatever iCloud holds.
+    installRequest(() => JSON.stringify(macStore));
+    const fromMac = await adapter.loadOwnerDecisionsForExecute(link);
+    assert.equal(requests[0].url, 'https://mac.example.ts.net/review/decisions.json');
+    assert.equal(requests[0].method, undefined, 'a plain GET — the phone never writes the store');
+    assert.deepEqual({ source: fromMac.source, refused: fromMac.refused, count: fromMac.count, newest: fromMac.newest }, { source: 'mac', refused: false, count: 2, newest: '2030-01-01T03:51:00.000Z' });
+    assert.deepEqual(fromMac.decisions.map((d) => d.key), ['event|a', 'manual|remove-b']);
+    assert.ok(logs.some((line) => line.includes('🗳️ Owner decisions from the Mac — 2 decision(s)')), logs.join('\n'));
+
+    // 2. The Mac is out of reach and iCloud is behind: refused, nothing handed over.
+    installRequest(() => { throw new Error('The request timed out'); });
+    const refused = await adapter.loadOwnerDecisionsForExecute(link);
+    assert.equal(refused.refused, true);
+    assert.deepEqual(refused.decisions, [], 'no partial execute: not even the decisions it does hold');
+    assert.equal(refused.title, 'Decisions out of date');
+    assert.ok(refused.message.includes('it holds 1 decision(s), newest 2030-01-01T03:40:00.000Z, and the deck had 2, newest 2030-01-01T03:51:00.000Z'), refused.message);
+    assert.ok(refused.message.includes('The request timed out') && refused.message.includes('Nothing was executed'), refused.message);
+    assert.ok(logs.some((line) => line.includes('🛑 Execute refused')), 'and a line in the log');
+
+    // 3. The Mac is out of reach and iCloud holds the very store the deck showed: carried on.
+    adapter.fm.readString = () => JSON.stringify(macStore);
+    const fromCloud = await adapter.loadOwnerDecisionsForExecute(link);
+    assert.deepEqual({ source: fromCloud.source, refused: fromCloud.refused, count: fromCloud.decisions.length }, { source: 'icloud', refused: false, count: 2 });
+
+    // 4. Same count, another newest stamp (an undone swipe, an old deck page): not the deck's store.
+    const other = await adapter.loadOwnerDecisionsForExecute({ ...link, expectedNewest: '2030-01-01T03:45:00.000Z' });
+    assert.equal(other.refused, true);
+    assert.equal(other.title, 'Decisions do not match the deck');
+
+    // 5. A link without the stamp (an older deck page) and no Mac: as before, said in the log.
+    requests.length = 0;
+    const unstamped = await adapter.loadOwnerDecisionsForExecute({});
+    assert.equal(unstamped.refused, false);
+    assert.equal(unstamped.source, 'icloud');
+    assert.equal(requests.length, 0, 'no Mac address → no request');
+    assert.ok(logs.some((line) => line.includes('how fresh this copy is cannot be checked')));
+
+    // 6. Plain http is not a Mac the phone trusts; a non-store answer is not a store.
+    await adapter.loadOwnerDecisionsForExecute({ ...link, macOrigin: 'http://mac.local:8734' });
+    assert.equal(requests.length, 0);
+    installRequest(() => '{"ok":false}');
+    assert.equal((await adapter.loadOwnerDecisionsForExecute(link)).source, 'icloud', 'a non-store answer falls back');
+    assert.equal(written, 0, 'the phone never writes the decision store');
+  } finally {
+    console.log = previousLog;
+    if (previousRequest === undefined) delete global.Request; else global.Request = previousRequest;
+  }
+});
+
+test('executeReviewedSavedRun accounts for every approval: acted on, done earlier, refused by its checks, or skipped with a line saying why', async () => {
+  const adapter = buildAdapter();
+  adapter.cities = { nyc: { calendar: 'chunky-dad-nyc', timezone: 'America/New_York', patterns: ['nyc'] } };
+  const captured = { notices: [], removed: [], windows: [], snapshots: [], notifications: [], ledgerRows: [] };
+  instrumentReviewedRunAdapter(adapter, [], captured);
+  adapter.getOrCreateCalendar = async (name) => ({ title: name });
+  adapter.postSavedRunExecutionNotification = async () => {};
+  adapter.writeCalendarSnapshots = async () => [];
+  adapter.recordWrittenLedger = async (ledger, rows) => { captured.ledgerRows.push(...rows); return rows.length; };
+  adapter.loadWrittenLedger = async () => ({ version: 1, entries: { 'gone|nyc|DONE': { executedAt: '2030-02-01T00:00:00.000Z', action: 'deleted', title: 'Done Before' } } });
+  const live = (identifier, title, extra = {}) => ({
+    identifier, title, startDate: new Date(REVIEW_RUN_START), endDate: new Date('2030-10-04T06:00:00.000Z'), recurrenceRules: [],
+    remove() { captured.removed.push(identifier); }, ...extra
+  });
+  const restore = installGoneCalendarStubs(captured, [live('cal:A', 'Gone Party'), live('cal:M', 'Tea Dance'), live('cal:C', 'Weekly Thing', { recurrenceRules: [{ frequency: 'weekly' }] })]);
+  const logs = [];
+  const previousLog = console.log;
+  console.log = (line) => { logs.push(String(line)); };
+  try {
+    const results = { ...buildReviewedRunResults([]), goneFromSource: { candidates: [goneCandidate('A', 'Gone Party'), goneCandidate('C', 'Weekly Thing')], state: {} } };
+    const at = '2030-01-01T00:00:00.000Z';
+    const manualCard = { key: 'manual|remove-tea', kind: 'manual', action: 'remove', title: 'Tea Dance', why: 'not a bear event', city: 'nyc', uid: 'M', identifier: 'cal:M', startDate: REVIEW_RUN_START, endDate: '2030-10-04T06:00:00.000Z' };
+    const decisions = [
+      { key: 'gone|nyc|A', kind: 'gone', verdict: 'approve', stampedAt: at, snapshot: { title: 'Gone Party', startDate: REVIEW_RUN_START } },
+      { key: 'gone|nyc|C', kind: 'gone', verdict: 'approve', stampedAt: at, snapshot: { title: 'Weekly Thing', startDate: REVIEW_RUN_START } },
+      // Approved on another run's deck: this run does not list it.
+      { key: 'gone|nyc|Z', kind: 'gone', verdict: 'approve', stampedAt: at, snapshot: { title: 'Other Run Party', startDate: REVIEW_RUN_START } },
+      { key: 'gone|nyc|DONE', kind: 'gone', verdict: 'approve', stampedAt: at, snapshot: { title: 'Done Before', startDate: REVIEW_RUN_START } },
+      { key: manualCard.key, kind: 'manual', verdict: 'approve', stampedAt: '2030-01-02T00:00:00.000Z', snapshot: manualCard },
+      { key: 'manual|no-card', kind: 'manual', verdict: 'approve', stampedAt: at },
+      { key: 'manual|choose', kind: 'manual', verdict: 'approve', stampedAt: at, snapshot: { action: 'choose', title: 'A or B?' } },
+      // A calendar write no row of this run answers to, its night still ahead…
+      { key: 'event|upcoming party|rockbar|2099-10-03', kind: 'new', verdict: 'approve', stampedAt: at, snapshot: { title: 'Upcoming Party', bar: 'Rockbar', city: 'nyc', startDate: '2099-10-04T02:00:00.000Z' } },
+      // …and one whose night has passed.
+      { key: 'event|old party|rockbar|2020-10-03', kind: 'new', verdict: 'approve', stampedAt: at, snapshot: { title: 'Old Party', bar: 'Rockbar', city: 'nyc', startDate: '2020-10-04T02:00:00.000Z' } },
+      { key: 'event|nope|rockbar|2099-10-03', kind: 'new', verdict: 'reject', stampedAt: at },
+      { key: 'bar|nyc|somewhere', kind: 'bar', verdict: 'approve', stampedAt: at }
+    ];
+    const summary = await adapter.executeReviewedSavedRun(results, decisions, { decisionSource: { source: 'mac' } });
+    assert.deepEqual(captured.removed.sort(), ['cal:A', 'cal:M'], 'the removal path is handed the same approvals as before');
+    assert.deepEqual(summary.decisions, { inStore: 11, source: 'mac', actedOn: 3, alreadyDone: 1, refused: 1, skipped: 3 });
+    const skippedLines = logs.filter((line) => line.includes('🕳️ Approved but not acted on'));
+    assert.equal(skippedLines.length, 3, skippedLines.join('\n'));
+    assert.ok(skippedLines.some((line) => line.includes('"Other Run Party" (gone, 2030-10-04)') && line.includes('does not list it among its gone-from-source candidates')), skippedLines.join('\n'));
+    assert.ok(skippedLines.some((line) => line.includes('manual|no-card') && line.includes('carries no card')));
+    assert.ok(skippedLines.some((line) => line.includes('"Upcoming Party" (new, 2099-10-04)') && line.includes('has no row for it')));
+    const tally = logs.find((line) => line.includes('🧾 Owner decisions —'));
+    assert.ok(tally.includes('11 in the store (the Mac\'s copy, newest 2030-01-02T00:00:00.000Z): 3 approval(s) acted on (1 of them refused by the phone\'s checks), 1 carried out by an earlier execute, 3 skipped; 1 older approval(s)'), tally);
+    const record = results.savedRunExecutions[0].decisions;
+    assert.equal(record.newest, '2030-01-02T00:00:00.000Z', 'the run file states the store the phone read');
+    assert.deepEqual(record.skipped.map((row) => row.key), ['gone|nyc|Z', 'manual|no-card', 'event|upcoming party|rockbar|2099-10-03']);
+    assert.deepEqual(record.notDone, [{ key: 'gone|nyc|C', kind: 'gone', title: 'Weekly Thing', why: 'the saved record is a recurring event' }]);
+  } finally {
+    console.log = previousLog;
+    restore();
+  }
+});
+
 test('applyManualEdits: an approved edit is written when every "before" still holds; a moved end, a renamed record, a series or a missing record withholds it; the ledger records "edited"', async () => {
   const adapter = buildAdapter();
   adapter.cities = { sydney: { calendar: 'chunky-dad-sydney', timezone: 'Australia/Sydney', patterns: ['sydney'] } };

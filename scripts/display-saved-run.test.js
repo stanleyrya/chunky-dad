@@ -23,6 +23,14 @@ test('parseLaunchOptions: reviewExecute needs a runId; the display defaults are 
     'https://mac.example.ts.net/review/run/20261029-205035.json');
   assert.equal(parseLaunchOptions({ runId: '20261029-205035', reviewExecute: '1', runUrl: 'http://mac.local:8734/review/run/20261029-205035.json' }).runUrl, null, 'plain http is not trusted');
   assert.equal(parseLaunchOptions({ runId: '20261029-205035', runUrl: 'https://mac.example.ts.net/review/run/x.json' }).runUrl, null, 'a display launch never fetches');
+  // The deck's decision store stamp rides along too (count + newest), for an execute only.
+  const stamped = parseLaunchOptions({ runId: '20261029-205035', reviewExecute: '1', decisions: '1068', decisionsAt: '2026-11-18T03:51:42.123Z' });
+  assert.equal(stamped.decisionCount, 1068);
+  assert.equal(stamped.decisionsAt, '2026-11-18T03:51:42.123Z');
+  assert.equal(parseLaunchOptions({ runId: '20261029-205035', reviewExecute: '1', decisions: '0', decisionsAt: '' }).decisionCount, 0, 'an empty store is a stamp too');
+  assert.equal('decisionCount' in parseLaunchOptions({ runId: '20261029-205035', reviewExecute: '1', decisions: 'many' }), false, 'not a number → no stamp');
+  assert.equal(parseLaunchOptions({ runId: '20261029-205035', reviewExecute: '1', decisions: '5', decisionsAt: 'yesterday' }).decisionsAt, '', 'not a stamp → left out');
+  assert.equal('decisionCount' in parseLaunchOptions({ runId: '20261029-205035', decisions: '5' }), false, 'a display launch carries none');
   assert.equal(parseLaunchOptions({}, 'last').last, true);
   assert.equal(parseLaunchOptions({}, 'runid:20260101-000000').runId, '20260101-000000');
   assert.equal(parseLaunchOptions({ runid: '20260101-000000', readOnly: 'false' }).readOnly, false);
@@ -358,4 +366,52 @@ test('compactForNote keeps a note small: short values stay, big or unserialisabl
   const cyclic = {}; cyclic.self = cyclic;
   assert.deepEqual(SavedRunDisplay.compactForNote({ runId: 'r', created: 2, big, cyclic, nested: { a: 1 } }), { runId: 'r', created: 2, nested: { a: 1 } });
   assert.deepEqual(SavedRunDisplay.compactForNote(null), {});
+});
+
+test('reviewed execute: the decisions come through the adapter\'s execute loader (Mac first), a refusal stops everything loudly, and the note to the Mac carries the tally', async () => {
+  const { SavedRunDisplay } = require('./display-saved-run');
+  const requests = [];
+  const previousRequest = global.Request;
+  global.Request = function (url) { const self = this; requests.push(self); self.url = url; self.response = { statusCode: 200 }; self.loadString = async () => '{"ok":true}'; };
+  try {
+    const display = new SavedRunDisplay();
+    display.resolveDataRoot = () => '/icloud/chunky-dad-data';
+    display.readRunAlreadyOnPhone = () => null;
+    display.fetchRunFromMac = async () => savedPayload();
+    display.recordFailure = () => null;
+    const errors = [];
+    display.showError = async (title, message) => { errors.push({ title, message }); };
+    const asked = [];
+    const executed = [];
+    let answer = { decisions: [], source: 'icloud', count: 996, newest: '2026-11-17T22:40:00.000Z', refused: true, title: 'Decisions out of date', message: 'This phone\'s copy of your decisions is out of date: it holds 996 decision(s). Nothing was executed.', macNote: 'the Mac did not answer' };
+    display.createAdapter = () => ({
+      loadOwnerDecisions: async () => { throw new Error('the plain loader is not used for an execute'); },
+      loadOwnerDecisionsForExecute: async (options) => { asked.push(options); return answer; },
+      executeReviewedSavedRun: async (results, decisions, options) => { executed.push({ decisions, options }); return { created: 0, updated: 0, deleted: 79, decisions: { inStore: 1068, source: 'mac', actedOn: 82, alreadyDone: 3, refused: 0, skipped: 1 } }; }
+    });
+    const link = { runId: '20261117-053419', runUrl: 'https://mac.example.ts.net/review/run/20261117-053419.json', decisionCount: 1068, decisionsAt: '2026-11-18T03:51:42.000Z' };
+
+    // 1. The phone's copy is behind and the Mac did not answer: nothing is executed.
+    assert.equal(await display.executeReviewedRun(link), null);
+    assert.deepEqual(asked[0], { macOrigin: 'https://mac.example.ts.net', expectedCount: 1068, expectedNewest: '2026-11-18T03:51:42.000Z' });
+    assert.equal(executed.length, 0, 'no partial execute');
+    assert.equal(errors[0].title, 'Decisions out of date');
+    const refusalNote = JSON.parse(requests.find((r) => r.method === 'POST').body);
+    assert.equal(refusalNote.title, 'Decisions out of date');
+    assert.deepEqual({ phone: refusalNote.phoneDecisions, deck: refusalNote.deckDecisions }, { phone: 996, deck: 1068 }, 'the deck reads both counts');
+
+    // 2. The Mac handed its copy over: executed with it, and the note says what became of the decisions.
+    requests.length = 0;
+    answer = { decisions: [{ key: 'manual|x', verdict: 'approve' }], source: 'mac', count: 1068, newest: '2026-11-18T03:51:42.000Z', refused: false, title: '', message: '', macNote: '' };
+    const summary = await display.executeReviewedRun(link);
+    assert.equal(summary.deleted, 79);
+    assert.deepEqual(executed[0].decisions, [{ key: 'manual|x', verdict: 'approve' }]);
+    assert.equal(executed[0].options.decisionSource.source, 'mac');
+    const doneNote = JSON.parse(requests.filter((r) => r.method === 'POST').pop().body);
+    assert.equal(doneNote.title, 'Executed');
+    assert.equal(doneNote.message, 'Run 20261117-053419 executed on the phone — decisions: 1068 in the store (from the Mac), 82 acted on, 1 skipped');
+    assert.deepEqual(doneNote.summary.decisions, { inStore: 1068, source: 'mac', actedOn: 82, alreadyDone: 3, refused: 0, skipped: 1 });
+  } finally {
+    if (previousRequest === undefined) delete global.Request; else global.Request = previousRequest;
+  }
 });
