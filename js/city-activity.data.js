@@ -2,12 +2,10 @@
 // Per-city calendar summary; js/city-config.js reads it to delist cities
 // with nothing upcoming (see isCityActive there).
 window.CITY_ACTIVITY = {
- "generatedAt": "2026-12-07",
+ "generatedAt": "2026-12-10",
  "cities": {
   "nyc": {
    "dates": [
-    "2026-12-08",
-    "2026-12-09",
     "2026-12-10",
     "2026-12-11",
     "2026-12-13",
@@ -150,7 +148,6 @@ window.CITY_ACTIVITY = {
   },
   "chicago": {
    "dates": [
-    "2026-12-09",
     "2026-12-11",
     "2026-12-13",
     "2026-12-18",
@@ -226,7 +223,6 @@ window.CITY_ACTIVITY = {
   },
   "sf": {
    "dates": [
-    "2026-12-07",
     "2026-12-11",
     "2026-12-13",
     "2026-12-20",
@@ -516,11 +512,9 @@ window.CITY_ACTIVITY = {
    "festivalUntil": null
   },
   "madrid": {
-   "dates": [
-    "2026-12-07"
-   ],
+   "dates": [],
    "recurring": 0,
-   "festivalUntil": "2026-12-09"
+   "festivalUntil": null
   },
   "amsterdam": {
    "dates": [],
