@@ -3847,11 +3847,9 @@ class SharedCore {
         // An aggregator's pointer at a night that is already over
         // (buildAnalyzedCalendarEvent stamps noCard): withheld, no card.
         if (event._aggregatorUnbackedWithheld && typeof event._aggregatorUnbackedWithheld === 'object' && event._aggregatorUnbackedWithheld.noCard && !event._ownerReviewApproved) return false;
-        // An override that says nothing reviewable about its night is not a
-        // card (withholdOverridesWithNothingOfTheirOwn withholds its write;
-        // asked here too, for a run saved before that stamp existed).
-        if (SharedCore.isOverrideCreate(event) && !event._ownerReviewApproved
-            && !this.hasOwnerVisibleChange(event) && !this.overrideCarriesOwnVerdict(event)) return false;
+        // (An override with nothing of its own is stamped
+        // _overrideNothingOwnWithheld on the finished plan and never passes
+        // the gate above: withholdOverridesWithNothingOfTheirOwn.)
         if (event._action === 'new') return true;
         // A big-drift merge is ALWAYS a card — it is withheld from every
         // automatic write precisely so the owner sees its data.
@@ -20516,6 +20514,37 @@ Rules:
         if (excludedTicketUrlKeys.size > 0) {
             console.log(`🎟️ DEDUP: ${excludedTicketUrlKeys.size} ticket link(s) shared by 3+ records in this batch are pass pages, not event identities: ${[...excludedTicketUrlKeys].map(key => `${key} (×${ticketUrlCounts.get(key)})`).join(', ')}`);
         }
+        // …and for pictures: one address carried by more than one party, or
+        // by more than one night, of this batch is the source's standing
+        // picture (a site's og:image on every row, a weekly's one poster),
+        // not one night's flyer. Counted in parties and nights, never rows
+        // (a stub, its page and its JSON-LD twin are one party on one
+        // night). Stamped like the ticket fan-in, for the one-record-at-a-
+        // time rules downstream (withholdOverridesWithNothingOfTheirOwn).
+        const pictureUse = new Map();
+        const picturesOf = (event) => [...new Set(SharedCore.getAggregatorImageFields()
+            .map(field => (event && typeof event[field] === 'string' ? event[field].trim() : '')).filter(Boolean))];
+        for (const event of events) {
+            for (const picture of picturesOf(event)) {
+                if (!pictureUse.has(picture)) pictureUse.set(picture, { parties: new Set(), nights: new Set() });
+                const use = pictureUse.get(picture);
+                use.parties.add(this.normalizeIdentityText(event.title));
+                use.nights.add(this.normalizeEventDateLocal(event.startDate, event.timezone || this.getCityTimezone(event.city) || null) || '');
+            }
+        }
+        let standingPictures = 0;
+        for (const [picture, use] of pictureUse) {
+            if (use.parties.size < 2 && use.nights.size < 2) continue;
+            standingPictures += 1;
+            for (const event of events) {
+                if (!event || typeof event !== 'object' || !Object.isExtensible(event) || !picturesOf(event).includes(picture)) continue;
+                if (!event._pictureFanIn || typeof event._pictureFanIn !== 'object') event._pictureFanIn = {};
+                event._pictureFanIn[picture] = { parties: use.parties.size, nights: use.nights.size };
+            }
+        }
+        if (standingPictures > 0) {
+            console.log(`🖼️ DEDUP: ${standingPictures} picture(s) in this batch are carried by more than one party or night — a source's standing picture, not one night's flyer`);
+        }
         const identityScanOptions = { requireCloseStartTimes: false, excludedUrlIdentityHostPaths, excludedTicketUrlKeys };
 
         for (const event of events) {
@@ -31204,12 +31233,23 @@ Rules:
     // Judged on the finished plan, after the two series rules: an override
     // (not a no-op, not folded, not withheld by a series rule) for which
     // hasOwnerVisibleChange is false — no stored field but the link, no
-    // other venue — is withheld from every write and from the deck, with
-    // the fields it would have touched on the stamp and one line in the
-    // log. A night that carries the owner's own verdict or a review flag
-    // the series night lacks still lands (overrideCarriesOwnVerdict).
-    // Nothing is lost from the source's side: the same record is proposed
-    // again as soon as it states a title, a time or a place of its own.
+    // other venue — AND that carries nothing that is the night's own is
+    // withheld from every write and from the deck, with each field it
+    // would have touched and the test it failed on the stamp and in one
+    // log line. The night's own (getOverrideNightOwnFacts), which a
+    // visitor sees and an override exists for:
+    //   - a picture of its own: one no other party and no other night of
+    //     the source carries this run (deduplicateEvents' _pictureFanIn,
+    //     and the same count over this plan) — a flyer, not the site's
+    //     og:image on every row or a weekly's standing poster;
+    //   - a description of its own: one that differs from what the same
+    //     source says about another night of this series this run (a
+    //     themed-night blurb). With no other night to compare, it is the
+    //     series' standing blurb reworded;
+    //   - the owner's own verdict or a review flag the series night lacks
+    //     (overrideCarriesOwnVerdict).
+    // An address, a cover, a price line and bookkeeping are never the
+    // night's own. Such a night keeps its card and its write, as before.
     withholdOverridesWithNothingOfTheirOwn(analyzedEvents) {
         if (!Array.isArray(analyzedEvents)) return [];
         const withheld = [];
@@ -31220,14 +31260,72 @@ Rules:
             if (event._mergeNoOp === true || event._seriesLevelFillWithheld || event._seriesLevelChange
                 || event._chimeraWithheld || event._ownerReviewApproved) continue;
             if (this.hasOwnerVisibleChange(event) || this.overrideCarriesOwnVerdict(event)) continue;
-            const fields = this.getOverrideUnreviewedDifferences(event);
-            event._overrideNothingOwnWithheld = { fields };
-            withheld.push(event);
+            const facts = this.getOverrideNightOwnFacts(event, analyzedEvents);
             const local = this.getMergeLocalStartParts(event);
             const source = String((event._parserConfig && event._parserConfig.name) || event.source || 'the source');
+            if (facts.own.length > 0) {
+                console.log(`🌙 OVERRIDE: "${event.title || 'Unknown'}"${local ? ` (${local.localDay})` : ''} — ${source} changes no title, time, pin or venue but carries the night's own ${facts.own.join(', ')} — it keeps its card`);
+                continue;
+            }
+            const fields = facts.notOwn;
+            event._overrideNothingOwnWithheld = { fields };
+            withheld.push(event);
             console.log(`🌙 OVERRIDE: "${event.title || 'Unknown'}"${local ? ` (${local.localDay})` : ''} — ${source} differs from the saved series night only by ${fields.length > 0 ? fields.join(', ') : 'bookkeeping'}: no title, time, pin or venue of its own — the night stays with its series; no card, nothing written`);
         }
         return withheld;
+    }
+
+    // What an override with no reviewable change carries, sorted into the
+    // night's own (a flyer no other party or night of the source carries,
+    // a blurb unlike the source's other nights of the series) and the rest,
+    // each named with the test it passed or failed:
+    // { own: [...], notOwn: [...] }. `plan` is the finished plan the
+    // night's siblings are read from.
+    getOverrideNightOwnFacts(event, plan = []) {
+        const own = [];
+        const notOwn = [];
+        const seriesNight = event && event._original && event._original.calendar;
+        if (!seriesNight || typeof seriesNight !== 'object') return { own, notOwn };
+        const scraper = event._original.scraper && typeof event._original.scraper === 'object' ? event._original.scraper : {};
+        const sourceOf = (row) => String((row && row._parserConfig && row._parserConfig.name) || (row && row.source) || '');
+        const textOf = (value) => (value === null || value === undefined ? '' : String(value).trim());
+        const dayOf = (row) => { const parts = this.getMergeLocalStartParts(row); return parts ? parts.localDay : textOf(row.startDate); };
+        const rows = (Array.isArray(plan) ? plan : []).filter(row => row && typeof row === 'object' && row !== event && sourceOf(row) === sourceOf(event));
+        const seriesUid = this.normalizeOverrideUid(event.overrideUid);
+        const siblings = rows.filter(row => SharedCore.isOverrideCreate(row) && seriesUid && this.normalizeOverrideUid(row.overrideUid) === seriesUid && dayOf(row) !== dayOf(event));
+        const pictureFields = SharedCore.getAggregatorImageFields();
+        const picturesOf = (row) => pictureFields.map(field => textOf(row && row[field]))
+            .concat(pictureFields.map(field => textOf(row && row._original && row._original.scraper && row._original.scraper[field]))).filter(Boolean);
+        const ownPictures = new Set();
+        for (const difference of this.getOverrideUnreviewedDifferences(event)) {
+            const key = difference.replace(/\s*\(.*$/, '');
+            if (pictureFields.includes(key)) {
+                const picture = textOf(event[key]);
+                if (!picture) { notOwn.push(difference); continue; }
+                const stamp = [event._pictureFanIn, scraper._pictureFanIn].map(fanIn => (fanIn && typeof fanIn === 'object' ? fanIn[picture] : null)).find(Boolean) || null;
+                const carriers = rows.filter(row => picturesOf(row).includes(picture));
+                const parties = new Set(carriers.map(row => this.normalizeIdentityText(row.title)).concat(this.normalizeIdentityText(event.title)));
+                const nights = new Set(carriers.map(dayOf).concat(dayOf(event)));
+                const partyCount = Math.max(parties.size, stamp ? Number(stamp.parties) || 0 : 0);
+                const nightCount = Math.max(nights.size, stamp ? Number(stamp.nights) || 0 : 0);
+                if (partyCount >= 2 || nightCount >= 2) {
+                    notOwn.push(`${key} (the source's standing picture: on ${partyCount >= 2 ? `${partyCount} parties` : `${nightCount} nights`} this run)`);
+                } else if (!ownPictures.has(picture)) {
+                    ownPictures.add(picture);
+                    own.push(`${key} (on no other party or night of the source)`);
+                }
+                continue;
+            }
+            if (key === 'description') {
+                const blurb = this.normalizeIdentityText(scraper.description || event.description);
+                const others = siblings.map(row => this.normalizeIdentityText((row._original && row._original.scraper && row._original.scraper.description) || row.description)).filter(Boolean);
+                if (blurb && others.length > 0 && !others.includes(blurb)) own.push(`description (unlike the source's ${others.length} other night(s) of the series)`);
+                else notOwn.push(`description (${others.length > 0 ? 'the same blurb as another night of the series' : 'no other night of the series to compare — the standing blurb'})`);
+                continue;
+            }
+            notOwn.push(difference);
+        }
+        return { own, notOwn };
     }
 
     // The owner's own verdict (a manual bearSource) or a review flag on an

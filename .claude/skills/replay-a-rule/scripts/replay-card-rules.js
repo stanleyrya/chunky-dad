@@ -6,7 +6,9 @@
 // fold run first, curated bars from the tree's own data/bars):
 // (a) cards the new tree no longer raises, grouped by why: an update whose
 //     only row was a bar respelled (SharedCore.areBarValuesOneBar), an
-//     override with nothing the owner reviews (hasOwnerVisibleChange);
+//     override with nothing of its own (no reviewable change,
+//     hasOwnerVisibleChange, and no flyer or blurb that is the night's own:
+//     withholdOverridesWithNothingOfTheirOwn), with the fields it carried;
 //     anything in "other" is a lost proposal and the rule is not ready;
 // (b) cards that stay with a different change table (a respelled-bar row
 //     dropped beside a real change) and cards only the new tree raises;
@@ -29,6 +31,7 @@ const cardsOf = (tree, run) => {
     const cards = new Map();
     quiet(() => {
         if (typeof core.foldSeriesLevelOverrideChanges === 'function') core.foldSeriesLevelOverrideChanges(analyzed);
+        if (typeof core.withholdOverridesWithNothingOfTheirOwn === 'function') core.withholdOverridesWithNothingOfTheirOwn(analyzed);
         const seriesSeen = new Set();
         analyzed.forEach((event, index) => {
             if (event && event._seriesLevelChange && typeof core.buildSeriesChangeProposal === 'function') {
@@ -40,7 +43,7 @@ const cardsOf = (tree, run) => {
             if (proposal) cards.set(`e${index}`, { proposal, event });
         });
     });
-    return { cards, core };
+    return { cards, core, analyzed };
 };
 const table = (proposal) => Object.keys(proposal.changes || {}).sort().map(field => `${field}: ${proposal.changes[field].from || '∅'} → ${proposal.changes[field].to || '∅'}`).join('; ');
 const files = fs.readdirSync(RUNS).filter(f => /^\d{8}-\d{6}\.json$/.test(f)).sort().slice(-RUN_COUNT);
@@ -60,8 +63,9 @@ for (const f of files) {
             const fields = Object.keys(proposal.changes || {});
             const barOnly = fields.length > 0 && fields.every(field => field === 'bar' || field === 'url') && fields.includes('bar')
                 && quiet(() => typeof after.core.areBarValuesOneBar === 'function' && after.core.areBarValuesOneBar(proposal.changes.bar.from, proposal.changes.bar.to, proposal.city));
-            const nothingOwn = proposal.kind === 'override' && fields.every(field => field === 'url' || (field === 'bar' && barOnly));
-            const why = barOnly ? 'a bar respelled, nothing else' : nothingOwn ? 'an override with nothing the owner reviews' : 'OTHER (a lost proposal?)';
+            const stamp = /^e\d+$/.test(id) ? (after.analyzed[Number(id.slice(1))] || {})._overrideNothingOwnWithheld : null;
+            const why = stamp ? `an override with nothing of its own (${(stamp.fields || []).map(field => field.replace(/\s*\(.*$/, '')).join(', ') || 'bookkeeping'})`
+                : barOnly ? 'a bar respelled, nothing else' : 'OTHER (a lost proposal?)';
             bump(gone, `${why} | ${label} | ${table(proposal) || 'empty change table'}`, f);
         } else if (table(now.proposal) !== table(proposal) || now.proposal.kind !== proposal.kind) {
             bump(changed, `${label} | ${table(proposal) || 'empty'}  ⇒  ${table(now.proposal) || 'empty'}`, f);

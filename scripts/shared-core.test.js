@@ -36774,49 +36774,103 @@ test('same bar: the card\'s bar row, the deterministic rung and the drift guard 
   });
 });
 
-test('override: a night that differs from its series night only in notes or its link is no card and no write; a night with a time, a venue or a verdict of its own still is', async () => {
+test('override: a night with no title, time, pin or venue of its own is withheld unless it carries the night\'s own flyer, blurb or verdict', async () => {
   const core = w1211cCore();
   const savedEnd = (i) => new Date(Date.parse('2027-02-14T22:00:00.000Z') + i * 7 * 86400000 + 11 * 3600000);
-  // Animal's "Bears Are Animals", Thu 17 Dec: same title, start, end, pin and link; only notes differ.
   const priorities = { title: { merge: 'clobber' }, startDate: { merge: 'clobber' }, endDate: { merge: 'clobber' }, website: { merge: 'clobber' }, description: { merge: 'clobber' } };
-  const same = { website: 'https://eagle-ny.com', _fieldPriorities: priorities };
-  const nights = await w1211SeriesNights(core, [
-    { ...same, endDate: savedEnd(0), description: 'Weekly beer blast at the Eagle', cover: 'Free', image: 'https://eagle-ny.com/og-image.png' },
-    { ...same, endDate: new Date(savedEnd(1).getTime() - 6 * 3600000) },
-    { ...same, endDate: savedEnd(2), bar: 'The Eagle' },
-    { ...same, endDate: savedEnd(3), bar: 'Rockbar', _fieldPriorities: { ...priorities, bar: { merge: 'clobber' } } }
+  const same = (i, extra = {}) => ({ website: 'https://eagle-ny.com', _fieldPriorities: priorities, endDate: savedEnd(i), ...extra });
+  const og = 'https://eagle-ny.com/og-image.png';
+  // Animal's "Bears Are Animals" (run 20261211-151519): the site's picture and one standing blurb on every night.
+  const standing = await w1211SeriesNights(core, [
+    same(0, { description: 'Weekly beer blast at the Eagle', cover: 'Free', image: og }),
+    same(1, { description: 'Weekly beer blast at the Eagle', image: og }),
+    same(2, { endDate: new Date(savedEnd(2).getTime() - 6 * 3600000) }),
+    same(3, { bar: 'The Eagle' }),
+    same(4, { bar: 'Rockbar', _fieldPriorities: { ...priorities, bar: { merge: 'clobber' } } })
   ]);
-  assert.equal(nights[0]._mergeNoOp, false, 'precondition: its notes differ, so the no-op gate lets it through');
-  assert.equal(nights[0].bar, 'Eagle NYC');
-  assert.equal(nights[2].bar, 'Eagle NYC', 'the series night keeps its spelling');
-  const { result: withheld, logs } = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(nights));
-  assert.deepEqual(withheld, [nights[0]].concat(nights[2]._mergeNoOp ? [] : [nights[2]]));
-  assert.deepEqual(nights[0]._overrideNothingOwnWithheld.fields, ['cover (added)', 'description (added)', 'image (added)']);
-  assert.ok(logs.some(line => /^🌙 OVERRIDE: "Beer Blast" \(2027-02-14\) — Eagle NYC differs from the saved series night only by cover \(added\), description \(added\), image \(added\): no title, time, pin or venue of its own — the night stays with its series; no card, nothing written$/.test(line)), JSON.stringify(logs));
-  assert.equal(core.isOwnerReviewCandidate(nights[0]), false);
-  assert.deepEqual(SharedCore.filterEventsForExecution([nights[0]]), []);
-  assert.deepEqual(SharedCore.filterEventsForExecution([nights[0]], { offeringToOwner: true }), []);
-  assert.match(SharedCore.describeExecutionDisposition(nights[0]), /^WITHHELD \(override with nothing of its own — differs from its series night only by cover \(added\)/);
+  assert.equal(standing[0]._mergeNoOp, false, 'precondition: its notes differ, so the no-op gate lets it through');
+  assert.equal(standing[3].bar, 'Eagle NYC', 'the series night keeps its spelling');
+  assert.equal(standing[3]._mergeNoOp, true, 'a respelled bar alone is a no-op');
+  const { result: withheld, logs } = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(standing));
+  assert.deepEqual(withheld, [standing[0], standing[1]]);
+  assert.deepEqual(standing[0]._overrideNothingOwnWithheld.fields, [
+    'cover (added)',
+    'description (the same blurb as another night of the series)',
+    'image (the source\'s standing picture: on 2 nights this run)'
+  ]);
+  assert.ok(logs.includes('🌙 OVERRIDE: "Beer Blast" (2027-02-14) — Eagle NYC differs from the saved series night only by cover (added), description (the same blurb as another night of the series), image (the source\'s standing picture: on 2 nights this run): no title, time, pin or venue of its own — the night stays with its series; no card, nothing written'), JSON.stringify(logs));
+  assert.equal(core.isOwnerReviewCandidate(standing[0]), false);
+  assert.deepEqual(SharedCore.filterEventsForExecution([standing[0]]), []);
+  assert.deepEqual(SharedCore.filterEventsForExecution([standing[0]], { offeringToOwner: true }), []);
+  assert.match(SharedCore.describeExecutionDisposition(standing[0]), /^WITHHELD \(override with nothing of its own — differs from its series night only by cover \(added\)/);
   assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_overrideNothingOwnWithheld'));
-  // A run saved before the stamp existed raises no card either.
-  const old = { ...nights[0] };
-  delete old._overrideNothingOwnWithheld;
-  assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(old)).result, false);
   // Its own end, another bar: still cards, still written.
-  for (const night of [nights[1], nights[3]]) {
+  for (const night of [standing[2], standing[4]]) {
     assert.equal(night._overrideNothingOwnWithheld, undefined);
     assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(night)).result, true);
     assert.equal(SharedCore.filterEventsForExecution([night]).length, 1);
   }
-  assert.deepEqual(Object.keys(w1210Quiet(() => core.buildOwnerReviewProposal(nights[1])).result.changes), ['endDate']);
-  assert.deepEqual(w1210Quiet(() => core.buildOwnerReviewProposal(nights[3])).result.changes.bar, { from: 'Eagle NYC', to: 'Rockbar' });
-  // The owner's own verdict on a night always lands on that night.
-  const verdict = await w1211SeriesNights(core, [{ ...same, endDate: savedEnd(0), bearSource: 'manual-not-bear', isBearEvent: false }]);
-  if (verdict[0]._mergeNoOp !== true && core.overrideCarriesOwnVerdict(verdict[0])) {
-    assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(verdict)).result, []);
+  assert.deepEqual(Object.keys(w1210Quiet(() => core.buildOwnerReviewProposal(standing[2])).result.changes), ['endDate']);
+  assert.deepEqual(w1210Quiet(() => core.buildOwnerReviewProposal(standing[4])).result.changes.bar, { from: 'Eagle NYC', to: 'Rockbar' });
+
+  // A lone night with the site's picture: the batch stamp (deduplicateEvents) knows what the plan cannot.
+  const lone = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle', image: og, _pictureFanIn: { [og]: { parties: 18, nights: 9 } } })]);
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(lone)).result, lone);
+  assert.deepEqual(lone[0]._overrideNothingOwnWithheld.fields, [
+    'description (no other night of the series to compare — the standing blurb)',
+    'image (the source\'s standing picture: on 18 parties this run)'
+  ]);
+
+  // THE NIGHT'S OWN: a flyer per night, a themed blurb — each keeps its card and its write.
+  const flyers = await w1211SeriesNights(core, [
+    same(0, { image: 'https://eagle-ny.com/flyers/feb-14.jpg' }),
+    same(1, { image: 'https://eagle-ny.com/flyers/feb-21.jpg' }),
+    same(2, { description: 'Weekly beer blast at the Eagle' }),
+    same(3, { description: 'Mardi Gras beer blast: beads, a brass band and a king cake' }),
+    same(4, { description: 'Weekly beer blast at the Eagle' })
+  ]);
+  const second = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flyers));
+  assert.deepEqual(second.result, [flyers[2], flyers[4]], 'the standing blurb on two nights is withheld; the flyers and the themed night are not');
+  for (const night of [flyers[0], flyers[1], flyers[3]]) {
+    assert.equal(night._overrideNothingOwnWithheld, undefined);
+    assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(night)).result, true);
+    assert.equal(SharedCore.filterEventsForExecution([night]).length, 1);
   }
+  assert.ok(second.logs.includes('🌙 OVERRIDE: "Beer Blast" (2027-02-14) — Eagle NYC changes no title, time, pin or venue but carries the night\'s own image (on no other party or night of the source) — it keeps its card'), JSON.stringify(second.logs));
+  assert.ok(second.logs.some(line => line.includes('(2027-03-07) — Eagle NYC changes no title, time, pin or venue but carries the night\'s own description (unlike the source\'s 2 other night(s) of the series)')), JSON.stringify(second.logs));
+  // The same picture on another PARTY of the source is the source's, not the night's.
+  const otherParty = { title: 'Leather Night', startDate: new Date('2027-02-14T22:00:00.000Z'), city: 'nyc', timezone: 'America/New_York', image: 'https://eagle-ny.com/flyers/feb-14.jpg', _parserConfig: W1210_EAGLE, _action: 'new' };
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flyers.concat([otherParty]))).result, [flyers[0], flyers[2], flyers[4]]);
+  assert.deepEqual(flyers[0]._overrideNothingOwnWithheld.fields, ['image (the source\'s standing picture: on 2 parties this run)']);
+
+  // The owner's own verdict on a night always lands on that night.
+  const verdict = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle', image: og, _pictureFanIn: { [og]: { parties: 18, nights: 9 } } })]);
+  verdict[0].notes = `${verdict[0].notes}\nbearSource: manual-not-bear`;
+  assert.equal(core.isManualBearSource('manual-not-bear'), true, 'precondition: the fixture is a manual verdict');
+  assert.equal(core.overrideCarriesOwnVerdict(verdict[0]), true);
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(verdict)).result, []);
+  assert.equal(verdict[0]._overrideNothingOwnWithheld, undefined);
+  assert.equal(SharedCore.filterEventsForExecution([verdict[0]]).length, 1);
+  const flagged = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle' })]);
+  flagged[0].notes = `${flagged[0].notes}\nbearReview: unsure — keyword`;
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flagged)).result, []);
   // A rerun starts clean.
-  nights[0].endDate = new Date(savedEnd(0).getTime() - 3600000);
-  w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(nights));
-  assert.equal(nights[0]._overrideNothingOwnWithheld, undefined);
+  standing[0].endDate = new Date(savedEnd(0).getTime() - 3600000);
+  w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(standing));
+  assert.equal(standing[0]._overrideNothingOwnWithheld, undefined);
+});
+
+test('dedup: a picture carried by more than one party or night of a batch is stamped as the source\'s standing picture', async () => {
+  const core = w1211cCore();
+  const row = (title, day, image) => buildTysNight({ title, startDate: new Date(`${day}T00:00:00.000Z`), endDate: new Date(`${day}T04:00:00.000Z`), image, website: `https://animal.example/${encodeURIComponent(title)}/${day}` });
+  const og = 'https://animal.example/og-image.png';
+  const rows = [row('Bears Are Animals', '2026-12-18', og), row('Drag Bingo', '2026-12-19', og), row('Trivia', '2026-12-20', og),
+    row('Weekly Tea', '2026-12-21', 'https://animal.example/tea.jpg'), row('Weekly Tea', '2026-12-28', 'https://animal.example/tea.jpg'),
+    row('Onesie Party', '2026-12-22', 'https://animal.example/onesie.jpg')];
+  const { result: kept, logs } = await w1210Quiet(() => core.deduplicateEvents(rows, null, null));
+  const stampOf = (title) => (kept.find(event => event.title === title) || {})._pictureFanIn;
+  assert.deepEqual(stampOf('Bears Are Animals'), { [og]: { parties: 3, nights: 3 } });
+  assert.deepEqual(stampOf('Weekly Tea'), { 'https://animal.example/tea.jpg': { parties: 1, nights: 2 } });
+  assert.equal(stampOf('Onesie Party'), undefined, 'one party, one night: its own flyer');
+  assert.ok(logs.some(line => line.startsWith('🖼️ DEDUP: 2 picture(s) in this batch are carried by more than one party or night')), JSON.stringify(logs.filter(line => line.includes('DEDUP'))));
 });
