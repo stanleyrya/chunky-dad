@@ -2470,12 +2470,25 @@ class SharedCore {
     //                      given on as its reason;
     //   bear / tagged    → a machine-dropped copy asks nothing more: the
     //                      night is on the plan through the record he kept.
-    // "The same night" is the fold's own identity and nothing looser
-    // (getSameEventIdentitySignal with its close-start rule, every rung
-    // behind the hard-fact contradiction gate): a shared ticket or event
-    // page, one place at one start with related names, one place and hour
-    // under one name. Two parties at one venue on one night meet none of
-    // them and never share a verdict. A copy the owner himself kept (a
+    // "The same night" is the fold's own identity (getSameEventIdentitySignal
+    // with its close-start rule, every rung behind the contradiction gate)
+    // AND a hard fact under it (getOwnerVerdictCarryFact). The fold may
+    // join two records on a shared slot and a word their names share; a
+    // verdict may not travel that way — two parties can share a room and
+    // an hour ("Into", a monthly gear night, and the weekly Beer Blast,
+    // both Sunday 5 pm at Eagle NYC, 55 run-rows in the replay of
+    // 2026-12-11). The hard facts:
+    //   - a shared ticket or event page, a vendor's event id, the page a
+    //     row's own ticket link opens (rungs ticket-url, event-page-url,
+    //     event-url-id, ticket-link-page);
+    //   - under any place rung (place-exact-start, promoter-exact-start,
+    //     place-time-name): both records at ONE curated door, starting at
+    //     the identical instant (stated clocks), plus one more agreeing
+    //     fact — the identical stated end, or one record's own link going
+    //     into the other's site (an aggregator's pointer into the venue
+    //     whose row was judged).
+    // A slot, a similar name or a cadence alone never carries. A copy the
+    // owner himself kept (a
     // manual stamp, or his stored bear on its own title) is the store
     // holding the night both ways: logged, nothing changed.
     //
@@ -2488,8 +2501,46 @@ class SharedCore {
         return match ? { verdict: match[1], stampedAt: match[2] || '' } : null;
     }
 
+    // The hard fact that makes two records one night for a verdict, in
+    // words for the log, or '' (see ONE NIGHT, ONE VERDICT above).
+    // `signal` is the rung getSameEventIdentitySignal answered with.
+    getOwnerVerdictCarryFact(recordA, recordB, signal) {
+        const pageFacts = {
+            'ticket-url': 'the same ticket page',
+            'event-page-url': 'the same event page',
+            'event-url-id': 'the same vendor event id',
+            'ticket-link-page': 'the page its own ticket link opens'
+        };
+        if (pageFacts[signal]) return pageFacts[signal];
+        if (!['place-exact-start', 'promoter-exact-start', 'place-time-name'].includes(signal)) return '';
+        const doorOf = (record) => {
+            const cityBars = this.getCuratedCityBars(String(record.city || '').trim().toLowerCase());
+            if (!cityBars) return null;
+            return this.findCuratedBarByName(cityBars, record.bar || record.venue || '')
+                || this.findCuratedBarByPlace(cityBars, typeof record.location === 'string' ? record.location : '', typeof record.address === 'string' ? record.address : '');
+        };
+        const doorA = doorOf(recordA);
+        const doorB = doorA ? doorOf(recordB) : null;
+        if (!doorA || !doorB || doorA.name !== doorB.name) return '';
+        const startA = SharedCore.toEpochMillis(recordA.startDate);
+        const startB = SharedCore.toEpochMillis(recordB.startDate);
+        if (!Number.isFinite(startA) || startA !== startB || this.hasMissingTimeStartPlaceholder(recordA, recordB)) return '';
+        const endA = recordA.endUnknown === true ? null : SharedCore.toEpochMillis(recordA.endDate);
+        const endB = recordB.endUnknown === true ? null : SharedCore.toEpochMillis(recordB.endDate);
+        if (Number.isFinite(endA) && endA === endB && endA > startA) return `one curated door (${doorA.name}), the identical start and end`;
+        // One record's own link goes into the other's site: the site its
+        // first-party source reads, or the site it names as its own.
+        const domainsOf = (values) => new Set(values.map(value => (typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? this.getRegistrableDomainFromUrl(value.trim()) : '')).filter(Boolean));
+        const linksOf = (record) => domainsOf([record.ticketUrl, record.url, record.website]);
+        const siteOf = (record) => (this.isAggregatorRecord(record) ? new Set()
+            : domainsOf([record.website].concat(record._parserConfig && Array.isArray(record._parserConfig.urls) ? record._parserConfig.urls : [])));
+        const pointsInto = (from, to) => [...linksOf(from)].find(domain => siteOf(to).has(domain)) || '';
+        const site = pointsInto(recordA, recordB) || pointsInto(recordB, recordA);
+        return site ? `one curated door (${doorA.name}), the identical start and a link into ${site}` : '';
+    }
+
     carryOwnerVerdictsAcrossCopies(kept, droppedEntries, options = {}) {
-        const summary = { demoted: [], settled: 0, bothWays: 0 };
+        const summary = { demoted: [], settled: 0, bothWays: 0, slotOnly: 0 };
         if (!Array.isArray(kept) || !Array.isArray(droppedEntries) || kept.length === 0 || droppedEntries.length === 0) return summary;
         const tag = typeof options.tag === 'string' ? options.tag : '';
         const windowMs = 36 * 60 * 60 * 1000;
@@ -2499,7 +2550,22 @@ class SharedCore {
         };
         const sourceOf = (record) => String((record && record._parserConfig && record._parserConfig.name) || '').trim();
         const near = (a, b) => a !== null && b !== null && Math.abs(a - b) <= windowMs;
-        const sameNight = (droppedEvent, candidate) => this.getSameEventIdentitySignal(droppedEvent, candidate);
+        // { signal, fact } when the fold's identity holds AND a hard fact
+        // stands under it; a fold-only pairing is logged once and left.
+        const refused = new Set();
+        const sameNight = (droppedEvent, candidate) => {
+            const signal = this.getSameEventIdentitySignal(droppedEvent, candidate);
+            if (!signal) return null;
+            const fact = this.getOwnerVerdictCarryFact(droppedEvent, candidate, signal);
+            if (fact) return { signal, fact };
+            const pair = `${droppedEvent.title || ''}\u0001${candidate.title || ''}`;
+            if (!refused.has(pair)) {
+                refused.add(pair);
+                summary.slotOnly++;
+                console.log(`🧷 ONE NIGHT${tag}: "${droppedEvent.title || 'Unknown'}" and "${candidate.title || 'Unknown'}" fold as one night by ${signal} only — a shared slot or name is no hard fact (no shared page, no identical end, no link into the other's site); no verdict carried`);
+            }
+            return null;
+        };
         const ownerKept = (record) => this.isManualBearSource(record.bearSource);
 
         // Not bear / maybe: every kept copy of the judged night leaves the plan.
@@ -2511,12 +2577,13 @@ class SharedCore {
             for (let index = kept.length - 1; index >= 0; index--) {
                 const candidate = kept[index];
                 if (!candidate || typeof candidate !== 'object' || !near(droppedStart, startOf(candidate))) continue;
-                const signal = sameNight(droppedEvent, candidate);
-                if (!signal) continue;
+                const same = sameNight(droppedEvent, candidate);
+                if (!same) continue;
+                const { signal, fact } = same;
                 const from = sourceOf(droppedEvent);
                 if (ownerKept(candidate)) {
                     summary.bothWays++;
-                    console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}" is the same night as "${droppedEvent.title || 'Unknown'}" (${signal}), which your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'} dropped — but you kept this copy yourself (${candidate.bearSource}); the store holds the night both ways, nothing changed`);
+                    console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}" is the same night as "${droppedEvent.title || 'Unknown'}" (${signal}: ${fact}), which your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'} dropped — but you kept this copy yourself (${candidate.bearSource}); the store holds the night both ways, nothing changed`);
                     continue;
                 }
                 kept.splice(index, 1);
@@ -2526,19 +2593,20 @@ class SharedCore {
                     title: String(droppedEvent.title || dropped.title || ''),
                     venue: String(droppedEvent.bar || dropped.venue || ''),
                     source: from,
-                    signal
+                    signal,
+                    fact
                 };
                 summary.demoted.push({
                     title: candidate.title || 'Unknown',
                     startDate: candidate.startDate || null,
                     venue: candidate.bar || candidate.venue || '',
-                    reason: `${String(dropped.reason || '').trim()} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal}`,
+                    reason: `${String(dropped.reason || '').trim()} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal} (${fact})`,
                     host: this.getHostFromUrl(candidate._sourcePageUrl || candidate.url || candidate.website || '') || '',
                     event: { ...candidate },
                     demoted: true,
                     ownerVerdictVia: via
                 });
-                console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}"${sourceOf(candidate) ? ` (${sourceOf(candidate)})` : ''} → ${stored.verdict === 'maybe' ? 'HOLD' : 'DROP'} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal}; your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'}${stored.stampedAt ? ` of ${stored.stampedAt}` : ''} on that record covers every copy of the night`);
+                console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}"${sourceOf(candidate) ? ` (${sourceOf(candidate)})` : ''} → ${stored.verdict === 'maybe' ? 'HOLD' : 'DROP'} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal} (${fact}); your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'}${stored.stampedAt ? ` of ${stored.stampedAt}` : ''} on that record covers every copy of the night`);
             }
         }
 
@@ -2551,9 +2619,10 @@ class SharedCore {
                 if (!droppedEvent || dropped.ownerVerdictVia || dropped.rescued || dropped.removedNight) continue;
                 if (String(dropped.reason || '').startsWith('manual store:')) continue;
                 const droppedStart = startOf(droppedEvent);
-                let signal = null;
-                const keeper = ownerKeptRecords.find(record => near(droppedStart, startOf(record)) && Boolean(signal = sameNight(droppedEvent, record))) || null;
+                let same = null;
+                const keeper = ownerKeptRecords.find(record => near(droppedStart, startOf(record)) && Boolean(same = sameNight(droppedEvent, record))) || null;
                 if (!keeper) continue;
+                const { signal, fact } = same;
                 const tagged = String(keeper.bearSource || '').trim().toLowerCase().startsWith('manual-tagged');
                 dropped.ownerVerdictVia = {
                     verdict: tagged ? 'tagged' : 'bear',
@@ -2561,10 +2630,11 @@ class SharedCore {
                     title: String(keeper.title || ''),
                     venue: String(keeper.bar || keeper.venue || ''),
                     source: sourceOf(keeper),
-                    signal
+                    signal,
+                    fact
                 };
                 summary.settled++;
-                console.log(`🧷 ONE NIGHT${tag}: dropped "${droppedEvent.title || 'Unknown'}" is the same night as "${keeper.title || 'Unknown'}"${sourceOf(keeper) ? ` (${sourceOf(keeper)})` : ''}, by ${signal} — you kept that record (${keeper.bearSource}); the night is on the plan through it and this copy asks nothing more`);
+                console.log(`🧷 ONE NIGHT${tag}: dropped "${droppedEvent.title || 'Unknown'}" is the same night as "${keeper.title || 'Unknown'}"${sourceOf(keeper) ? ` (${sourceOf(keeper)})` : ''}, by ${signal} (${fact}) — you kept that record (${keeper.bearSource}); the night is on the plan through it and this copy asks nothing more`);
             }
         }
         return summary;

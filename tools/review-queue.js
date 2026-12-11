@@ -2414,7 +2414,7 @@ function buildDeck(runPayload, store, options = {}) {
         if (via && !display.bearVerdict && SharedCore.isBearVerdictValue(via.verdict)) {
             display.bearVerdict = via.verdict;
             display.bearVerdictStampedAt = via.stampedAt || null;
-            display.bearVerdictVia = { title: String(via.title || ''), source: String(via.source || ''), signal: String(via.signal || '') };
+            display.bearVerdictVia = { title: String(via.title || ''), source: String(via.source || ''), signal: String(via.signal || ''), fact: String(via.fact || '') };
         } else if (via && via.verdict === 'maybe' && !display.maybe) {
             display.maybe = { stampedAt: via.stampedAt || null, on: String(via.title || '') };
         }

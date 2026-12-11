@@ -36781,12 +36781,20 @@ function w1211cRedEyeNight(overrides = {}) {
     ...overrides
   };
 }
+// The verdict carry needs curated doors: a shared slot is no hard fact.
+const W1211C_BARS = { nyc: [
+  { name: 'Red Eye NY', city: 'nyc', address: '355 West 41st Street, New York NY 10036', coordinates: '40.7577763, -73.9925418', website: 'https://redeyeny.com' },
+  { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306', website: 'https://eagle-ny.com' }
+] };
+function w1211cCore() {
+  return new SharedCore(W1210_CITIES, { eventSchema: EventSchema, bars: W1211C_BARS });
+}
 function w1211cDropped(event, reason) {
   return { title: event.title, startDate: event.startDate, venue: event.bar, reason, host: 'redeyeny.com', event };
 }
 
 test('one night, one verdict: a stored not-bear on one source\'s record drops every other source\'s copy of that night — never another party in the slot, never a copy the owner kept', () => {
-  const core = w1210Core();
+  const core = w1211cCore();
   const listed = (overrides = {}) => w1211cRedEyeNight({
     title: 'Bear It: Go Deeper', address: '355 W 41st St, New York, NY 10036, USA', ticketUrl: 'https://redeyeny.com/events/', website: '',
     description: 'Bear It Zine presents an event at Red Eye.', isBearEvent: true, bearSource: 'keyword', _parserConfig: W1210_THOTYSSEY, ...overrides
@@ -36806,16 +36814,43 @@ test('one night, one verdict: a stored not-bear on one source\'s record drops ev
   const entry = result.demoted[0];
   assert.equal(entry.title, 'Bear It: Go Deeper');
   assert.equal(entry.venue, 'Red Eye NY');
-  assert.equal(entry.reason, 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start');
-  assert.deepEqual(entry.ownerVerdictVia, { verdict: 'not_bear', stampedAt: '2026-12-11', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start' });
+  assert.equal(entry.reason, 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start (one curated door (Red Eye NY), the identical start and end)');
+  assert.deepEqual(entry.ownerVerdictVia, { verdict: 'not_bear', stampedAt: '2026-12-11', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
   assert.equal(entry.demoted, true);
-  assert.ok(logs.some(line => /^🧷 ONE NIGHT: "Bear It: Go Deeper" \(Thotyssey\) → DROP — the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start; your stored not-bear of 2026-12-11/.test(line)), logs.join('\n'));
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: "Bear It: Go Deeper" \(Thotyssey\) → DROP — the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start \(one curated door \(Red Eye NY\), the identical start and end\); your stored not-bear of 2026-12-11/.test(line)), logs.join('\n'));
 
   // A shared ticket page is the same night under any name.
   const ticketed = [listed({ title: 'GO DEEPER Kick Off', ticketUrl: 'https://gaytherings.com/events/eve4954176', startDate: new Date('2026-12-14T02:00:00.000Z') })];
   const byTicket = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(ticketed, judged())).result;
   assert.equal(byTicket.demoted.length, 1);
   assert.equal(byTicket.demoted[0].ownerVerdictVia.signal, 'ticket-url');
+
+  assert.equal(byTicket.demoted[0].ownerVerdictVia.fact, 'the same ticket page');
+
+  // No identical end, but the copy's own link goes into the judged record's site: the pointer is the fact.
+  const pointer = [listed({ endDate: new Date('2026-12-14T09:00:00.000Z') })];
+  const byPointer = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(pointer, judged())).result;
+  assert.equal(byPointer.demoted.length, 1);
+  assert.equal(byPointer.demoted[0].ownerVerdictVia.fact, 'one curated door (Red Eye NY), the identical start and a link into redeyeny.com');
+
+  // A SHARED SLOT IS NOT IDENTITY. Same door, same start, names the fold relates — and nothing else:
+  // another end, no link into the site. The fold may call them one night; the verdict does not travel.
+  const slotOnly = [listed({ endDate: new Date('2026-12-14T09:00:00.000Z'), ticketUrl: '' })];
+  const slot = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(slotOnly, judged()));
+  assert.equal(core.getSameEventIdentitySignal(w1211cRedEyeNight(), slotOnly[0]), 'place-exact-start', 'precondition: the fold itself joins the pair');
+  assert.equal(slotOnly.length, 1);
+  assert.equal(slot.result.demoted.length, 0);
+  assert.equal(slot.result.slotOnly, 1);
+  assert.ok(slot.logs.some(line => /fold as one night by place-exact-start only — a shared slot or name is no hard fact/.test(line)), slot.logs.join('\n'));
+  // The same pair fifteen minutes apart, or at a door nobody curated: no hard fact either.
+  const offClock = [listed({ startDate: new Date('2026-12-14T03:10:00.000Z') })];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(offClock, judged())).result.demoted.length, 0);
+  const uncurated = [listed()];
+  assert.equal(w1210Quiet(() => w1210Core().carryOwnerVerdictsAcrossCopies(uncurated, judged())).result.demoted.length, 0, 'no curated door, no carry on a place rung');
+  // An end nobody stated is not an agreeing fact.
+  const defaulted = [listed({ ticketUrl: '', endUnknown: true })];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(defaulted, judged())).result.demoted.length, 0);
+  assert.equal(core.getOwnerVerdictCarryFact(w1211cRedEyeNight(), listed(), 'place-day-name'), '', 'a rung outside the list never carries');
 
   // He kept this copy himself: the store holds the night both ways, nothing changes.
   const own = [listed({ bearSource: 'manual-bear (verdict store 2026-12-01)' })];
@@ -36840,7 +36875,7 @@ test('one night, one verdict: a stored not-bear on one source\'s record drops ev
 });
 
 test('one night, one verdict: a machine-dropped copy of a night the owner kept is settled on the entry — the night is on the plan through his record', () => {
-  const core = w1210Core();
+  const core = w1211cCore();
   const keptByHim = w1211cRedEyeNight({ isBearEvent: true, bearSource: 'manual-bear (verdict store 2026-11-30)' });
   const copy = w1211cRedEyeNight({ title: 'Bear It: Go Deeper', ticketUrl: 'https://redeyeny.com/events/', website: '', description: '', _parserConfig: W1210_THOTYSSEY });
   const droppedCopy = w1211cDropped(copy, 'ai: nothing bear in the text [listing site, no bear evidence]');
@@ -36849,9 +36884,24 @@ test('one night, one verdict: a machine-dropped copy of a night the owner kept i
   const { result, logs } = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, [droppedCopy, elsewhere]));
   assert.equal(kept.length, 1);
   assert.equal(result.settled, 1);
-  assert.deepEqual(droppedCopy.ownerVerdictVia, { verdict: 'bear', stampedAt: '2026-11-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start' });
+  assert.deepEqual(droppedCopy.ownerVerdictVia, { verdict: 'bear', stampedAt: '2026-11-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
   assert.equal(elsewhere.ownerVerdictVia, undefined);
-  assert.ok(logs.some(line => /^🧷 ONE NIGHT: dropped "Bear It: Go Deeper" is the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start — you kept that record/.test(line)), logs.join('\n'));
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: dropped "Bear It: Go Deeper" is the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start \(one curated door \(Red Eye NY\), the identical start and end\) — you kept that record/.test(line)), logs.join('\n'));
+
+  // "Into" and the Beer Blast (Eagle NYC, Sunday 5 pm, 2026-12-13): one door, one start, a DJ's name in
+  // common — another end, no link. His "tagged" on the Beer Blast says nothing about the gear night.
+  const eagle = (overrides = {}) => ({
+    title: '🍺 BEER BLAST 🎧 DJ CUNNINGHAM', bar: 'Eagle NYC', location: '40.751694, -74.004306', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-13T22:00:00.000Z'), endDate: new Date('2026-12-14T03:00:00.000Z'), url: 'https://eagle-ny.com/calendarofevents/beer-blast-8/',
+    isBearEvent: true, bearSource: 'manual-tagged (verdict store 2026-11-11)', _parserConfig: W1210_EAGLE, ...overrides
+  });
+  const into = w1211cDropped(eagle({ title: 'Into at The Eagle NYC', description: 'A gear night at The Eagle NYC hosted by Cadet Kelley, with DJ Steven Cunningham.', endDate: new Date('2026-12-14T01:00:00.000Z'), url: '', isBearEvent: false, bearSource: '', _parserConfig: W1210_THOTYSSEY }), 'ai: a gear night, nothing bear');
+  const blast = [eagle()];
+  const lookalike = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(blast, [into]));
+  assert.equal(lookalike.result.settled, 0);
+  assert.equal(into.ownerVerdictVia, undefined, 'the gear night keeps its own question');
+  assert.equal(core.getOwnerVerdictCarryFact(into.event, blast[0], 'place-exact-start'), '');
+  assert.equal(core.getOwnerVerdictCarryFact(into.event, blast[0], 'place-time-name'), '');
 
   // The machine keeping a record says nothing about a dropped copy.
   const machineKept = [w1211cRedEyeNight({ isBearEvent: true, bearSource: 'keyword' })];

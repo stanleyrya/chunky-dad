@@ -26,7 +26,7 @@ const files = fs.readdirSync(path.join(ROOT, 'runs')).filter(f => /^\d{8}-\d{6}\
 const removed = new Map(), stated = new Map(), demoted = new Map(), settled = new Map(), bothWays = [];
 const bump = (map, key, value, run) => { if (!map.has(key)) map.set(key, { ...value, runs: [] }); map.get(key).runs.push(run); };
 const isCard = (core, e) => quiet(() => core.isOwnerReviewCandidate(e));
-let proposals = 0;
+let proposals = 0, slotOnly = 0;
 for (const f of files) {
     let run; try { run = JSON.parse(fs.readFileSync(path.join(ROOT, 'runs', f), 'utf8')); } catch (_) { continue; }
     const config = run.config || {};
@@ -50,10 +50,11 @@ for (const f of files) {
     const carried = quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, dropped));
     for (const entry of carried.demoted) {
         const via = entry.ownerVerdictVia;
-        bump(demoted, `${entry.title}|${String(entry.event.startDate.toISOString()).slice(0, 10)}|${entry.venue}`, { title: entry.title, venue: entry.venue, source: (entry.event._parserConfig && entry.event._parserConfig.name) || '?', action: entry.event._action || '', card: isCard(core, entry.event), bearSource: entry.event.bearSource || '', via: `${via.verdict} ${via.stampedAt} on "${via.title}" @ ${via.venue}`, signal: via.signal }, f);
+        bump(demoted, `${entry.title}|${String(entry.event.startDate.toISOString()).slice(0, 10)}|${entry.venue}`, { title: entry.title, venue: entry.venue, source: (entry.event._parserConfig && entry.event._parserConfig.name) || '?', action: entry.event._action || '', card: isCard(core, entry.event), bearSource: entry.event.bearSource || '', via: `${via.verdict} ${via.stampedAt} on "${via.title}" @ ${via.venue}`, signal: `${via.signal}: ${via.fact}` }, f);
     }
-    for (const entry of dropped.filter(d => d.ownerVerdictVia)) bump(settled, `${entry.title}|${entry.venue}`, { title: entry.title, venue: entry.venue, reason: String(entry.reason || '').slice(0, 70), via: `${entry.ownerVerdictVia.verdict} on "${entry.ownerVerdictVia.title}"`, signal: entry.ownerVerdictVia.signal }, f);
+    for (const entry of dropped.filter(d => d.ownerVerdictVia)) bump(settled, `${entry.title}|${entry.venue}`, { title: entry.title, venue: entry.venue, reason: String(entry.reason || '').slice(0, 70), via: `${entry.ownerVerdictVia.verdict} on "${entry.ownerVerdictVia.title}"`, signal: `${entry.ownerVerdictVia.signal}: ${entry.ownerVerdictVia.fact}` }, f);
     if (carried.bothWays) bothWays.push(`${f}: ${carried.bothWays}`);
+    slotOnly += carried.slotOnly || 0;
 }
 const span = (runs) => `${runs.length}x (${runs[0].slice(0, 13)}${runs.length > 1 ? ` … ${runs[runs.length - 1].slice(0, 13)}` : ''})`;
 out(`runs ${files.length} (${files[0]} … ${files[files.length - 1]}); ${proposals} cards over those runs; ${decisions.filter(d => d.kind === 'gone' && d.verdict === 'approve').length} approved removal card(s) in the store${WHAT_IF_MANUAL ? ' (+ manual remove cards, what-if)' : ''}`);
@@ -68,4 +69,5 @@ out(`total: ${demoted.size} record(s), ${[...demoted.values()].filter(h => h.car
 out('\n== (b) dropped copies of a night the owner kept on another record (settled, nothing asked) ==');
 for (const h of [...settled.values()].sort((x, y) => x.title.localeCompare(y.title))) out(`${span(h.runs)}\t"${h.title}" @ ${h.venue} — ${h.reason}\n\t← ${h.via} (${h.signal})`);
 out(`total: ${settled.size}`);
+out(`\nfold-only pairings left alone (a shared slot or name, no hard fact): ${slotOnly} over the runs`);
 if (bothWays.length) out(`\nheld both ways (nothing changed): ${bothWays.join('; ')}`);

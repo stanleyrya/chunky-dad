@@ -2325,7 +2325,7 @@ test('buildDeck: the folded nights of a saved series are ONE series-change card,
 
 test('buildDeck: another source\'s copy of a night the owner judged is a decided not-bear row that names the record he judged — never a card to swipe again', () => {
   const event = { title: 'Bear It: Go Deeper', startDate: iso(FUTURE), endDate: iso(FUTURE + 4 * 3600 * 1000), bar: 'Red Eye NY', address: '355 W 41st St, New York, NY 10036, USA', city: 'nyc', timezone: 'America/New_York', source: 'ai-web' };
-  const via = { verdict: 'not_bear', stampedAt: '2029-12-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start' };
+  const via = { verdict: 'not_bear', stampedAt: '2029-12-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' };
   const entry = { title: event.title, startDate: event.startDate, venue: event.bar, reason: 'manual store: not_bear (verdict stamped 2029-12-30) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start', host: 'tockify.com', event, demoted: true, ownerVerdictVia: via };
   const deck = deckOf(runPayload({ bearDroppedEvents: [entry] }));
   assert.equal(deck.cards.filter((card) => card.kind === 'dropped').length, 0);
@@ -2333,7 +2333,7 @@ test('buildDeck: another source\'s copy of a night the owner judged is a decided
   assert.equal(decided.decision.verdict, 'reject');
   assert.equal(decided.decision.bearVerdict, 'not_bear');
   assert.equal(decided.display.bearVerdictStampedAt, '2029-12-30');
-  assert.deepEqual(decided.display.bearVerdictVia, { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start' });
+  assert.deepEqual(decided.display.bearVerdictVia, { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
   assert.match(decided.proposal.dropReason, /the same night as/);
   assert.equal(deck.counts.dropped, 0);
   assert.equal(deck.counts.droppedDecided, 1);

@@ -471,8 +471,8 @@ class BearEventScraperOrchestrator {
                 if (typeof sharedCore.carryOwnerVerdictsAcrossCopies === 'function' && Array.isArray(results.bearDroppedEvents)) {
                     const carried = sharedCore.carryOwnerVerdictsAcrossCopies(deduplicatedEvents, results.bearDroppedEvents);
                     if (carried.demoted.length > 0) results.bearDroppedEvents.push(...carried.demoted);
-                    if (carried.demoted.length > 0 || carried.settled > 0 || carried.bothWays > 0) {
-                        console.log(`🧷 Orchestrator: one night, one verdict — ${carried.demoted.length} kept cop${carried.demoted.length === 1 ? 'y' : 'ies'} of a night you judged on another source moved to the dropped pile, ${carried.settled} dropped cop${carried.settled === 1 ? 'y' : 'ies'} of a night you kept settled${carried.bothWays > 0 ? `, ${carried.bothWays} night(s) the store holds both ways left alone` : ''}`);
+                    if (carried.demoted.length > 0 || carried.settled > 0 || carried.bothWays > 0 || carried.slotOnly > 0) {
+                        console.log(`🧷 Orchestrator: one night, one verdict — ${carried.demoted.length} kept cop${carried.demoted.length === 1 ? 'y' : 'ies'} of a night you judged on another source moved to the dropped pile, ${carried.settled} dropped cop${carried.settled === 1 ? 'y' : 'ies'} of a night you kept settled${carried.bothWays > 0 ? `, ${carried.bothWays} night(s) the store holds both ways left alone` : ''}${carried.slotOnly > 0 ? `, ${carried.slotOnly} pairing(s) sharing only a slot or a name left alone (no hard fact)` : ''}`);
                     }
                 }
 
