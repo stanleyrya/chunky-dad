@@ -1853,32 +1853,130 @@ class ScriptableAdapter {
       try {
         await this.fm.downloadFileFromiCloud(path);
       } catch (_) {}
-      const parsed = JSON.parse(this.fm.readString(path));
-      const decisions =
-        parsed && !Array.isArray(parsed) && Array.isArray(parsed.decisions)
-          ? parsed.decisions
-          : Array.isArray(parsed)
-            ? parsed
-            : null;
+      const decisions = ScriptableAdapter.parseOwnerDecisionStore(JSON.parse(this.fm.readString(path)));
       if (!decisions) {
         console.log(
           "📱 Scriptable: Owner decision store has unexpected shape — treating as empty",
         );
         return [];
       }
-      return decisions.filter(
-        (entry) =>
-          entry &&
-          typeof entry === "object" &&
-          typeof entry.key === "string" &&
-          (entry.verdict === "approve" || entry.verdict === "reject"),
-      );
+      return decisions;
     } catch (error) {
       console.log(
         `📱 Scriptable: Owner decision store read failed (${error.message}) — treating as empty`,
       );
       return [];
     }
+  }
+
+  // The decisions in a parsed store (either wrapper shape), or null when it
+  // is not a store at all.
+  static parseOwnerDecisionStore(parsed) {
+    const decisions =
+      parsed && !Array.isArray(parsed) && Array.isArray(parsed.decisions)
+        ? parsed.decisions
+        : Array.isArray(parsed)
+          ? parsed
+          : null;
+    if (!decisions) return null;
+    return decisions.filter(
+      (entry) =>
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.key === "string" &&
+        entry.key &&
+        (entry.verdict === "approve" || entry.verdict === "reject"),
+    );
+  }
+
+  // A store's stamp: how many decisions, and when the newest was made. The
+  // deck's execute link carries the Mac's (tools/review-queue.js
+  // decisionStoreStamp, same count and stamp).
+  static describeOwnerDecisionStore(decisions) {
+    const list = Array.isArray(decisions) ? decisions : [];
+    let newest = "";
+    for (const decision of list) {
+      const stampedAt = decision && typeof decision.stampedAt === "string" ? decision.stampedAt : "";
+      if (stampedAt > newest) newest = stampedAt;
+    }
+    return { count: list.length, newest };
+  }
+
+  // THE DECISIONS AN EXECUTE RUNS ON. iCloud delivers the Mac's store to
+  // this phone minutes to hours late and says nothing about it: on
+  // 2026-11-18 an execute four minutes after the swipes read a copy 72
+  // decisions behind, and 79 approved removals were never seen. So, like
+  // the run file: the Mac's own copy first (GET /review/decisions.json on
+  // the server the execute link names), and the iCloud copy only when the
+  // Mac does not answer — and then only when it is the store the deck
+  // showed (the link's count and newest stamp). A copy that is not is a
+  // refusal with its reason; an execute never runs on part of the
+  // decisions. Read-only either way: the Mac is the store's only writer.
+  // Returns { decisions, source: "mac" | "icloud", count, newest, refused, title, message, macNote }.
+  async loadOwnerDecisionsForExecute(options = {}) {
+    const origin = typeof options.macOrigin === "string" ? options.macOrigin.trim() : "";
+    const expectedCount = Number.isInteger(options.expectedCount) && options.expectedCount >= 0 ? options.expectedCount : null;
+    const expectedNewest = typeof options.expectedNewest === "string" ? options.expectedNewest.trim() : "";
+    const said = expectedCount === null ? "the execute link named no decision count" : `the deck had ${expectedCount}${expectedNewest ? `, newest ${expectedNewest}` : ""}`;
+    let macNote = "";
+    if (!origin) {
+      macNote = "the execute link carried no Mac address";
+    } else if (!/^https:\/\//i.test(origin)) {
+      macNote = `the Mac address is not https (${origin}) — not trusted`;
+    } else if (typeof Request === "undefined") {
+      macNote = "no network requests in this environment";
+    } else {
+      const url = `${origin}/review/decisions.json`;
+      try {
+        const startedAt = Date.now();
+        const request = new Request(url);
+        request.timeoutInterval = 30;
+        const text = await request.loadString();
+        const status = request.response && typeof request.response.statusCode === "number" ? request.response.statusCode : 200;
+        const decisions = status === 200 && typeof text === "string" && text.trim() ? ScriptableAdapter.parseOwnerDecisionStore(JSON.parse(text)) : null;
+        if (decisions) {
+          const stamp = ScriptableAdapter.describeOwnerDecisionStore(decisions);
+          console.log(
+            `📱 Scriptable: 🗳️ Owner decisions from the Mac — ${stamp.count} decision(s)${stamp.newest ? `, newest ${stamp.newest}` : ""}, in ${Date.now() - startedAt}ms (${said}). iCloud's copy was not used.`,
+          );
+          return { decisions, source: "mac", ...stamp, refused: false, title: "", message: "", macNote: "" };
+        }
+        macNote = `the Mac answered ${status} with ${typeof text === "string" ? text.length : 0} characters — not a decision store`;
+      } catch (error) {
+        macNote = `asking the Mac for the decisions (${url}) failed: ${error.message}`;
+      }
+    }
+    const decisions = await this.loadOwnerDecisions();
+    const stamp = ScriptableAdapter.describeOwnerDecisionStore(decisions);
+    const have = `${stamp.count} decision(s)${stamp.newest ? `, newest ${stamp.newest}` : ""}`;
+    if (expectedCount === null) {
+      console.log(
+        `📱 Scriptable: 🗳️ Owner decisions from the phone's iCloud copy — ${have}. ${macNote}, and ${said}: how fresh this copy is cannot be checked.`,
+      );
+      return { decisions, source: "icloud", ...stamp, refused: false, title: "", message: "", macNote };
+    }
+    if (stamp.count === expectedCount && stamp.newest === expectedNewest) {
+      console.log(
+        `📱 Scriptable: 🗳️ Owner decisions from the phone's iCloud copy — ${have}, the same store the deck showed (${macNote}).`,
+      );
+      return { decisions, source: "icloud", ...stamp, refused: false, title: "", message: "", macNote };
+    }
+    const behind = stamp.count < expectedCount || stamp.newest < expectedNewest;
+    const title = behind ? "Decisions out of date" : "Decisions do not match the deck";
+    const message = [
+      behind
+        ? `This phone's copy of your decisions is out of date: it holds ${have}, and ${said}. iCloud has not delivered your latest swipes yet.`
+        : `This phone's copy of your decisions is not the one the deck showed: it holds ${have}, and ${said}. A swipe was undone or the deck page is an old one.`,
+      `The Mac could not hand over its copy either: ${macNote}.`,
+      "Nothing was executed, and nothing was written or removed.",
+      behind
+        ? "Open the review deck over its https address and tap Execute again, or wait for iCloud to deliver owner-decisions.json (Files › iCloud Drive › chunky-dad-data) and try the link again."
+        : "Reload the review deck over its https address and tap Execute again.",
+    ].join("\n\n");
+    console.log(
+      `📱 Scriptable: 🛑 Execute refused — the phone's decision store (${have}) is not the deck's (${said}); ${macNote}. Nothing was executed.`,
+    );
+    return { decisions: [], source: "icloud", ...stamp, refused: true, title, message, macNote };
   }
 
   // Fold one tapped candidate into the queue object (caller persists).
@@ -16690,6 +16788,95 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
     return out;
   }
 
+  // NO SILENT DROPS. Every approval in the store is accounted for at each
+  // execute: acted on now, carried out by an earlier execute (the ledger),
+  // refused by the phone's own checks (the "withheld" lines above), or
+  // SKIPPED — an approval this execute could do nothing with, one line each
+  // with its reason: a gone card whose key the executed run does not list
+  // among its candidates (approved on another run's deck), a manual card
+  // with no card in its decision, a calendar write no row of this run
+  // answers to. Until 2026-12-10 those fell through without a word. The
+  // tally goes on the run file's execution record (the deck reads it:
+  // tools/review-queue.js buildDeck) and in the note to the Mac. Reads only;
+  // nothing here writes or removes anything.
+  reportOwnerDecisionOutcomes({ store, reviewStore, ledger, results, goneCandidates, deletions, edits, matchedKeys, source }) {
+    const report = { inStore: 0, newest: "", source: source === "mac" ? "mac" : "icloud", actedOn: 0, alreadyDone: 0, older: 0, skipped: [], notDone: [] };
+    try {
+      const all = Array.isArray(store) ? store : [];
+      const stamp = ScriptableAdapter.describeOwnerDecisionStore(all);
+      report.inStore = stamp.count;
+      report.newest = stamp.newest;
+      const entries = ledger && ledger.entries && typeof ledger.entries === "object" ? ledger.entries : {};
+      const runId = (results && (results.savedRunId || results.sourceRunId)) || "this run";
+      const now = Date.now();
+      const doneSince = (decision) => {
+        const written = entries[decision.key];
+        return Boolean(written && String(written.executedAt || "") >= String(decision.stampedAt || ""));
+      };
+      const doneNow = new Set(
+        [...((deletions && deletions.rows) || []), ...((edits && edits.rows) || [])].map((row) => row && row.key).filter(Boolean),
+      );
+      const notes = deletions && Array.isArray(deletions.notes) ? deletions.notes : [];
+      const titleOf = (decision) => String((decision.snapshot && (decision.snapshot.title || decision.snapshot.name)) || decision.title || decision.key);
+      const nightOf = (decision) => String((decision.snapshot && decision.snapshot.startDate) || "").slice(0, 10);
+      const row = (decision, why) => ({ key: decision.key, kind: decision.kind || "new", title: titleOf(decision), why });
+      const skip = (decision, why) => {
+        report.skipped.push(row(decision, why));
+        const night = nightOf(decision);
+        console.log(`📱 Scriptable: 🕳️ Approved but not acted on — "${titleOf(decision)}" (${decision.kind || "new"}${night ? `, ${night}` : ""}): ${why}`);
+      };
+      const settle = (decision) => {
+        if (doneNow.has(decision.key)) report.actedOn++;
+        else if (doneSince(decision)) report.alreadyDone++;
+        else return false;
+        return true;
+      };
+      const refused = (decision) => {
+        const prefix = `"${titleOf(decision)}": `;
+        const note = notes.find((entry) => typeof entry === "string" && entry.startsWith(prefix));
+        report.actedOn++;
+        report.notDone.push(row(decision, note ? note.slice(prefix.length) : notes.includes("no calendar API in this environment") ? "no calendar API in this environment" : "the phone did not carry it out"));
+      };
+      const candidateKeys = new Set((Array.isArray(goneCandidates) ? goneCandidates : []).map((candidate) => candidate && candidate.key).filter(Boolean));
+      const phoneKinds = new Set(["new", "merge", "override", "series"]);
+      for (const decision of all) {
+        if (!decision || decision.verdict !== "approve" || typeof decision.key !== "string") continue;
+        if (decision.kind === "gone") {
+          if (settle(decision)) continue;
+          if (candidateKeys.has(decision.key)) refused(decision);
+          else skip(decision, `run ${runId} does not list it among its gone-from-source candidates — the card was approved on another run's deck, and a removal is only checked against the run that proposed it`);
+        } else if (decision.kind === "manual") {
+          const card = decision.snapshot && typeof decision.snapshot === "object" ? decision.snapshot : null;
+          if (!card) skip(decision, "the decision carries no card, so there is nothing to act on");
+          else if (card.action === "remove" || card.action === "edit") {
+            if (!settle(decision)) refused(decision);
+          }
+        }
+      }
+      for (const decision of Array.isArray(reviewStore) ? reviewStore : all) {
+        if (!decision || decision.verdict !== "approve" || typeof decision.key !== "string") continue;
+        if (!phoneKinds.has(decision.kind || "new")) continue;
+        if (matchedKeys && matchedKeys.has(decision.key)) { report.actedOn++; continue; }
+        if (doneSince(decision)) { report.alreadyDone++; continue; }
+        const snapshot = decision.snapshot && typeof decision.snapshot === "object" ? decision.snapshot : {};
+        const lastMs = SharedCore.toEpochMillis(snapshot.endDate || snapshot.startDate);
+        // A night already past, or a decision that names none: nothing an
+        // execute could still do — counted, not listed.
+        if (lastMs === null || lastMs < now) { report.older++; continue; }
+        skip(decision, `run ${runId} has no row for it — approved on another run's deck and never written; execute a run that lists it`);
+      }
+      // The run file and the note stay small.
+      report.skipped = report.skipped.slice(0, 200);
+      report.notDone = report.notDone.slice(0, 200);
+      console.log(
+        `📱 Scriptable: 🧾 Owner decisions — ${report.inStore} in the store (${report.source === "mac" ? "the Mac's copy" : "the phone's iCloud copy"}${report.newest ? `, newest ${report.newest}` : ""}): ${report.actedOn} approval(s) acted on${report.notDone.length > 0 ? ` (${report.notDone.length} of them refused by the phone's checks)` : ""}, ${report.alreadyDone} carried out by an earlier execute, ${report.skipped.length} skipped${report.older > 0 ? `; ${report.older} older approval(s) with no row in this run and a night already past are not listed` : ""}. Everything else in the store is a rejection, a bar or an answer the phone does not execute.`,
+      );
+    } catch (error) {
+      console.log(`📱 Scriptable: 🧾 Owner decision tally failed (${error.message}) — the execute carries on`);
+    }
+    return report;
+  }
+
   describeGoneDeletionLines(deletions) {
     const d = deletions && typeof deletions === "object" ? deletions : {};
     return [
@@ -16721,6 +16908,7 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
       deleteFailed: deletions.failed || 0,
       actionCounts: { create: 0, update: 0, skip: 0, failed: deletions.failed || 0, processed: 0, analyzed: 0, delete: deletions.deleted || 0 },
       ownerReview: null,
+      ...(deletions.decisionReport ? { decisions: deletions.decisionReport } : {}),
     });
     results.runContext = { ...(results.runContext || {}), type: "manual", trigger: "owner-review" };
     const lines = this.describeGoneDeletionLines(deletions).join("\n") || "Nothing removed.";
@@ -16732,7 +16920,7 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
     await this.presentSavedRunExecutionNotice("Calendar Updated", lines);
   }
 
-  async executeReviewedSavedRun(results, decisions) {
+  async executeReviewedSavedRun(results, decisions, options = {}) {
     const executeStartedAt = Date.now();
     const summary = {
       approved: 0,
@@ -16754,6 +16942,11 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
         ? results.analyzedEvents
         : [];
       const store = Array.isArray(decisions) ? decisions : [];
+      // Which copy of the store this execute runs on (the caller says:
+      // loadOwnerDecisionsForExecute), for the log, the run file and the
+      // note the deck shows.
+      const decisionSource = options && options.decisionSource && typeof options.decisionSource === "object" && options.decisionSource.source === "mac" ? "mac" : "icloud";
+      summary.decisions = { inStore: store.length, source: decisionSource, actedOn: 0, alreadyDone: 0, refused: 0, skipped: 0 };
       const ageLabel = this.describeSavedRunAgeLabel(results);
       // "Gone from its source" cards the owner approved for removal: the
       // run's candidates (SharedCore.buildGoneFromSourceCandidates) that
@@ -16932,15 +17125,20 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
       const executedBefore = (Array.isArray(results.savedRunExecutions) && results.savedRunExecutions.length > 0)
         || (Array.isArray(results.executions) && results.executions.length > 0);
       const selected = [];
+      // Approvals a row of THIS run answers to (reportOwnerDecisionOutcomes
+      // names the ones none does).
+      const matchedApprovalKeys = new Set();
       savedEvents.forEach((event, index) => {
         if (executedBefore && event && event._ownerReviewApproved && typeof event._ownerReviewApproved === "object"
           // A series row an earlier execute only reported is still owed.
           && !(event._seriesWrite === true && event._seriesWriteOutcome !== "created")) {
+          if (typeof event._ownerReviewApproved.key === "string") matchedApprovalKeys.add(event._ownerReviewApproved.key);
           summary.alreadyWritten++;
           return;
         }
         const decision = approvalFor(event);
         if (!decision) return;
+        matchedApprovalKeys.add(decision.key);
         // Written by an earlier execute (any run) since this approval was
         // made: done. A newer approval than the write is a re-approval.
         const rowKey = core.getOwnerReviewKey(event);
@@ -16952,6 +17150,15 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
         selected.push({ event, index, decision });
       });
       const approvedSelected = selected.length;
+      const decisionReport = this.reportOwnerDecisionOutcomes({
+        store, reviewStore, ledger, results, goneCandidates, deletions, edits,
+        matchedKeys: matchedApprovalKeys, source: decisionSource,
+      });
+      deletions.decisionReport = decisionReport;
+      summary.decisions = {
+        inStore: decisionReport.inStore, source: decisionReport.source, actedOn: decisionReport.actedOn,
+        alreadyDone: decisionReport.alreadyDone, refused: decisionReport.notDone.length, skipped: decisionReport.skipped.length,
+      };
       // HOUSEKEEPING RIDES WITH THE APPROVALS. A saved row the Mac run marked
       // as a notes-only merge (a chip the brand rule renamed, an address a
       // region code stood in for, a picture the source now publishes) has no
@@ -17203,6 +17410,7 @@ ${results.errors.length > 0 ? `❌ Errors: ${results.errors.length}` : "✅ No e
         ...(deletions.attempted > 0 ? { deleted: deletions.deleted, deleteWithheld: deletions.withheld, deleteFailed: deletions.failed } : {}),
         actionCounts: this.lastExecutionActionCounts || null,
         ownerReview: { ...counts },
+        decisions: decisionReport,
       });
       // Metrics name the trigger honestly: this was a manual, owner-driven
       // execution of a saved run, not a display.

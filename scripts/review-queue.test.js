@@ -2186,3 +2186,65 @@ test('buildDeck: a party card shows the tags and reason this run would save; a p
   assert.equal(after.cards.filter((card) => card.kind === 'manual').length, 0);
   assert.equal(after.counts.decided >= 1 || after.counts.waiting >= 1, true, 'answered, not dropped');
 });
+
+// ---------------------------------------------------------------------------
+// Approved and not yet carried out (2026-11-18: 79 removals approved four
+// minutes before an execute that ran on an older copy of the store, and the
+// deck then stopped counting them).
+// ---------------------------------------------------------------------------
+
+test('decisionStoreStamp: the count and the newest stamp the execute link carries', () => {
+  assert.deepEqual(rq.decisionStoreStamp(rq.emptyDecisionStore()), { count: 0, newest: '' });
+  assert.deepEqual(rq.decisionStoreStamp({ version: 1, decisions: [
+    { key: 'event|a', verdict: 'approve', stampedAt: '2030-01-02T00:00:00.000Z' },
+    { key: 'event|b', verdict: 'reject', stampedAt: '2030-01-03T00:00:00.000Z' },
+    { key: 'event|c', verdict: 'later', stampedAt: '2030-01-09T00:00:00.000Z' },
+    'junk'
+  ] }), { count: 2, newest: '2030-01-03T00:00:00.000Z' }, 'only what the phone would read counts');
+});
+
+test('an approved removal or edit waits for the phone until the ledger says it was carried out, whenever it was swiped; a refusal the phone reported is shown, not counted', () => {
+  const remove = rq.normalizeManualCard({ action: 'remove', title: 'Tea Dance', why: 'not a bear event', city: 'ptown', uid: 'U9', startDate: iso(FUTURE), endDate: iso(FUTURE + 3600000) });
+  const approved = rq.upsertDecision(rq.emptyDecisionStore(), rq.buildDecision({ key: remove.key, kind: 'manual', verdict: 'approve', snapshot: remove }, { now: new Date('2030-01-01T03:51:00Z') }));
+  // The execute four minutes later ran on an older copy of the store.
+  const stale = [{ executedAt: '2030-01-01T03:55:55.000Z', via: 'owner-review', processed: 2, runId: '20291231-053419' }];
+  const waiting = deckOf(runPayload({}), approved, { manualCards: [remove], executions: stale });
+  const row = waiting.decided.find((d) => d.key === remove.key);
+  assert.equal(row.executed, null);
+  assert.equal(row.pendingExecute, true, 'approved before the last execution and never removed → still waiting');
+
+  const done = deckOf(runPayload({}), approved, { manualCards: [remove], executions: stale, writtenLedger: { [remove.key]: { executedAt: '2030-01-01T04:10:00.000Z', action: 'deleted', title: 'Tea Dance' } } });
+  assert.equal(done.decided.find((d) => d.key === remove.key).pendingExecute, false, 'the ledger is the judge');
+
+  // The phone took it up and its checks refused it: said on the row, out of the count.
+  const refusedBy = [{ executedAt: '2030-01-01T05:00:00.000Z', via: 'owner-review', runId: '20291231-053419', decisions: { inStore: 1, newest: approved.decisions[0].stampedAt, source: 'mac', skipped: [], notDone: [{ key: remove.key, kind: 'manual', title: 'Tea Dance', why: 'the saved record is a recurring event' }] } }];
+  const refused = deckOf(runPayload({}), approved, { manualCards: [remove], executions: refusedBy }).decided.find((d) => d.key === remove.key);
+  assert.equal(refused.pendingExecute, false);
+  assert.deepEqual(refused.phoneRefused, { at: '2030-01-01T05:00:00.000Z', why: 'the saved record is a recurring event' });
+  // Approved again after that refusal: waiting again.
+  const again = rq.upsertDecision(approved, rq.buildDecision({ key: remove.key, kind: 'manual', verdict: 'approve', snapshot: remove }, { now: new Date('2030-01-01T06:00:00Z') }));
+  assert.equal(deckOf(runPayload({}), again, { manualCards: [remove], executions: refusedBy }).decided.find((d) => d.key === remove.key).pendingExecute, true);
+
+  // Past its night: no longer a card — but an approved removal the phone
+  // still owes stays in the pile and in the count (the phone takes every
+  // approved one from the store).
+  const past = { ...remove, key: 'manual|past', startDate: '2029-12-20T10:00:00.000Z', endDate: null };
+  const pastApproved = rq.upsertDecision(rq.emptyDecisionStore(), rq.buildDecision({ key: past.key, kind: 'manual', verdict: 'approve', snapshot: past }, { now: new Date('2029-12-19T00:00:00Z') }));
+  const owed = deckOf(runPayload({}), pastApproved, { manualCards: [past] });
+  assert.equal(owed.decided.find((d) => d.key === past.key).pendingExecute, true, 'owed → still announced');
+  const settled = deckOf(runPayload({}), pastApproved, { manualCards: [past], writtenLedger: { [past.key]: { executedAt: '2029-12-19T01:00:00.000Z', action: 'deleted', title: 'Tea Dance' } } });
+  assert.equal(settled.decided.some((d) => d.key === past.key), false, 'carried out and past → gone from the deck');
+  assert.equal(deckOf(runPayload({}), rq.emptyDecisionStore(), { manualCards: [past] }).cards.some((c) => c.key === past.key), false, 'undecided and past → not dealt');
+});
+
+test('a calendar-write approval is handed to the phone only by an execution that read it: the store stamp the phone states, and never one it lists as skipped', () => {
+  const key = 'event|furball|rockbar|2030-10-03';
+  const store = rq.upsertDecision(rq.emptyDecisionStore(), rq.buildDecision({ key, verdict: 'approve' }, { now: new Date('2030-01-04T00:00:00Z') }));
+  const stamp = store.decisions[0].stampedAt;
+  const deckWith = (decisions) => deckOf(
+    runPayload({ analyzedEvents: [newEvent()], executions: [{ executedAt: '2030-01-05T00:00:00.000Z', via: 'owner-review', processed: 0, ...(decisions ? { decisions } : {}) }] }), store);
+  assert.equal(deckWith(null).decided[0].pendingExecute, false, 'a record from before the phone stated its store keeps its own time');
+  assert.equal(deckWith({ inStore: 9, newest: '2030-01-03T00:00:00.000Z', skipped: [], notDone: [] }).decided[0].pendingExecute, true, 'the phone read a copy older than this approval → never handed over');
+  assert.equal(deckWith({ inStore: 10, newest: stamp, skipped: [], notDone: [] }).decided[0].pendingExecute, false, 'the phone read it');
+  assert.equal(deckWith({ inStore: 10, newest: stamp, skipped: [{ key, kind: 'new', why: 'no row for it' }], notDone: [] }).decided[0].pendingExecute, true, 'read but skipped → still waiting');
+});

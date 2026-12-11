@@ -510,12 +510,24 @@ function resolveReviewScriptName(env = process.env) {
 
 // The "Execute on phone" link: opens display-saved-run.js in Scriptable with
 // the run id; the phone does the rest (see the file header).
-function buildScriptableExecuteLink(runId, scriptName = resolveReviewScriptName(), runUrl = '') {
+function buildScriptableExecuteLink(runId, scriptName = resolveReviewScriptName(), runUrl = '', decisionStore = null) {
     if (!runId) return '';
     const base = `scriptable:///run?scriptName=${encodeURIComponent(scriptName)}&runId=${encodeURIComponent(runId)}&reviewExecute=1`;
     // runUrl: this server's https copy of the run (buildRunUrl) — the phone
     // takes the run from there before waiting on iCloud.
-    return runUrl ? `${base}&runUrl=${encodeURIComponent(runUrl)}` : base;
+    const withRun = runUrl ? `${base}&runUrl=${encodeURIComponent(runUrl)}` : base;
+    return `${withRun}${buildDecisionStoreQuery(decisionStore)}`;
+}
+
+// The decision store's stamp on the execute link (reviewQueue
+// .decisionStoreStamp): the phone asks this server for the store itself
+// (GET /review/decisions.json), and when the server is out of reach its
+// iCloud copy must be THIS store — same count, same newest stamp — or it
+// refuses to execute. The page keeps the stamp current after every swipe
+// (the same text is built there: decisionStoreQuery).
+function buildDecisionStoreQuery(decisionStore) {
+    if (!decisionStore || typeof decisionStore !== 'object' || !Number.isInteger(decisionStore.count)) return '';
+    return `&decisions=${decisionStore.count}&decisionsAt=${encodeURIComponent(String(decisionStore.newest || ''))}`;
 }
 
 // The same script, asked only to read the calendars and write the snapshot
@@ -1974,6 +1986,8 @@ function renderFriendPage() {
 
 function renderReviewPage(deck, options = {}) {
     const runs = Array.isArray(options.runs) ? options.runs : [];
+    // The link without the decision stamp: the page adds it, and keeps it
+    // current after every swipe (renderExecute).
     const scriptLink = buildScriptableExecuteLink(deck.runId, options.scriptName, deck.runUrl || '');
     const ctx = options.ctx || {};
     const cards = deck.cards.map((entry) => ({
@@ -2010,6 +2024,7 @@ function renderReviewPage(deck, options = {}) {
         reason: entry.decision.reason || null,
         executed: entry.executed || null,
         pendingExecute: entry.pendingExecute === true,
+        phoneRefused: entry.phoneRefused || null,
         via: entry.via || null,
         rejectionMode: entry.rejectionMode || '',
         title: entry.kind === 'bar' ? entry.proposal.name : entry.proposal.title,
@@ -2046,6 +2061,7 @@ function renderReviewPage(deck, options = {}) {
         counts: deck.counts,
         lastExecution: deck.lastExecution || null,
         runUrl: deck.runUrl || null,
+        decisionStore: deck.decisionStore && Number.isInteger(deck.decisionStore.count) ? { count: deck.decisionStore.count, newest: String(deck.decisionStore.newest || '') } : null,
         phoneNotes: Array.isArray(deck.phoneNotes) ? deck.phoneNotes.map((note) => ({ at: note.at || note.receivedAt || null, title: note.title || '', message: note.message || '', runId: note.runId || null, summary: note.summary || null })) : [],
         tags: reviewQueue.REVIEW_REASON_TAGS,
         goneTags: reviewQueue.GONE_REASON_TAGS,
@@ -3015,7 +3031,13 @@ window.__startDeck = function () {
   function renderExecute() {
     var approved = decided.filter(function (d) { return d.verdict === 'approve' && d.kind !== 'bar' && d.kind !== 'dropped' && !isConflict(d) && d.pendingExecute; }).length;
     var bars = decided.filter(function (d) { return d.verdict === 'approve' && d.kind === 'bar'; }).length;
-    var removals = decided.filter(function (d) { return d.verdict === 'approve' && (d.kind === 'gone' || d.kind === 'manual') && d.pendingExecute; }).length;
+    // Approved and not yet carried out, whenever they were swiped (the
+    // ledger is the judge — reviewQueue.buildDeck): removals and edits the
+    // phone takes up at the next execute are named here first, so nothing
+    // it does arrives unannounced.
+    var waitingPhone = decided.filter(function (d) { return d.verdict === 'approve' && d.kind !== 'bar' && d.kind !== 'dropped' && !isConflict(d) && d.pendingExecute; });
+    var removals = waitingPhone.filter(isRemoval).length;
+    var edits = waitingPhone.filter(function (d) { return isManual(d) && Boolean(d.proposal) && d.proposal.action === 'edit'; }).length;
     var el = document.getElementById('execute');
     var last = deck.lastExecution;
     // The phone's own tally of the approvals it was handed (the run file's
@@ -3030,8 +3052,15 @@ window.__startDeck = function () {
     // What the phone itself last reported to this server (POST /review/phone-note):
     // the execute it finished or the alert it showed, readable here at once.
     var phone = deck.phoneNotes && deck.phoneNotes.length ? deck.phoneNotes[0] : null;
+    // ...with its account of the decision store it executed on: how many
+    // decisions it read and from where, how many approvals it acted on and
+    // how many it could do nothing with (each one is a line in its log).
+    var phoneTally = phone && phone.summary && phone.summary.decisions && typeof phone.summary.decisions === 'object' && typeof phone.summary.decisions.inStore === 'number' ? phone.summary.decisions : null;
+    var phoneTallyText = phoneTally
+      ? 'decisions: ' + phoneTally.inStore + ' in the store (' + (phoneTally.source === 'mac' ? 'from the Mac' : 'the iCloud copy on the phone') + '), ' + (Number(phoneTally.actedOn) || 0) + ' acted on' + (Number(phoneTally.refused) > 0 ? ' (' + phoneTally.refused + ' refused by its checks)' : '') + ', ' + (Number(phoneTally.skipped) || 0) + ' skipped'
+      : '';
     var phoneSummary = phone && phone.summary && typeof phone.summary === 'object'
-      ? ['created', 'updated', 'withheld', 'failed'].filter(function (k) { return typeof phone.summary[k] === 'number'; }).map(function (k) { return phone.summary[k] + ' ' + k; }).join(', ')
+      ? ['created', 'updated', 'deleted', 'edited', 'withheld', 'failed'].filter(function (k) { return typeof phone.summary[k] === 'number' && (phone.summary[k] > 0 || (k !== 'deleted' && k !== 'edited')); }).map(function (k) { return phone.summary[k] + ' ' + (k === 'deleted' ? 'removed' : k); }).concat(phoneTallyText ? [phoneTallyText] : []).join(', ')
       : '';
     var phoneLine = phone
       ? '<small>📱 The phone, ' + escapeHtml(String(phone.at || '').replace('T', ' ').slice(0, 16)) + ' UTC' + (phone.runId && phone.runId !== deck.runId ? ' (run ' + escapeHtml(phone.runId) + ')' : '') + ': ' + escapeHtml(phone.title || '') + (phoneSummary ? ' — ' + escapeHtml(phoneSummary) : (phone.message ? ' — ' + escapeHtml(String(phone.message).slice(0, 240)) : '')) + '</small>'
@@ -3052,9 +3081,18 @@ window.__startDeck = function () {
       // The server names its own https address (deck.runUrl); the page's
       // origin is only a fallback, and plain http is nothing the phone trusts.
       var runUrl = deck.runUrl || (location.protocol === 'https:' ? location.origin + '/review/run/' + deck.runId + '.json' : '');
-      var executeHref = deck.executeLink.indexOf('&runUrl=') >= 0 ? deck.executeLink : deck.executeLink + (runUrl ? '&runUrl=' + encodeURIComponent(runUrl) : '');
+      var executeHref = (deck.executeLink.indexOf('&runUrl=') >= 0 ? deck.executeLink : deck.executeLink + (runUrl ? '&runUrl=' + encodeURIComponent(runUrl) : ''))
+        // ...and the decision store as this page last heard it from the Mac.
+        + decisionStoreQuery();
       var noRoadLine = runUrl ? '' : '<small>⚠️ This server has no https tailnet address, so the phone must wait for iCloud to deliver the run.</small>';
-      el.innerHTML = '<a href="' + executeHref.replace(/&/g, '&amp;') + '">📱 Execute ' + approved + ' new approval' + (approved === 1 ? '' : 's') + (removals ? ' (' + removals + ' removal' + (removals === 1 ? '' : 's') + ')' : '') + ' on phone</a><small>Opens Scriptable: the phone re-checks the live calendar, writes only these approvals' + (removals ? ', removes only the approved gone cards it can still verify' : '') + ', and records the run.' + (bars ? ' ' + bars + ' approved bar(s) become a PR after the next daily run.' : '') + '</small>' + noRoadLine + pictureLine + lastLine + phoneLine;
+      // Approved before the last execution and still not carried out: that
+      // execute never read them (the phone ran on an older copy of the
+      // decisions, or on another run). Said in words, not hidden in a count.
+      var isEdit = function (d) { return isManual(d) && Boolean(d.proposal) && d.proposal.action === 'edit'; };
+      var missed = last && last.at ? waitingPhone.filter(function (d) { return (isRemoval(d) || isEdit(d)) && d.stampedAt && String(d.stampedAt) < String(last.at); }).length : 0;
+      var missedLine = missed ? '<small>⏳ ' + missed + ' of these ' + (missed === 1 ? 'is a removal or an edit' : 'are removals or edits') + ' approved before the last execution, which did not carry ' + (missed === 1 ? 'it' : 'them') + ' out — still waiting for the phone.</small>' : '';
+      var parts = [removals ? removals + ' removal' + (removals === 1 ? '' : 's') : '', edits ? edits + ' edit' + (edits === 1 ? '' : 's') : ''].filter(Boolean).join(', ');
+      el.innerHTML = '<a href="' + executeHref.replace(/&/g, '&amp;') + '">📱 Execute ' + approved + ' approval' + (approved === 1 ? '' : 's') + (parts ? ' (' + parts + ')' : '') + ' on phone</a><small>Opens Scriptable: the phone takes your decisions from this Mac, re-checks the live calendar, writes only these approvals' + (removals ? ', removes only the approved gone cards it can still verify' : '') + ', and records the run.' + (bars ? ' ' + bars + ' approved bar(s) become a PR after the next daily run.' : '') + '</small>' + missedLine + '</small>' + noRoadLine + pictureLine + lastLine + phoneLine;
     } else {
       el.innerHTML = '<span>' + (last && last.at ? 'Nothing new to execute — approve more cards to enable it' : 'Approve something to enable "Execute on phone"') + '</span>' + lastLine + phoneLine + (bars ? '<small>' + bars + ' approved bar(s) become a PR after the next daily run.</small>' : '');
     }
@@ -3067,9 +3105,11 @@ window.__startDeck = function () {
       var li = document.createElement('li');
       var reason = d.reason ? [(d.reason.tags || []).join(', '), d.reason.text].filter(Boolean).join(' — ') : '';
       var executed = d.executed ? '<div class="r ok">📱 written on the phone' + (d.executed.as ? ' (' + escapeHtml(d.executed.as) + ')' : '') + (d.executed.at ? ' · ' + escapeHtml(String(d.executed.at).replace('T', ' ').slice(0, 16)) : '') + '</div>' : '';
+      var refusedMark = d.phoneRefused && !d.executed ? '<div class="r">⏸️ refused by the checks on the phone' + (d.phoneRefused.at ? ' · ' + escapeHtml(String(d.phoneRefused.at).replace('T', ' ').slice(0, 16)) : '') + (d.phoneRefused.why ? ' — ' + escapeHtml(String(d.phoneRefused.why).slice(0, 200)) : '') + '</div>' : '';
+      var waitingMark2 = d.pendingExecute && d.verdict === 'approve' && !d.executed && (isRemoval(d) || (isManual(d) && Boolean(d.proposal) && d.proposal.action === 'edit')) ? '<div class="r">⏳ waiting for the phone</div>' : '';
       var via = d.via ? '<div class="r">' + (String(d.via).indexOf('series|') === 0 ? '↪ with the series card — you decided the party there' : '↪ with the series — you decided its ' + escapeHtml(String(d.via).split('|')[3] || 'earlier') + ' night') + '</div>' : '';
       var night = d.key && d.key.split('|').length === 4 ? ' · ' + escapeHtml(d.key.split('|')[3]) : '';
-      li.innerHTML = '<span class="v">' + (isRemoval(d) ? (d.verdict === 'approve' ? '🗑' : '✅') : d.verdict === 'approve' ? '✅' : d.rejectionMode === 'fix' ? '🔧' : d.rejectionMode === 'never' ? '🗑' : '🚫') + '</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(d.kind) + night + (d.stampedAt ? ' · ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + '</span></div>' + (reason ? '<div class="r">' + escapeHtml(reason) + '</div>' : '') + via + executed + '</div>';
+      li.innerHTML = '<span class="v">' + (isRemoval(d) ? (d.verdict === 'approve' ? '🗑' : '✅') : d.verdict === 'approve' ? '✅' : d.rejectionMode === 'fix' ? '🔧' : d.rejectionMode === 'never' ? '🗑' : '🚫') + '</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(d.kind) + night + (d.stampedAt ? ' · ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + '</span></div>' + (reason ? '<div class="r">' + escapeHtml(reason) + '</div>' : '') + via + executed + refusedMark + waitingMark2 + '</div>';
       if (d.queued) { var waitingMark = document.createElement('div'); waitingMark.className = 'r'; waitingMark.textContent = '📡 waiting to send to the Mac'; (li.querySelector('.t') || li).appendChild(waitingMark); }
       var btn = document.createElement('button');
       btn.type = 'button';
@@ -3526,7 +3566,18 @@ window.__startDeck = function () {
   }
   function sendTo(path, body) {
     return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); });
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status)); noteDecisionStore(j.store); return j; }); });
+  }
+  // The Mac's decision store after this answer (count + newest stamp): the
+  // execute link carries it, so the phone can tell a stale copy from this one.
+  function noteDecisionStore(stamp) {
+    if (!stamp || typeof stamp.count !== 'number') return;
+    deck.decisionStore = { count: stamp.count, newest: String(stamp.newest || '') };
+    renderExecute();
+  }
+  function decisionStoreQuery() {
+    var stamp = deck.decisionStore;
+    return stamp && typeof stamp.count === 'number' ? '&decisions=' + stamp.count + '&decisionsAt=' + encodeURIComponent(String(stamp.newest || '')) : '';
   }
   function postTo(path, body) {
     if (friendMode) return Promise.resolve(friendRecord(path, body));
@@ -4509,6 +4560,9 @@ function buildReviewDeckForRun(sharedRoot, run, options = {}) {
     // what the phone last said (renderExecute shows both).
     deck.runUrl = buildRunUrl(options.publicOrigin, run.runId);
     deck.phoneNotes = readPhoneNotes(5);
+    // The store as it is now (after everything this build wrote): the
+    // execute link carries its stamp.
+    deck.decisionStore = reviewQueue.decisionStoreStamp(reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(sharedRoot)));
     const { ScriptableAdapter } = requireScriptableAdapterWithStubs();
     return { deck, ctx: { adapter: new ScriptableAdapter({ cities }), core } };
 }
@@ -4923,12 +4977,12 @@ async function handleRequest(state, req, res) {
                 if (restored.restored) {
                     store = reviewQueue.saveDecisions(decisionsPath, restored.store);
                     console.log(`Review: undone ${key} — the ${body.restore.verdict} of ${String(body.restore.stampedAt || '').slice(0, 10) || 'earlier'} is back`);
-                    return sendJson(res, 200, { ok: true, removed: true, restored: true, decisions: store.decisions.length });
+                    return sendJson(res, 200, { ok: true, removed: true, restored: true, decisions: store.decisions.length, store: reviewQueue.decisionStoreStamp(store) });
                 }
                 const cleared = reviewQueue.clearDecision(store, key);
                 store = reviewQueue.saveDecisions(decisionsPath, cleared.store);
                 console.log(`Review: cleared decision ${key}${cleared.removed ? '' : ' (was not stored)'}`);
-                return sendJson(res, 200, { ok: true, removed: cleared.removed, restored: false, decisions: store.decisions.length });
+                return sendJson(res, 200, { ok: true, removed: cleared.removed, restored: false, decisions: store.decisions.length, store: reviewQueue.decisionStoreStamp(store) });
             }
             const decision = reviewQueue.buildDecision(body);
             const replaced = store.decisions.find((entry) => entry.key === decision.key) || null;
@@ -4959,7 +5013,7 @@ async function handleRequest(state, req, res) {
                     console.log(`Review: inbox picture for ${decision.key} NOT published (${error.message}) — tried again at the next deck build`);
                 }
             }
-            return sendJson(res, 200, { ok: true, decision, replaced, decisions: store.decisions.length, ...(mirror ? { mirror } : {}), ...(picture ? { picture } : {}) });
+            return sendJson(res, 200, { ok: true, decision, replaced, decisions: store.decisions.length, store: reviewQueue.decisionStoreStamp(store), ...(mirror ? { mirror } : {}), ...(picture ? { picture } : {}) });
         } catch (error) {
             const status = /must be|needs a/.test(error.message) ? 400 : 500;
             return sendJson(res, status, { ok: false, error: error.message });
@@ -5141,7 +5195,8 @@ async function handleRequest(state, req, res) {
                     console.log(`Review: bear verdict also cleared ${cleared.removed.length} "not bear" rejection(s): ${cleared.removed.join(', ')}`);
                 }
             }
-            return sendJson(res, 200, { ok: true, entry: result.entry, replaced: result.replaced || null, replacedAll: Array.isArray(result.replacedAll) ? result.replacedAll : [], verdicts: result.verdicts.length });
+            return sendJson(res, 200, { ok: true, entry: result.entry, replaced: result.replaced || null, replacedAll: Array.isArray(result.replacedAll) ? result.replacedAll : [], verdicts: result.verdicts.length,
+                store: reviewQueue.decisionStoreStamp(reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(sharedRoot))) });
         } catch (error) {
             const status = /must be|no title identity/.test(error.message) ? 400 : 500;
             return sendJson(res, status, { ok: false, error: error.message });
@@ -5215,6 +5270,12 @@ async function handleRequest(state, req, res) {
         return sendJson(res, 200, { ok: true, updatedAt: store.updatedAt, queue: sourceAudit.findingsQueue(store), hosts: store.hosts, runs: store.runs });
     }
 
+    // The decision store as it is now, read only. The phone takes it from
+    // here at "Execute on phone" (ScriptableAdapter.loadOwnerDecisionsForExecute)
+    // instead of waiting for iCloud to deliver owner-decisions.json — the
+    // 2026-11-18 execute ran on a copy 72 decisions behind this one. Nothing
+    // is written on this road: the Mac stays the store's only writer and
+    // the phone the calendar's.
     if (pathname === '/review/decisions.json' && req.method === 'GET') {
         const sharedRoot = reviewQueue.resolveSharedRoot();
         return sendJson(res, 200, reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(sharedRoot)));

@@ -480,6 +480,22 @@ function loadDecisions(decisionsPath) {
     }
 }
 
+// The store's stamp: how many decisions it holds and when the newest was
+// made. The execute link carries it (tools/serve-results.js
+// buildScriptableExecuteLink) so the phone can tell whether the copy it
+// read is the one the deck showed — on 2026-11-18 the phone executed with an
+// iCloud copy 72 decisions behind the Mac and 79 approved removals were
+// never seen. Same count and stamp as ScriptableAdapter.describeOwnerDecisionStore.
+function decisionStoreStamp(store) {
+    const decisions = normalizeDecisionStore(store).decisions;
+    let newest = '';
+    for (const decision of decisions) {
+        const stampedAt = typeof decision.stampedAt === 'string' ? decision.stampedAt : '';
+        if (stampedAt > newest) newest = stampedAt;
+    }
+    return { count: decisions.length, newest };
+}
+
 // Atomic: the phone may be reading this file through iCloud at any moment,
 // so it only ever sees a complete document.
 function saveDecisions(decisionsPath, store) {
@@ -1961,6 +1977,35 @@ function buildDeck(runPayload, store, options = {}) {
         .filter((entry) => entry && typeof entry.executedAt === 'string')
         .sort((a, b) => a.executedAt.localeCompare(b.executedAt));
     const lastExecutedAt = executions.length > 0 ? executions[executions.length - 1].executedAt : '';
+    // WHAT THE PHONE WAS ACTUALLY HANDED. An execution used to be taken as
+    // having read every decision stamped before it. It had not: the phone
+    // executes with the copy of the store it holds (2026-11-18: 79 removals
+    // approved four minutes before an execute that read an older copy, and
+    // the deck then stopped counting them). An execution that states the
+    // store it read (decisions.newest, written by the phone since
+    // 2026-12-10) covers decisions up to THAT stamp only, and never one it
+    // lists as skipped; an older record keeps its own time.
+    const handedThrough = (execution) => {
+        const read = execution.decisions && typeof execution.decisions === 'object' && typeof execution.decisions.newest === 'string' ? execution.decisions.newest : '';
+        return read && read < execution.executedAt ? read : execution.executedAt;
+    };
+    const listedIn = (execution, list, key) => Boolean(execution.decisions && typeof execution.decisions === 'object'
+        && Array.isArray(execution.decisions[list]) && execution.decisions[list].some((row) => row && row.key === key));
+    const handedToPhone = (key, decision) => executions.some((execution) =>
+        String(decision.stampedAt || '') <= handedThrough(execution) && !listedIn(execution, 'skipped', key));
+    // A removal or an edit the phone took up and its own checks refused
+    // (decisions.notDone on the execution: the saved event no longer
+    // matches the card): the newest such report made since the approval.
+    const phoneRefusal = (key, decision) => {
+        for (let index = executions.length - 1; index >= 0; index--) {
+            const execution = executions[index];
+            if (execution.executedAt < String(decision.stampedAt || '')) break;
+            const row = execution.decisions && typeof execution.decisions === 'object' && Array.isArray(execution.decisions.notDone)
+                ? execution.decisions.notDone.find((entry) => entry && entry.key === key) : null;
+            if (row) return { at: execution.executedAt, why: String(row.why || '') };
+        }
+        return null;
+    };
     const ledger = options.writtenLedger && typeof options.writtenLedger === 'object' ? options.writtenLedger : {};
     const ledgerMark = (entry, decision) => {
         // The phone's ledger: written since this approval was made, on any
@@ -1992,12 +2037,18 @@ function buildDeck(runPayload, store, options = {}) {
                 // ledger (action 'deleted') is the only mark of it.
                 || entry.kind === 'gone' || manualExecutes;
             const executed = entry.kind === 'gone' || manualExecutes ? ledgerMark(entry, decision) : isEventKind ? executedMark(entry, decision) : null;
-            // Still waiting for "Execute on phone": an approval the phone has
-            // not written, and that is newer than the run's last execution
-            // (an older one was already handed to the phone — written or
-            // withheld there).
+            // Still waiting for "Execute on phone": approved and not yet
+            // carried out. A removal or an edit is judged by the ledger
+            // alone — the phone takes every approved one from the store at
+            // each execute, whenever it was swiped — unless the phone
+            // itself reported that its checks refused it. A calendar write
+            // waits until the phone wrote it or an execution was handed it
+            // (written or withheld there).
+            const ledgerJudged = entry.kind === 'gone' || manualExecutes;
+            const refused = ledgerJudged && decision.verdict === 'approve' && !executed ? phoneRefusal(entry.key, decision) : null;
+            if (refused) entry = { ...entry, phoneRefused: refused };
             const pendingExecute = isEventKind && decision.verdict === 'approve' && !executed
-                && (!lastExecutedAt || String(decision.stampedAt || '') > lastExecutedAt);
+                && (ledgerJudged ? !refused : !handedToPhone(decision.key, decision));
             // Decided on another night of the same party (series coverage —
             // SharedCore.ownerDecisionCovers): the phone has not written THIS
             // night until its row says so, whatever the decision's stamp.
@@ -2200,8 +2251,15 @@ function buildDeck(runPayload, store, options = {}) {
         .sort((a, b) => Number(!(a.card && a.card.action === 'choose')) - Number(!(b.card && b.card.action === 'choose')) || a.index - b.index);
     manualOrder.forEach(({ card, index }) => {
         if (!card || typeof card !== 'object' || typeof card.key !== 'string' || !card.key) return;
-        if (manualCardExpired(card, now)) { counts.pastSkipped++; return; }
         const decision = decisions.find((entry) => entry && entry.key === card.key && (entry.verdict === 'approve' || entry.verdict === 'reject')) || null;
+        // A card past its night is no longer dealt. An approved remove or
+        // edit the phone has not carried out is still in the store, and the
+        // phone will take it up at the next execute whatever its night: it
+        // stays in the decided pile and in the count, so nothing the phone
+        // does arrives unannounced.
+        const owed = decision && decision.verdict === 'approve' && (card.action === 'remove' || card.action === 'edit')
+            && !ledgerMark({ key: card.key }, decision);
+        if (manualCardExpired(card, now) && !owed) { counts.pastSkipped++; return; }
         const live = livePartyFacts(card);
         if (live && live.machineBear && !decision) { counts.machineSettled++; return; }
         const proposal = live ? { ...card, kind: 'manual', tags: live.tags, bearSource: live.bearSource, factsFromRun: true } : { ...card, kind: 'manual' };
@@ -2876,6 +2934,7 @@ module.exports = {
     upsertManualCard,
     dropManualCard,
     manualCardExpired,
+    decisionStoreStamp,
     TWIN_REASON_TAGS,
     RUN_ID_PATTERN,
     resolveSharedRoot,

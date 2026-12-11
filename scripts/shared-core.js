@@ -23004,6 +23004,50 @@ Rules:
         return 2;
     }
 
+    // THE SOURCE'S OWN CLOCK STANDS (calendar merge, start and end). When
+    // this run read the event from the site's own machine-readable data (a
+    // feed row, JSON-LD, a platform widget: extraction rank 2), the clock on
+    // that record is what the source states, and a saved clock that differs
+    // is offered as a change instead of going to arbitration. Run
+    // 20261210-103600: Eagle NYC's feed gives every Sunday "BEER BLAST"
+    // 17:00 to 22:00; the saved weekly night ended 04:00, and the arbiter
+    // kept 04:00 on all 15 nights, reading the title's "$20 COVER AT 9PM" as
+    // "ends at 9AM" (09:00 UTC). The same feed's 18:00 to 22:00 "BEAR HAPPY
+    // HOUR" came out 17:00 to 22:00: a start from the saved night and an end
+    // from the feed.
+    //
+    // Returns the reason, or null (the conflict goes on to the rules and the
+    // arbiter as before). Fails closed: an AI or OCR read, an aggregator's
+    // copy, a whole-day or date-only record on either side, a wall clock with
+    // no zone, a scraped span that is not positive, or two starts on
+    // different local days all return null.
+    sourceStatedClockStands(fieldName, scraperObject, calendarObject, newEvent) {
+        if (fieldName !== 'startDate' && fieldName !== 'endDate') return null;
+        if (!scraperObject || !calendarObject) return null;
+        if (this.getRecordExtractionRank(scraperObject) !== 2) return null;
+        if (this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent)) return null;
+        if (scraperObject._timezoneUnresolved || scraperObject._endDateDefaulted === true || (newEvent && newEvent._endDateDefaulted === true)) return null;
+        const scrapedStartMs = this.toEpochMillis(scraperObject.startDate);
+        const scrapedEndMs = this.toEpochMillis(scraperObject.endDate);
+        if (scrapedStartMs === null) return null;
+        if (fieldName === 'endDate' && (scrapedEndMs === null || scrapedEndMs <= scrapedStartMs)) return null;
+        if (!this.recordStatesClockStart(scraperObject)) return null;
+        // A saved record that names no zone (a series occurrence carries
+        // none: Rockbar's "Bears Night Out", replay 2026-12-10) is read in
+        // the zone of the record it is being merged with: one event, one
+        // place.
+        const calendarView = calendarObject.timezone
+            ? calendarObject
+            : { ...calendarObject, timezone: scraperObject.timezone, city: calendarObject.city || scraperObject.city };
+        if (this.isAllDayShapedRecord(scraperObject) || this.isAllDayShapedRecord(calendarView)) return null;
+        if (SharedCore.isWholeDayEvent(scraperObject) || SharedCore.isWholeDayEvent(calendarView)) return null;
+        const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
+        const calendarLocal = this.getMergeLocalStartParts(calendarView);
+        if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
+        const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
+        return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
+    }
+
     // Create complete merged event object that represents exactly what will be saved
     // Following the 6-step process: 1) scraper object, 2) calendar object, 3) simple merge, 4) gmaps, 5) notes, 6) display
     //
@@ -23737,6 +23781,32 @@ Rules:
                         newValue: scraperValue,
                         chosenValue: calendarValue,
                         reason: dateOnlyReason,
+                        source: 'deterministic'
+                    });
+                    continue;
+                }
+            }
+
+            // Asked wherever the conflict would otherwise reach the arbiter: the
+            // date strategies that arbitrate are 'ai' and 'clobber'.
+            if ((fieldName === 'startDate' || fieldName === 'endDate')
+                && (mergeStrategy === 'ai' || mergeStrategy === 'clobber')
+                && this.isArbitrationEligibleField(fieldName)
+                && this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue)) {
+                // THE SOURCE'S OWN CLOCK. A start or end read from the site's
+                // machine-readable data is a statement, not an opinion to weigh
+                // against the saved value (see sourceStatedClockStands).
+                const statedClockReason = this.sourceStatedClockStands(fieldName, scraperObject, calendarObject, newEvent);
+                if (statedClockReason) {
+                    mergedObject[fieldName] = scraperValue;
+                    clobberedFields.push(fieldName);
+                    console.log(`🕰️ MERGE: "${mergeTitle}" field=${fieldName} takes the source's stated clock "${this.serializeArbitrationValue(fieldName, scraperValue)}" over the saved "${this.serializeArbitrationValue(fieldName, calendarValue)}" — ${statedClockReason}`);
+                    aiDecisionRecords.push({
+                        field: fieldName,
+                        existingValue: calendarValue,
+                        newValue: scraperValue,
+                        chosenValue: scraperValue,
+                        reason: statedClockReason,
                         source: 'deterministic'
                     });
                     continue;

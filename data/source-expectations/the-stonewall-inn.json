@@ -1,0 +1,1057 @@
+{
+  "schemaVersion": 1,
+  "source": "The Stonewall Inn",
+  "slug": "the-stonewall-inn",
+  "status": "complete",
+  "recheckAfter": "2027-01-10",
+  "recon": {
+    "date": "2026-12-10",
+    "method": [
+      "static"
+    ],
+    "parserUrlsAtRecon": [
+      "https://thestonewallinnnyc.com/"
+    ],
+    "doors": [
+      {
+        "url": "https://www.thestonewallinnnyc.com/robots.txt",
+        "kind": "text",
+        "role": "other",
+        "rowsReturned": 0,
+        "truthFlag": "User-agent: * / Content-Signal: search=yes,ai-train=no,use=reference / Allow: / ; Squarespace block: Disallow: /*?format=json, /*?format=ical, /api/, /search, /config",
+        "note": "Live 2026-12-10 (HTTP 200, 4,188 bytes). The site allows every path read here (the home page) to any agent and states a content signal: search yes, AI training no, use reference. This source reads event listings for a calendar that links back to the venue and trains nothing. The same file names AI-training crawlers (GPTBot, ClaudeBot, CCBot and others) with Disallow: /; the scraper is none of them. The ?format=json and ?format=ical twins are disallowed and were not requested."
+      },
+      {
+        "url": "https://www.thestonewallinnnyc.com/",
+        "kind": "html",
+        "role": "other",
+        "rowsReturned": 0,
+        "truthFlag": "HTTP 301 to https://thestonewallinnnyc.com/",
+        "note": "The www host only redirects; the configured URL is the bare domain."
+      },
+      {
+        "url": "https://thestonewallinnnyc.com/",
+        "kind": "html",
+        "role": "listing",
+        "rowsReturned": 20,
+        "truthFlag": "two gallery summary blocks: 10 cards linking /weekly-events/…, 10 cards linking /00_special-events/…; no pagination, no events collection (body class collection-type-index, no eventlist markup)",
+        "note": "Live 2026-12-10 (HTTP 200, 355,602 bytes). Squarespace. The home page is an index page; its two summary blocks (\"Featured\" = the weekly nights, \"Upcoming Special Events!\") are gallery items (summary-item-record-type-image) whose captions are hand-typed paragraphs: day line, hour, presenter, title, floor and cover. No <time> element, no JSON-LD Event (the three JSON-LD blocks are WebSite, Organization and LocalBusiness with the address 53 Christopher Street), no year anywhere in a caption. Each card's \"Read more\" opens a gallery item page that repeats the caption. The scraper's Squarespace collection door does not open here (no events-collection marker), so the cards are read as text. The solo run's ticket-link enrichment opened four of the gallery item pages."
+      }
+    ]
+  },
+  "coverage": {
+    "confidence": "medium",
+    "basis": "One door, read whole: the home page's two summary blocks, 20 cards, each transcribed from its caption. The special-events block showed ten cards dated FRI DEC 11 to SUN DEC 20; five of them are the dated line-up of a weekly night and are recorded as listed occurrences of that series.",
+    "publishedEventCount": 15,
+    "documentedEventCount": 15,
+    "occurrenceWindow": {
+      "start": "2026-12-10",
+      "end": "2027-03-10"
+    },
+    "pastListingsPresent": false,
+    "knownGaps": []
+  },
+  "defaults": {
+    "city": "nyc",
+    "timezone": "America/New_York",
+    "bar": "The Stonewall Inn",
+    "address": "53 Christopher Street, New York, NY, 10014",
+    "website": "https://thestonewallinnnyc.com"
+  },
+  "events": [
+    {
+      "id": "bingo-with-ariel-sinclair-weekly",
+      "kind": "series",
+      "title": "BINGO with ARIEL SINCLAIR",
+      "description": "SHE’S BACK . . . / BINGO with ARIEL SINCLAIR / FRIENDS, FUN, GREAT PRIZES, O69 Shots & Buttered Popcorn with M&M’s",
+      "startTime": null,
+      "website": "https://thestonewallinnnyc.com/weekly-events/akzzsshk1lhrb6mntvkhkvt5hn7dvv",
+      "recurrence": "FREQ=WEEKLY;BYDAY=MO",
+      "recurrenceStatedAs": "MONDAY NIGHTS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-08",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "MONDAY NIGHTS / SHE’S BACK . . . / BINGO with ARIEL SINCLAIR / FRIENDS, FUN, GREAT PRIZES, O69 Shots & Buttered Popcorn with M&M’s"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "piano-bar-weekly",
+      "kind": "series",
+      "title": "PIANO BAR",
+      "description": "9PM - Second Floor / The Stonewall Inn presents PIANO BAR. Special Guest Pianists, Singing Waitstaff & Bartenders.",
+      "startTime": "21:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/o00o60n1nbyz7o9chuxy9p7qz18itj",
+      "recurrence": "FREQ=WEEKLY;BYDAY=TU,WE",
+      "recurrenceStatedAs": "TUES & WED",
+      "occurrences": [
+        {
+          "startDate": "2026-12-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-10",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "TUES & WED / 9PM - Second Floor / The Stonewall Inn presents PIANO BAR. Special Guest Pianists, Singing Waitstaff & Bartenders."
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "the-eight-ball-lounge-weekly",
+      "kind": "series",
+      "title": "THE EIGHT BALL LOUNGE",
+      "description": "5PM / Danielle Presents / THE EIGHT BALL LOUNGE / Pool Table Games, Drinks Specials & Karaoke / 1st floor/no cover",
+      "startTime": "17:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/2gjyw3wtuu1xmm5naox6widozuat25",
+      "recurrence": "FREQ=WEEKLY;BYDAY=TH",
+      "recurrenceStatedAs": "THURSDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-31",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-07",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-04",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "THURSDAYS / 5PM / Danielle Presents / THE EIGHT BALL LOUNGE / Pool Table Games, Drinks Specials & Karaoke / 1st floor/no cover"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "thirst-trap-weekly",
+      "kind": "series",
+      "title": "THIRST TRAP",
+      "description": "10PM / THIRST TRAP / hosted by EGYPT / special guests weekly / 2nd flr/no cover / TBOY in the booth / 2nd floor/no cover",
+      "startTime": "22:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/gxgutx0odhnncoljonh5r223orf6cp",
+      "recurrence": "FREQ=WEEKLY;BYDAY=TH",
+      "recurrenceStatedAs": "THURSDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-31",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-07",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-04",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-04",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "THURSDAYS / 10PM / THIRST TRAP / hosted by EGYPT / special guests weekly / 2nd flr/no cover / TBOY in the booth / 2nd floor/no cover"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "karaoke-weekly",
+      "kind": "series",
+      "title": "KARAOKE",
+      "description": "KARAOKE / with JAZZ & DJ CHAUNCEY D / 2nd floor/no cover",
+      "startTime": "18:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/z8gs0bsg7xy81d6pteecbjykjmn4lo",
+      "recurrence": "FREQ=WEEKLY;BYDAY=FR",
+      "recurrenceStatedAs": "FRIDAYS 6PM",
+      "occurrences": [
+        {
+          "startDate": "2026-12-11",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-05",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "FRIDAYS 6PM / KARAOKE / with JAZZ & DJ CHAUNCEY D / 2nd floor/no cover"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "diva-the-friday-night-dance-party-weekly",
+      "kind": "series",
+      "title": "DIVA & The Friday Night Dance Party",
+      "description": "10PM / DIVA & The Friday Night Dance Party / DIVA on the Main level / Alternating Dj’s,Pop Up Hosts, Promoters & Performers on the Upper level / see our special events section for lineup",
+      "startTime": "22:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/cjmejpb66nin2fd1y3x00msmetvl0a",
+      "recurrence": "FREQ=WEEKLY;BYDAY=FR",
+      "recurrenceStatedAs": "FRIDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-11",
+          "origin": "listed",
+          "evidence": {
+            "url": "https://thestonewallinnnyc.com/",
+            "quote": "FRI DEC 11 / 10PM / DIVA / CATRINA LOVELACE / special guests / DJ DAVID MICHAEL / 1st flr/no cover"
+          },
+          "note": "Dated line-up card in \"Upcoming Special Events!\" (https://thestonewallinnnyc.com/00_special-events/z7zqzdtwu20w9zyg66sl7h0f3r1zb9)."
+        },
+        {
+          "startDate": "2026-12-18",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-25",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-01",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-08",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-15",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-22",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-29",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-05",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-05",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "FRIDAYS / 10PM / DIVA & The Friday Night Dance Party / DIVA on the Main level / Alternating Dj’s,Pop Up Hosts, Promoters & Performers on the Upper level / see our special events section for lineup"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "show-time-weekly",
+      "kind": "series",
+      "title": "SHOW TIME",
+      "description": "9PM  SHOW TIME / 2nd flr/no cover / see our special events section for lineup",
+      "startTime": "21:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/rtw0iwhs2wyjtxq92fmai66euvs31a",
+      "recurrence": "FREQ=WEEKLY;BYDAY=SA",
+      "recurrenceStatedAs": "SATURDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-12",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-06",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SATURDAYS / 9PM  SHOW TIME / 2nd flr/no cover / see our special events section for lineup"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "dirty-pop-weekly",
+      "kind": "series",
+      "title": "DIRTY POP",
+      "description": "10PM / DIRTY POP / Alternating Dj’s / spinning all your favorites / 1st flr/no cover",
+      "startTime": "22:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/28ar0dxozjf33k6ky9b49pr3dlroyi",
+      "recurrence": "FREQ=WEEKLY;BYDAY=SA",
+      "recurrenceStatedAs": "SATURDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-12",
+          "origin": "listed",
+          "evidence": {
+            "url": "https://thestonewallinnnyc.com/",
+            "quote": "SAT DEC 12 / 10PM / DIRTY POP / DJ GALINDO / Spinning All Your Favorites! / 1st flr/no cover"
+          },
+          "note": "Dated line-up card in \"Upcoming Special Events!\" (https://thestonewallinnnyc.com/00_special-events/x7pu6l56172wfh74h0r0s93iww2qez)."
+        },
+        {
+          "startDate": "2026-12-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-06",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SATURDAYS / 10PM / DIRTY POP / Alternating Dj’s / spinning all your favorites / 1st flr/no cover"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "the-kiki-weekly",
+      "kind": "series",
+      "title": "THE KIKI",
+      "description": "11PM / THE KIKI / FREEDA KULO hosts The Saturday Night Dance Party / Pop Up Performances , GoGo Boys/Alternating Dj’s",
+      "startTime": "23:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/mkujhbhciwd2go4zj7o7lkygfyc2qc",
+      "recurrence": "FREQ=WEEKLY;BYDAY=SA",
+      "recurrenceStatedAs": "SATURDAYS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-12",
+          "origin": "listed",
+          "evidence": {
+            "url": "https://thestonewallinnnyc.com/",
+            "quote": "SAT DEC 12 / 11PM / THE KIKI / hosted by ARABESQUE STARR / featuring OUR SEXY DANCERS / DJ KIM DAZY / 2nd flr/no cover"
+          },
+          "note": "Dated line-up card in \"Upcoming Special Events!\" (https://thestonewallinnnyc.com/00_special-events/g2idha1by2n6emwu7cvbr0e0hbd0f6)."
+        },
+        {
+          "startDate": "2026-12-19",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2026-12-26",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-02",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-09",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-16",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-23",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-30",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-06",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-13",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-20",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-06",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SATURDAYS / 11PM / THE KIKI / FREEDA KULO hosts The Saturday Night Dance Party / Pop Up Performances , GoGo Boys/Alternating Dj’s"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "the-invasion-weekly",
+      "kind": "series",
+      "title": "THE INVASION",
+      "description": "9PM/10PM SHOW / THE INVASION / A WEEKLY DRAG SPECTACULAR with a different QUEEN & their guests each week. / see our special events section for lineup",
+      "startTime": "22:00",
+      "website": "https://thestonewallinnnyc.com/weekly-events/uupeslhv7x5rcqqj1ayvz3mim6c9s8",
+      "recurrence": "FREQ=WEEKLY;BYDAY=SU",
+      "recurrenceStatedAs": "SUN NIGHTS",
+      "occurrences": [
+        {
+          "startDate": "2026-12-13",
+          "origin": "listed",
+          "evidence": {
+            "url": "https://thestonewallinnnyc.com/",
+            "quote": "SUN DEC 13 / 10PM / THE INVASION / Miss Stonewall 2026 / CATRINA LOVELACE INVADES / with special guest IVY MILEENA / Music by TBOY / Show time 10PM / 2nd flr/no cover"
+          },
+          "note": "Dated line-up card in \"Upcoming Special Events!\" (https://thestonewallinnnyc.com/00_special-events/mxl6qt8d5n9s6jm5jy9hxk6n6coce0)."
+        },
+        {
+          "startDate": "2026-12-20",
+          "origin": "listed",
+          "evidence": {
+            "url": "https://thestonewallinnnyc.com/",
+            "quote": "SUN DEC 20 / 10PM / THE INVASION / DAVIDAS HOLIDAY EXTRAVAGANZA / with special guests ANDROGYNY, CYNDI WOODS & FREE THE DRAG QUEEN / Music by TBOY / Show time 10PM / 2nd flr/no cover"
+          },
+          "note": "Dated line-up card in \"Upcoming Special Events!\" (https://thestonewallinnnyc.com/00_special-events/3669vdar2idfsp5tnvlnng9cub6oxp)."
+        },
+        {
+          "startDate": "2026-12-27",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-03",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-10",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-17",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-24",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-01-31",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-07",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-14",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-21",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-02-28",
+          "origin": "rule"
+        },
+        {
+          "startDate": "2027-03-07",
+          "origin": "rule"
+        }
+      ],
+      "sourceRung": "static",
+      "confidence": "high",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SUN NIGHTS / 9PM/10PM SHOW / THE INVASION / A WEEKLY DRAG SPECTACULAR with a different QUEEN & their guests each week. / see our special events section for lineup"
+      },
+      "expect": {
+        "extracted": "unknown",
+        "note": "The undated weekly card itself produced no record in the solo run of 2026-12-10 (the reader segmented the ten dated cards only); a dated line-up card of the same night, where one exists, was built and then dropped by the bear check. Whether the undated card should become a cadence is the generic undated-row question, not settled for this page."
+      },
+      "bearVerdict": null
+    },
+    {
+      "id": "thicc-2026-12-11",
+      "kind": "single",
+      "title": "THICC",
+      "description": "Danny J Presents / THICC / 2nd flr/$5",
+      "startDate": "2026-12-11",
+      "startTime": "22:00",
+      "endDate": null,
+      "endTime": null,
+      "website": "https://thestonewallinnnyc.com/00_special-events/uq229qq3oj7d8n70mnwfghhymo8exj",
+      "sourceRung": "static",
+      "confidence": "ambiguous",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "FRI DEC 11 / 10PM / Danny J Presents / THICC / 2nd flr/$5"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The caption states weekday, month and day and no year; 2026 is the year in which that date falls on that weekday next (the run pins it the same way). The bear party on the second floor (listed under Bears by the Thotyssey calendar as \"Diva / Thicc\"), but nothing in the caption says so: \"Danny J Presents / THICC / 2nd flr/$5\". Solo run 2026-12-10: built correctly (Fri Dec 11, 22:00, curated bar and pin, the card's own page as website) and then DROPPED by the bear check for having no bear wording. The flyer image was not read in that run (image host blocked by the test guard), so whether the poster's words would keep it is not known.",
+      "cover": "$5"
+    },
+    {
+      "id": "a-c-ntry-christmas-with-miss-robusta-2026-12-12",
+      "kind": "single",
+      "title": "A C*ntry Christmas with Miss Robusta",
+      "description": "A C*ntry Christmas with Miss Robusta Like Christmas at Grandma's... after she's had a few!",
+      "startDate": "2026-12-12",
+      "startTime": "15:00",
+      "endDate": null,
+      "endTime": null,
+      "website": "https://thestonewallinnnyc.com/00_special-events/x2zdhi3qu5hr97a3wk4qvd4io4riwo",
+      "sourceRung": "static",
+      "confidence": "ambiguous",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SAT DEC 12 / 3PM / A C*ntry Christmas with Miss Robusta Like Christmas at Grandma's... after she's had a few!"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The caption states weekday, month and day and no year; 2026 is the year in which that date falls on that weekday next (the run pins it the same way)."
+    },
+    {
+      "id": "merry-grinch-mas-2026-12-13",
+      "kind": "single",
+      "title": "MERRY GRINCH-MAS",
+      "description": "MERRY GRINCH-MAS / Join Androgyny and Boy Gorge at the Legendary Stonewall Inn on December 13th at 6pm for the Merry Grinch-mas Drag Spectacular! / tix now available / 21+/2 drink min",
+      "startDate": "2026-12-13",
+      "startTime": "18:00",
+      "endDate": null,
+      "endTime": null,
+      "website": "https://thestonewallinnnyc.com/00_special-events/abc8ywtxe4z7ek0gl4aowi1ppxu72l",
+      "sourceRung": "static",
+      "confidence": "ambiguous",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "SUN DEC 13 / 6PM / MERRY GRINCH-MAS / Join Androgyny and Boy Gorge at the Legendary Stonewall Inn on December 13th at 6pm for the Merry Grinch-mas Drag Spectacular! / tix now available / 21+/2 drink min"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The caption states weekday, month and day and no year; 2026 is the year in which that date falls on that weekday next (the run pins it the same way). Solo run 2026-12-10: built twice (card title and the caption's own sentence), the second copy took the neighbouring card's image and was withheld as assembled from two listings."
+    },
+    {
+      "id": "strapped-2026-12-17",
+      "kind": "single",
+      "title": "STRAPPED",
+      "description": "STRAPPED IS BACK! / Join Olivia Levine at Stonewall Inn every month as she welcomes some of the city's best queer (and queer adjacent) comedians to the stage!",
+      "startDate": "2026-12-17",
+      "startTime": "19:30",
+      "endDate": null,
+      "endTime": null,
+      "website": "https://thestonewallinnnyc.com/00_special-events/b5nz80b1ieprveqaohflze2h8lmx3f",
+      "sourceRung": "static",
+      "confidence": "ambiguous",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "THURS DEC 17 / 7:30PM / STRAPPED IS BACK! / Join Olivia Levine at Stonewall Inn every month as she welcomes some of the city's best queer (and queer adjacent) comedians to the stage!"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The caption states weekday, month and day and no year; 2026 is the year in which that date falls on that weekday next (the run pins it the same way)."
+    },
+    {
+      "id": "provoke-2026-12-18",
+      "kind": "single",
+      "title": "PROVOKE",
+      "description": "PROVOKE / DANCE AND BE DANCED! / NYC’s NEW Queer Aerial Performances / Dance Party!️ / SPECIAL GUEST DJ’s / 2nd flr/$5",
+      "startDate": "2026-12-18",
+      "startTime": "22:00",
+      "endDate": null,
+      "endTime": null,
+      "website": "https://thestonewallinnnyc.com/00_special-events/ijq5wvd0ldwy5b7xphgfx3doldly96",
+      "sourceRung": "static",
+      "confidence": "ambiguous",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "FRI DEC 18 / 10PM / PROVOKE / DANCE AND BE DANCED! / NYC’s NEW Queer Aerial Performances / Dance Party!️ / SPECIAL GUEST DJ’s / 2nd flr/$5"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "bearVerdict": null,
+      "note": "The caption states weekday, month and day and no year; 2026 is the year in which that date falls on that weekday next (the run pins it the same way)."
+    }
+  ],
+  "traps": [
+    {
+      "id": "captions-state-no-year",
+      "kind": "announcement",
+      "label": "\"FRI DEC 11\" / \"10PM\" as the first two caption lines of every special-events card",
+      "why": "Weekday, month and day only. The model guessed 2025 or 2023 for most cards in the solo run and the weekday-pinned-year rule corrected each to 2026. A stale card left on the page after its night would be pinned to a future year in which the weekday matches again.",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "FRI DEC 11 / 10PM / Danny J Presents / THICC / 2nd flr/$5"
+      },
+      "expect": {
+        "extracted": true
+      },
+      "seenInRun": null
+    },
+    {
+      "id": "read-more-gallery-pages",
+      "kind": "navigation",
+      "label": "\"Read more →\" on each card, to /00_special-events/<id> or /weekly-events/<id>",
+      "why": "A gallery item page repeating the caption and image, nothing more. Not followed as discovery (urlDiscoveryDepth 0); the run uses the special-events ones as each event's own page.",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "href=\"/00_special-events/uq229qq3oj7d8n70mnwfghhymo8exj\" class=\"summary-read-more-link\">Read more"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    },
+    {
+      "id": "history-and-beer-sections",
+      "kind": "announcement",
+      "label": "\"A Special announcement!\" (The Stonewall Inn IPA by Brooklyn Brewery), \"The Stonewall Story\", the Gives Back Initiative blocks",
+      "why": "Standing brand and history copy with years in it (2017, 2019, 2021, June of 2016). Not events.",
+      "evidence": {
+        "url": "https://thestonewallinnnyc.com/",
+        "quote": "New for 2019 The Stonewall Inn IPA by Brooklyn Brewery"
+      },
+      "expect": {
+        "extracted": false
+      },
+      "seenInRun": null
+    }
+  ],
+  "openQuestions": [
+    {
+      "q": "THICC is a bear party by the aggregator's tag and by the owner's stored verdict on \"Thicc | Costume Party\" (2026-10-01, bear), yet the venue's own caption has no bear word and the bear check drops the venue record. Options: a registry entry for the brand (a bare slang word, so it could match unrelated nights elsewhere), or let the stored verdict reach a record whose title is the brand alone. Owner call; neither built.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    },
+    {
+      "q": "The special-events block shows about ten days ahead. Whether older cards linger after their night was not observed on one read.",
+      "raisedOn": "2026-12-10",
+      "blocking": false
+    }
+  ]
+}

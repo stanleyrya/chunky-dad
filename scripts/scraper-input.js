@@ -133,6 +133,84 @@ const scraperConfig = {
         instagram: { value: "https://www.instagram.com/rockbarnyc" },
       },
     },
+    // ── NYC venue sources added 2026-12-10 (coverage audit: three bear nights
+    // reached the calendar only as aggregator copies; each venue's own page
+    // read that day — data/source-expectations holds what was found). All
+    // three are general queer rooms with a bear night among many others:
+    // the bear check decides per event, never alwaysBear. ──
+    {
+      name: "Animal",
+      // East Williamsburg queer bar (307 Meeker Av). Home of "Bears Are
+      // Animals", the weekly Thursday bear night. One-page Next.js site whose
+      // "What's Going On" schedule is server-rendered and stated again as a
+      // JSON-LD ItemList: one MusicEvent per night that has a DJ, with ISO
+      // start/end, the bar as a BarOrPub with GeoCoordinates — the JSON-LD
+      // door, nothing per site. Traps: a night without a party name is
+      // titled "<DJ> at ANIMAL" by the site itself (a DJ slot, not a party);
+      // every night carries the same og-image.png (the logo, not a flyer) and
+      // the same #schedule address, so a night has no page of its own; nights
+      // with no DJ yet are schedule rows with opening hours only and are not
+      // in the list. Nothing to follow: the other links are forms and the
+      // privacy page.
+      urls: ["https://animal.nyc/"],
+      alwaysBear: false,
+      siteRole: "venue",
+      urlDiscoveryDepth: 0,
+      metadata: {
+        website: { value: "https://animal.nyc" },
+        instagram: { value: "https://www.instagram.com/animal.nyc" },
+      },
+    },
+    {
+      name: "The Stonewall Inn",
+      // 53 Christopher St. Squarespace, but NOT an events collection: the
+      // home page shows two gallery summaries ("Featured" weekly nights and
+      // "Upcoming Special Events!") whose captions are hand-typed — "FRI DEC
+      // 11 / 10PM / Danny J Presents / THICC / 2nd flr/$5". No structured
+      // dates and no ?format=json twin to read (the page carries no
+      // collection-type-events marker, so the Squarespace door stays shut;
+      // the site's robots.txt disallows that twin anyway). The cards are read
+      // as text. Thicc (the bear party upstairs) is one caption among drag
+      // shows and dance nights. Traps: captions state weekday + month + day
+      // and never a year; the weekly cards ("MONDAY NIGHTS", "FRIDAYS 10PM")
+      // are undated cadence blurbs; each card's "Read more" opens a gallery
+      // item page that repeats the caption, so nothing is followed.
+      // robots.txt (read 2026-12-10): `User-agent: *` Allow: / with the
+      // content signal "search=yes,ai-train=no,use=reference" — this reads
+      // event listings for a calendar that links back and trains nothing.
+      // The host answers on the bare domain (www redirects to it).
+      urls: ["https://thestonewallinnnyc.com/"],
+      alwaysBear: false,
+      siteRole: "venue",
+      urlDiscoveryDepth: 0,
+      metadata: {
+        website: { value: "https://thestonewallinnnyc.com" },
+      },
+    },
+    {
+      name: "Red Eye NY",
+      // 355 W 41st St, Hell's Kitchen. The room Goldiloxx and the Bear It
+      // zine parties book; before this the venue was read only through the
+      // Goldiloxx promoter search (q=goldiloxx on its ticket API), so a new
+      // bear promoter here was invisible until an aggregator copied it.
+      // WordPress + Themify Event Post: /events/ is server-rendered and each
+      // dated row carries its own JSON-LD Event (name, ISO start/end, flyer,
+      // description) beside its redeyetickets.com link — the JSON-LD door.
+      // The Goldiloxx stanza reads the same nights from the ticket API; the
+      // two records share the redeyetickets.com ticket page and fold on it.
+      // Traps: the "UPCOMING EVENTS" strip repeats the first rows of the
+      // "FULL EVENTS CALENDAR" list; the weekday blocks (MONDAYS … SUNDAYS)
+      // are undated cadence blurbs for the house weeklies; the JSON-LD Place
+      // puts the street in `name` ("Red Eye NY- 355 W 41st, NY, NY") and
+      // leaves streetAddress empty.
+      urls: ["https://redeyeny.com/events/"],
+      alwaysBear: false,
+      siteRole: "venue",
+      urlDiscoveryDepth: 0,
+      metadata: {
+        website: { value: "https://redeyeny.com" },
+      },
+    },
     {
       name: "Twisted Bear",
       // discoveryOnly: true,
