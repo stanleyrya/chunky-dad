@@ -17,7 +17,7 @@ A rule that looks right on its fixture can still eat real parties. On 2026-10-20
 
 Point it at the worktree that holds the new rule. It prints three tables: title-shape hits, event URLs the crawler would now refuse, classified pages it would now refuse — each with how many runs the record appeared in, so a real event (kept in 12 of 12) stands out from junk (1 of 12, "Events for July 27").
 
-A bear-check rule (keyword tier, poster rule: anything that changes a keep or a drop) has its own script, `scripts/replay-bear-tier.js <base checkout> <branch checkout> <outDir> [N]`: it runs both checkouts' bear check over every kept and dropped record, with the owner's verdict store and the cached AI answers, and writes one row per record whose decision differs.
+A bear-check rule (keyword tier, poster rule: anything that changes a keep or a drop) has its own script, `scripts/replay-bear-tier.js <base checkout> <branch checkout> <outDir> [N]`: it runs both checkouts' bear check over every kept and dropped record, with the owner's verdict store and the cached AI answers, and writes one row per record whose keyword tier differs, plus every record a saved run kept with a plain "unsure" flag, each with both decisions and both fates (keep, flag, drop, hold). Replay a rule the owner has since answered by hand against a copy of the verdict store from before his answer, or the stored verdict hides the rule.
 
 `scripts/replay-aggregator-rules.js <base-repo> <new-repo> [--runs N]` replays the aggregator rules the same way, old tree against new: titles newly read as closure notices, record pairs the fold now joins (or no longer joins), aggregator copies the venue's own calendar lists on another night, and aggregator slot takeovers.
 

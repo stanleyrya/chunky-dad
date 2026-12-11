@@ -16913,7 +16913,8 @@ Rules:
                     }
                 });
             } else if ((decision.result === 'not_bear' && (!trusted || decision.manualStore === true))
-                || this.isAggregatorShrug(decision, trusted, parserConfig)) {
+                || this.isAggregatorShrug(decision, trusted, parserConfig)
+                || this.isEmptyHandedUnsure(decision, event, parserConfig)) {
                 // A stored manual not_bear drops even TRUSTED (alwaysBear /
                 // promoter-always) events: the owner's explicit verdict wins
                 // in both directions, like the calendar-record demote path.
@@ -16922,8 +16923,17 @@ Rules:
                 // a listing site's row the model could say nothing about goes
                 // to the Not-bear pile, where it stays visible and recoverable,
                 // instead of onto the plan with a review flag.
+                //
+                // AN UNSURE WITH NOTHING IN HAND IS NOT A QUESTION
+                // (isEmptyHandedUnsure): the same pile, on any source.
                 counts.dropped++;
-                const shrug = decision.result === 'unsure' ? ' — a listing site\'s row with nothing bear in it; kept in the Not-bear pile, not flagged onto the plan' : '';
+                const emptyHanded = decision.result === 'unsure' && !this.isAggregatorShrug(decision, trusted, parserConfig);
+                const shrug = decision.result !== 'unsure' ? ''
+                    : emptyHanded ? ' — the model could not tell and had nothing to go on but the name; kept in the Not-bear pile, not flagged onto the plan'
+                        : ' — a listing site\'s row with nothing bear in it; kept in the Not-bear pile, not flagged onto the plan';
+                if (emptyHanded) {
+                    console.log(`🫥 UNSURE, NOTHING IN HAND${tag}: "${title}" — the model answered unsure and quoted nothing; no bear word in the page text, no poster text, no promoter you track — treated as not bear (it stays in the Not-bear pile, where you can bring it back)`);
+                }
                 console.log(`🐻 BEAR CHECK${tag}: "${title}" → DROP (${decision.provenance})${shrug}`);
                 // Flag, don't drop silently: enforce-mode drops are surfaced to
                 // the results UI (and prep-time manual-override rescue) via the
@@ -16936,7 +16946,9 @@ Rules:
                         title,
                         startDate: event.startDate || event.date || null,
                         venue: event.bar || event.venue || '',
-                        reason: decision.result === 'unsure' ? `${decision.provenance} [listing site, no bear evidence]` : decision.provenance,
+                        reason: decision.result !== 'unsure' ? decision.provenance
+                            : emptyHanded ? `${decision.provenance} [unsure with nothing in hand: no quote, no bear word, no poster text]`
+                                : `${decision.provenance} [listing site, no bear evidence]`,
                         host: this.getHostFromUrl(event._sourcePageUrl || event.url || event.website || '') || '',
                         // The tags it would carry (owner, 2026-11-14: "keep
                         // track of these events so we can add them later"):
@@ -17036,6 +17048,37 @@ Rules:
         if (!decision || decision.result !== 'unsure' || trusted) return false;
         if (!parserConfig || String(parserConfig.siteRole || '').trim().toLowerCase() !== 'aggregator') return false;
         return decision.aiAnswer === 'unsure';
+    }
+
+    // AN UNSURE WITH NOTHING IN HAND IS NOT A QUESTION (2026-12-11). A
+    // first-party "unsure" was always kept and offered to the owner, and one
+    // run offered thirteen "Lodge NY: Stag HK" nights and "W. Jeremy" at
+    // Animal (run 20261211-054609, all rejected as not bear). The model had
+    // been given a name and nothing else it could use, and answered "unsure"
+    // where it answered "not_bear" for the rows beside them on the same
+    // feeds (Workman's Lunch, Squeeze, 86'D, Tigga Calore — all dropped):
+    // same evidence, another word. Such an answer is the model's coin, not a
+    // lead, and it is treated as the not-bear it sits beside: the Not-bear
+    // pile, where the record stays visible and recoverable.
+    //
+    // "Nothing in hand" is read off the decision and the event, never off
+    // the model's sentence. ALL must hold:
+    //   - the model's OWN answer is "unsure" (a bear answer the evidence
+    //     gate demoted, a not-bear held for a usually-bear promoter and "ai
+    //     unavailable" are leads or a missing judge, and keep their flag)
+    //   - it quoted nothing that is in the event's text
+    //   - no bear word anywhere in the page text or on the poster (a word
+    //     the keyword tier deferred is something to ask about)
+    //   - the event has no poster text at all (a poster the model read and
+    //     still could not place is a real question)
+    //   - no promoter the owner tracks as bear, and the source is not
+    //     trusted (those never lose events)
+    isEmptyHandedUnsure(decision, event, parserConfig) {
+        if (!decision || decision.result !== 'unsure' || decision.aiAnswer !== 'unsure' || decision.manualStore === true) return false;
+        if (!Array.isArray(decision.unsureEvidence) || decision.unsureEvidence.length > 0) return false;
+        const trust = this.getEventBearTrust(event, parserConfig);
+        if (trust.trusted || trust.affinity) return false;
+        return !this.getFlyerTextEvidence(event);
     }
 
     // `{ tags: 'leather' }` for a decision that carries tags, `{}` otherwise —
@@ -17532,6 +17575,12 @@ Rules:
             // usually-bear hold rewrite the result. filterBearEvents reads it
             // to tell "the model saw nothing" from "something was held".
             const aiDecision = { result: aiVerdict.verdict, aiAnswer: aiVerdict.verdict, provenance: `ai: ${aiVerdict.reason || 'no reason given'}` };
+            // What an "unsure" had in hand, for isEmptyHandedUnsure: the
+            // model's quotes that are in the event's text, and the bear
+            // words the keyword tier deferred (page text or poster).
+            if (aiVerdict.verdict === 'unsure') {
+                aiDecision.unsureEvidence = [...this.verifyBearEvidenceQuotes(aiVerdict.evidence, event), ...matched, ...flyerMatched];
+            }
             // A bear verdict that rests on the poster says so, with the words.
             if (onFlyer.length > 0) {
                 aiDecision.provenance = `${aiDecision.provenance} [on the flyer: "${onFlyer[0].replace(/\s+/g, ' ').slice(0, 80)}"]`;
@@ -18357,7 +18406,9 @@ Rules:
             }
             names.push(...barWords.map(keyword => ({ keyword, shape: 'the venue\'s own name', name: String(event.bar).trim() })));
         }
-        const brand = this.textNamesBearBrand(event && event.description);
+        // A brand's words inside the longer name the page credits as host
+        // are that host's name, here as in the title (getTitleHostCredit).
+        const brand = this.textNamesBearBrand(this.getDescriptionWithoutCreditedHosts(event, names));
         if (brand) return { shortCircuit: true, source: 'description-brand', brand };
         if (names.length > 0) return { shortCircuit: false, source: 'name-only', brand: '', names };
         return { shortCircuit: false, source: 'description-generic', brand: '' };
@@ -18384,6 +18435,8 @@ Rules:
     //                     (a brand that starts or ends on the word stands:
     //                     Cubhouse, Bearracuda, Underbear, MEGAWOOF)
     //   another sense     "Fur Coat", "faux fur": the garment
+    //   the host          the title's own part that the description credits
+    //                     as who invites or presents (getTitleHostCredit)
     // options.poster: the text is a poster, where a credit and its name sit
     // on stacked lines and a sponsor is credited too. Returns the shape's
     // name, or '' for a plain word.
@@ -18429,8 +18482,105 @@ Rules:
             // bear promoter signs its poster ("BEARMANIA PRESENTS").
             if (/\b(?:sponsored|powered)\s+by\b[^\n.!?]{0,40}$/i.test(sameLine)
                 || /\b(?:sponsored|powered)\s+by\b[ \t:]*\n[^\n.!?]{0,40}$/i.test(lead)) return 'a sponsor\'s name';
+            return '';
         }
+        if (this.getTitleHostCredit(source, start, end, event)) return 'the host\'s own name';
         return '';
+    }
+
+    // WHO INVITES IS NOT WHAT THE NIGHT IS (2026-12-11). "Bear It Zine –
+    // GO DEEPER Magazine Tour" at Red Eye NY was kept on the word "bear"
+    // and the AI was never asked (run 20261211-054609; rejected as not
+    // bear). The word is in a publication's name: the page says "Bear It
+    // Zine invites you to … the launch of the GO DEEPER Magazine Tour". The
+    // title has two parts, and the page itself says which is the host and
+    // which is the night.
+    //
+    // The bear word at [start, end) of `title` is in the host's name when
+    // ALL hold, each read off the event's own text:
+    //   - the title has two or more parts (split at a dash, bar, bullet or
+    //     colon) and the word sits in one of them, a name of 2–6 words
+    //   - the description credits that very part as the host: "<part>
+    //     invites you / presents / welcomes you / brings you / is hosting",
+    //     or "hosted / presented / brought to you / organized by <part>"
+    //   - the description also names another part of the title as what is
+    //     on ("… the launch of the GO DEEPER Magazine Tour"), and that part
+    //     carries no bear word of its own
+    //   - the part is not itself a registry brand's name, and the event is
+    //     not a registry bear promoter's own (isRegistryBearPromoterEvent):
+    //     a bear promoter's name IS what its night is (Bearracuda, Bears
+    //     Sitges Week), and that keyword verdict stands. A longer name that
+    //     only starts with a brand's short name is another name: "Bear It
+    //     Zine" is not Bear it MTL ("BEAR IT")
+    // Returns the host part, or ''. Nothing is dropped here: the AI tier
+    // reads the event, and with no AI to ask the keyword verdict stands.
+    getTitleHostCredit(title, start, end, event) {
+        const description = String((event && event.description) || '');
+        if (!description.trim()) return '';
+        const source = String(title || '');
+        const parts = [];
+        const separator = /\s+[-–—|•·]+\s+|:\s+/g;
+        let from = 0;
+        let cut;
+        while ((cut = separator.exec(source))) {
+            parts.push({ start: from, end: cut.index });
+            from = cut.index + cut[0].length;
+        }
+        parts.push({ start: from, end: source.length });
+        if (parts.length < 2) return '';
+        const words = text => this.normalizeBearEvidenceText(text).split(' ').filter(Boolean);
+        const hostPart = parts.find(part => part.start <= start && end <= part.end);
+        const host = hostPart ? words(source.slice(hostPart.start, hostPart.end)) : [];
+        if (host.length < 2 || host.length > 6) return '';
+        const hostText = source.slice(hostPart.start, hostPart.end).trim();
+        const brands = this.getBearBrandPhraseIndex();
+        if (brands.phrases.includes(this.buildPromoterTokenPhrase(hostText)) || brands.keys.includes(this.normalizePromoterNameKey(hostText))) return '';
+        if (this.isRegistryBearPromoterEvent(event)) return '';
+        const said = ` ${words(description).join(' ')} `;
+        const name = host.join(' ');
+        const credited = new RegExp(` ${name} (?:invites?|presents?|welcomes?|brings?|hosts?|is (?:hosting|presenting|bringing|throwing|proud|excited|thrilled|pleased)) `).test(said)
+            || new RegExp(` (?:hosted|presented|brought to you|organi[sz]ed|produced|curated|thrown) by ${name} `).test(said);
+        if (!credited) return '';
+        const namesTheNight = parts.some(part => {
+            if (part === hostPart) return false;
+            const other = source.slice(part.start, part.end);
+            const otherWords = words(other);
+            return otherWords.length >= 2 && this.matchBearKeywords(other).length === 0 && said.includes(` ${otherWords.join(' ')} `);
+        });
+        return namesTheNight ? hostText : '';
+    }
+
+    // The description with the title's credited host name taken out, for
+    // the one reader that looks for a registry brand in it. Untouched unless
+    // the title's bear word was read as the host's own name.
+    getDescriptionWithoutCreditedHosts(event, names) {
+        const description = String((event && event.description) || '');
+        if (!Array.isArray(names) || !names.some(entry => entry.shape === 'the host\'s own name')) return description;
+        let text = description;
+        for (const title of [event.title, ...this.getStatedTitles(event)]) {
+            const source = String(title || '');
+            for (const keyword of this.matchBearKeywords(source)) {
+                const pattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+                let match;
+                while ((match = pattern.exec(source))) {
+                    const host = this.getTitleHostCredit(source, match.index, match.index + match[0].length, event);
+                    if (!host) continue;
+                    const hostPattern = host.split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+                    text = text.replace(new RegExp(hostPattern, 'gi'), ' ');
+                }
+            }
+        }
+        return text;
+    }
+
+    // The event is a registry bear promoter's own: its matched promoter (or
+    // that promoter's parent) carries a bearAffinity.
+    isRegistryBearPromoterEvent(event) {
+        const match = this.matchEventToPromoter(event);
+        const entry = (match && match.entry) || this.getEventPromoterEntry(event);
+        const parent = entry && typeof entry.parent === 'string' && entry.parent.trim() ? this.getPromoterEntryByName(entry.parent.trim()) : null;
+        const affinity = String((parent && parent.bearAffinity) || (entry && entry.bearAffinity) || '').trim().toLowerCase();
+        return affinity === 'always' || affinity === 'usually';
     }
 
     // The event's venue name as it may be repeated in a title: the whole
@@ -18457,11 +18607,7 @@ Rules:
         if (this.textNamesBearBrand(bar)) return true;
         const curated = this.getCuratedEventBar(event);
         if (curated && curated.scene === 'bear') return true;
-        const match = this.matchEventToPromoter(event);
-        const entry = (match && match.entry) || this.getEventPromoterEntry(event);
-        const parent = entry && typeof entry.parent === 'string' && entry.parent.trim() ? this.getPromoterEntryByName(entry.parent.trim()) : null;
-        const affinity = String((parent && parent.bearAffinity) || (entry && entry.bearAffinity) || '').trim().toLowerCase();
-        return affinity === 'always' || affinity === 'usually';
+        return this.isRegistryBearPromoterEvent(event);
     }
 
     // The bear words of `text`, split by where each sits: `standing` holds

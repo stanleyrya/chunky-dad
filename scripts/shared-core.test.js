@@ -6264,6 +6264,70 @@ test('name, not night: a bear word inside a performer, venue or handle name does
   assert.equal(classify({ title: 'Facebook', bar: 'Woofs Atlanta', city: 'atlanta', description: 'Bearracuda is the biggest bear dance party.' }).source, 'description-brand');
 });
 
+test('name, not night: a bear word in the part of the title the page credits as host does not settle the keyword tier', async () => {
+  const core = createNameNotNightCore();
+  const classify = (event) => core.classifyBearKeywordMatch(
+    event,
+    core.matchBearKeywords(`${event.title || ''} ${event.description || ''} ${event.bar || ''}`)
+  );
+  // Verbatim from run 20261211-054609 (Red Eye NY, read on gaytherings.com).
+  const zine = {
+    title: 'Bear It Zine – GO DEEPER Magazine Tour',
+    bar: 'Red Eye NY',
+    city: 'nyc',
+    description: 'Leave your inhibitions at the door. Learn more: https://gaytherings.com/events/eve4954176 Bear It Zine invites you to an after-dark experience celebrating the launch of the GO DEEPER Magazine Tour in New York City. A gathering where sensuality meets self-expression.',
+    _organizer: 'Gaytherings'
+  };
+  const tier = classify(zine);
+  assert.equal(tier.shortCircuit, false);
+  assert.equal(tier.source, 'name-only', 'not the title, and not the registry short name "BEAR IT" inside the host\'s name');
+  assert.deepEqual(tier.names.map(entry => [entry.keyword, entry.shape]), [['bear', "the host's own name"]]);
+  for (const description of [
+    'Presented by Bear It Zine: the GO DEEPER Magazine Tour comes to New York.',
+    'BEAR IT ZINE is proud to present the Go Deeper Magazine Tour.'
+  ]) {
+    assert.equal(classify({ ...zine, description }).source, 'name-only', description);
+  }
+
+  // The title still settles the tier when the page does not say so.
+  const title = { shortCircuit: true, source: 'title', brand: '' };
+  for (const event of [
+    // No description, or one that credits nobody.
+    { ...zine, description: '' },
+    { ...zine, description: 'A zine launch with DJs until late.' },
+    // The host is credited, but the description does not name the other part as what is on.
+    { ...zine, description: 'Bear It Zine invites you to an after-dark experience.' },
+    // One part only: the bear word is the night's own name.
+    { title: 'Bear Happy Hour', description: 'Bear Happy Hour invites you to two-for-one drinks.' },
+    { title: 'Hibearnation: Body at Phoenix', bar: 'Phoenix Bar', description: 'Hibearnation presents Body at Phoenix, our winter party.' },
+    // Both parts say bear.
+    { title: 'Bear Club Leeds – Bear Pool Party', description: 'Bear Club Leeds invites you to the Bear Pool Party.' },
+    // A registry brand is the whole host part, or the event is a registry bear promoter's own.
+    { title: 'Bear it MTL – Winter Edition', description: 'Bear it MTL invites you to the Winter Edition of the party.' },
+    { title: 'Bears Sitges Week – Farewell Pink Party', description: 'Bears Sitges Week presents the Farewell Pink Party by Scandal.', url: 'https://bearssitges.org/bears-sitges-week/' }
+  ]) {
+    assert.deepEqual(classify(event), title, `${event.title} / ${event.description}`);
+  }
+  // A registry brand named elsewhere in the description still settles it.
+  assert.equal(classify({ ...zine, description: `${zine.description} A Bearracuda production.` }).source, 'description-brand');
+
+  // The AI tier is asked, and with no AI the keyword verdict stands.
+  const lines = [];
+  const originalLog = console.log;
+  const judge = async (adapter) => {
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await createNameNotNightCore().computeBearCheckDecision(zine, bearCheckConfig('enforce', { name: 'Red Eye NY', siteRole: 'venue' }), adapter); } finally { console.log = originalLog; }
+  };
+  const asked = buildTagAwareAdapter({ verdict: 'not_bear', eventEvidence: [], reason: 'a magazine launch party' });
+  const decision = await judge(asked);
+  assert.equal(decision.result, 'not_bear');
+  assert.ok(asked.calls.length > 0);
+  assert.ok(lines.some(line => line.startsWith('🎭 NAME, NOT NIGHT: "Bear It Zine – GO DEEPER Magazine Tour" — keyword bear in the host\'s own name')), lines.join('\n'));
+  const down = await judge(buildTagAwareAdapter({}, {}, { fail: true }));
+  assert.equal(down.result, 'bear');
+  assert.equal(down.provenance, 'keyword: bear (ai unavailable)');
+});
+
 test('name, not night: the AI tier judges a name-only hit; with no AI the keyword verdict stands', async () => {
   const core = createNameNotNightCore();
   const lines = [];
@@ -6546,7 +6610,10 @@ test('bear check enforce: untrusted sources rescue on bear, flag on unsure, drop
     // An AI 'bear' verdict on an UNCURATED source must carry event-level
     // evidence to survive the evidence gate (see the gate tests below).
     { verdict: { verdict: 'bear', reason: 'bear promoter event', eventEvidence: ['Treasure Trail'] }, kept: true, bearReview: undefined, isBearEvent: true },
-    { verdict: { verdict: 'unsure', reason: 'cannot tell' }, kept: true, bearReview: 'unsure — ai: cannot tell', isBearEvent: undefined },
+    // An unsure keeps its flag when the model had something in hand; with
+    // nothing but the name it is treated as not bear (isEmptyHandedUnsure).
+    { verdict: { verdict: 'unsure', reason: 'cannot tell', eventEvidence: ['Treasure Trail'] }, kept: true, bearReview: 'unsure — ai: cannot tell', isBearEvent: undefined },
+    { verdict: { verdict: 'unsure', reason: 'cannot tell' }, kept: false },
     { verdict: { verdict: 'not_bear', reason: 'lesbian night' }, kept: false }
   ];
   for (const testCase of cases) {
@@ -30843,10 +30910,12 @@ test('aggregator: a listing site row the model can say nothing about goes to the
   assert.match(drops[0].reason, /\[listing site, no bear evidence\]$/);
   assert.equal(drops[0].event.title, 'PONPON', 'the whole record rides along, so it can be recovered');
 
-  // The same answer on a venue's or promoter's own page is still a question.
-  const firstParty = await createCore().filterBearEvents([{ title: 'PONPON', bar: 'Club Nine' }], bearCheckConfig('enforce'), buildBearVerdictAdapter(unsure), []);
-  assert.equal(firstParty.length, 1);
-  assert.match(firstParty[0].bearReview, /^unsure — ai: /);
+  // The same answer on a venue's or promoter's own page goes to the same
+  // pile since 2026-12-11, under its own reason (isEmptyHandedUnsure).
+  const firstPartyDrops = [];
+  const firstParty = await createCore().filterBearEvents([{ title: 'PONPON', bar: 'Club Nine' }], bearCheckConfig('enforce'), buildBearVerdictAdapter(unsure), firstPartyDrops);
+  assert.equal(firstParty.length, 0);
+  assert.match(firstPartyDrops[0].reason, /\[unsure with nothing in hand: no quote, no bear word, no poster text\]$/);
 
   // Report mode changes nothing and collects nothing.
   const reportDrops = [];
@@ -30885,6 +30954,88 @@ test('aggregator: a not-bear held because the row names a usually-bear promoter 
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, false, { siteRole: 'aggregator' }), true);
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, true, { siteRole: 'aggregator' }), false, 'a trusted promoter is never dropped here');
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, false, { siteRole: 'venue' }), false);
+});
+
+// ---------------------------------------------------------------------------
+// An unsure with nothing in hand is not a question (2026-12-11). Fixtures
+// are verbatim from run 20261211-054609.
+// ---------------------------------------------------------------------------
+
+test('unsure, nothing in hand: a first-party unsure that rests on a name alone goes to the Not-bear pile with its reason', async () => {
+  const lodge = bearCheckConfig('enforce', { name: 'Lodge NY', urls: ['https://calendar.google.com/calendar/ical/info%40lodgeny.com/public/basic.ics'] });
+  const animal = bearCheckConfig('enforce', { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] });
+  const stag = { title: 'Lodge NY: Stag HK', description: 'Sign up at nycstag.com.', address: '457 W 56th St, 2nd Fl, New York, NY 10036, USA', city: 'nyc', _organizer: 'Lodge NY', _promoter: 'Lodge NY', _promoterEvidence: 'organizer' };
+  const jeremy = { title: 'W. Jeremy', bar: 'Animal', city: 'nyc', _sourcePageUrl: 'https://animal.nyc/' };
+  const lines = [];
+  const originalLog = console.log;
+  const run = async (events, config, adapter, drops) => {
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await createNameNotNightCore().filterBearEvents(events, config, adapter, drops); } finally { console.log = originalLog; }
+  };
+
+  const drops = [];
+  const kept = await run([stag], lodge, buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'The title and description contain no bear-specific wording or evidence of bear community targeting.' }), drops);
+  assert.equal(kept.length, 0, 'not proposed');
+  assert.equal(drops.length, 1, 'in the Not-bear pile');
+  assert.equal(drops[0].event.title, 'Lodge NY: Stag HK', 'the whole record rides along, so it can be brought back');
+  assert.match(drops[0].reason, /^ai: The title and description contain no bear-specific wording.* \[unsure with nothing in hand: no quote, no bear word, no poster text\]$/);
+  assert.ok(lines.some(line => line.startsWith('🫥 UNSURE, NOTHING IN HAND: "Lodge NY: Stag HK" — the model answered unsure and quoted nothing')), lines.join('\n'));
+  const jeremyDrops = [];
+  assert.equal((await run([jeremy], animal, buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'no wording' }), jeremyDrops)).length, 0);
+  assert.equal(jeremyDrops.length, 1);
+
+  // Report mode changes nothing and collects nothing.
+  const reportDrops = [];
+  await run([jeremy], bearCheckConfig('report', { name: 'Animal', siteRole: 'venue' }), buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'x' }), reportDrops);
+  assert.equal(reportDrops.length, 0);
+});
+
+test('unsure, nothing in hand: an unsure with something in hand keeps its flag', async () => {
+  const venue = bearCheckConfig('enforce', { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] });
+  const unsure = (eventEvidence = []) => buildTagAwareAdapter({ verdict: 'unsure', eventEvidence, reason: 'too thin to tell' });
+  const flagged = async (event, config, adapter, core = createNameNotNightCore()) => {
+    const drops = [];
+    const kept = await core.filterBearEvents([event], config, adapter, drops);
+    assert.equal(drops.length, 0, event.title);
+    assert.equal(kept.length, 1, event.title);
+    return kept[0];
+  };
+
+  // The model quoted words that are in the event's own text.
+  const quoted = await flagged({ title: 'Big Boy', bar: 'Animal', description: 'A night for the big boys and those who love them.' }, venue, unsure(['big boys']));
+  assert.match(quoted.bearReview, /^unsure — ai: too thin to tell$/);
+  // A bear word the keyword tier deferred: in the description only…
+  await flagged({ title: 'Sunday Session', bar: 'Animal', description: 'Otters welcome, as is everyone.' }, venue, unsure());
+  // …or inside a name in the title.
+  await flagged({ title: 'Sunday Night Ft. DJ Papa Bear', bar: 'Animal' }, venue, unsure());
+  // The event has a poster the model read (Camp Out Poconos' SEASON OPENER).
+  const withPoster = createNameNotNightCore();
+  withPoster.setFlyerEvidenceLookup(() => ({ text: 'SEASON OPENER\nMAY 1-3\nPOOL OPENS', classification: 'event-flyer' }));
+  await flagged({ title: 'SEASON OPENER', bar: 'Camp Out', description: 'Check back soon for more info!', image: 'https://campout.example/opener.jpg' }, venue, unsure(), withPoster);
+  // A bear answer the evidence gate demoted is a lead.
+  const demoted = await flagged({ title: 'Meat Rack', bar: 'Animal' }, venue, buildTagAwareAdapter({ verdict: 'bear', eventEvidence: [], reason: 'a known bear night' }));
+  assert.match(demoted.bearReview, /\[evidence gate: no event-level evidence quoted\]$/);
+  // No judge ran: never drop on a missing judge.
+  const noJudge = await flagged({ title: 'W. Jeremy', bar: 'Animal' }, venue, buildTagAwareAdapter({}, {}, { fail: true }));
+  assert.equal(noJudge.bearReview, 'unsure — fallback: ai unavailable');
+  // A trusted source never loses an event.
+  await flagged({ title: 'W. Jeremy', bar: 'Animal' }, { ...venue, alwaysBear: true }, unsure());
+});
+
+test('unsure, nothing in hand: read off the decision, never off the model\'s sentence', () => {
+  const core = createNameNotNightCore();
+  const config = bearCheckConfig('enforce');
+  const event = { title: 'W. Jeremy', bar: 'Animal' };
+  const base = { result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x', unsureEvidence: [] };
+  assert.equal(core.isEmptyHandedUnsure(base, event, config), true);
+  assert.equal(core.isEmptyHandedUnsure({ ...base, unsureEvidence: ['bear'] }, event, config), false);
+  assert.equal(core.isEmptyHandedUnsure({ ...base, aiAnswer: 'not_bear' }, event, config), false, 'a not-bear held for a usually-bear promoter');
+  assert.equal(core.isEmptyHandedUnsure({ ...base, aiAnswer: 'bear' }, event, config), false, 'a bear the evidence gate demoted');
+  assert.equal(core.isEmptyHandedUnsure({ result: 'unsure', provenance: 'fallback: ai unavailable' }, event, config), false, 'no judge ran');
+  assert.equal(core.isEmptyHandedUnsure({ ...base, manualStore: true }, event, config), false);
+  assert.equal(core.isEmptyHandedUnsure(base, event, { ...config, alwaysBear: true }), false);
+  // A promoter the owner tracks as usually bear, named by the event itself.
+  assert.equal(core.isEmptyHandedUnsure(base, { title: 'Treasure Trail: Rim Reaper', _promoter: 'Bearracuda', _promoterEvidence: 'title' }, config), false);
 });
 
 test('tags: a stored bear verdict given without tags is described by the machine like any bear event; a stored not-bear is never rescued', async () => {
