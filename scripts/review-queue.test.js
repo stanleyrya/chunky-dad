@@ -2248,3 +2248,73 @@ test('a calendar-write approval is handed to the phone only by an execution that
   assert.equal(deckWith({ inStore: 10, newest: stamp, skipped: [], notDone: [] }).decided[0].pendingExecute, false, 'the phone read it');
   assert.equal(deckWith({ inStore: 10, newest: stamp, skipped: [{ key, kind: 'new', why: 'no row for it' }], notDone: [] }).decided[0].pendingExecute, true, 'read but skipped → still waiting');
 });
+
+// ---------------------------------------------------------------------------
+// 2026-12-11: one card for a correction to a saved series
+// (SharedCore.foldSeriesLevelOverrideChanges). The nights below are the
+// shape the analysis leaves: override creates stamped _seriesLevelChange.
+// ---------------------------------------------------------------------------
+function seriesChangeNight(days, overrides = {}) {
+  const start = FUTURE + days * 86400000;
+  const uid = '96d0b400rgfpagk14sc2bd1aks@google.com';
+  const day = (offset) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(FUTURE + offset * 86400000));
+  return {
+    title: 'Beer Blast', startDate: iso(start), endDate: iso(start + 5 * 3600000), bar: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001',
+    city: 'nyc', timezone: 'America/New_York', location: '40.7515, -74.0045', url: 'https://eagle-ny.com/', overrideUid: uid, overrideRecurrenceId: iso(start),
+    notes: 'bar: Eagle NYC\nwebsite: https://eagle-ny.com/',
+    _parserConfig: { name: 'Eagle NYC', parser: 'ai-web', dryRun: false },
+    _action: 'new',
+    _analysis: { action: 'new', reason: 'Recurring source match found - creating override', sourceEvent: true },
+    _original: { calendar: { title: 'Beer Blast', uid, startDate: iso(start), endDate: iso(start + 11 * 3600000), location: '40.7515, -74.0045', notes: 'bar: Eagle NYC\nwebsite: https://eagle-ny.com/' } },
+    _mergeNoOp: false,
+    _seriesLevelChange: { uid, title: 'Beer Blast', fields: ['endDate'], changes: { endDate: { from: '04:00', to: '22:00' } }, sources: ['Eagle NYC'], nights: [day(0), day(7), day(14)] },
+    ...overrides
+  };
+}
+
+test('buildDeck: the folded nights of a saved series are ONE series-change card, never per-night override cards; its decision is remembered against the change and never waits on the phone', () => {
+  const nights = [seriesChangeNight(0), seriesChangeNight(7), seriesChangeNight(14)];
+  // The same nights without the fold are three override cards (yesterday's deck).
+  const before = rq.buildDeck(runPayload({ analyzedEvents: nights.map((night) => ({ ...night, _seriesLevelChange: undefined })) }), rq.emptyDecisionStore ? rq.emptyDecisionStore() : { decisions: [] }, { now: FUTURE - 86400000 });
+  assert.equal(before.counts.override, 3);
+
+  const payload = runPayload({ analyzedEvents: nights });
+  const deck = rq.buildDeck(payload, { decisions: [] }, { now: FUTURE - 86400000 });
+  assert.equal(deck.counts.override, 0);
+  assert.equal(deck.counts['series-change'], 1);
+  assert.equal(deck.cards.length, 1);
+  const card = deck.cards[0];
+  assert.equal(card.kind, 'series-change');
+  assert.equal(card.id, 's0');
+  assert.equal(card.key, 'series-change|beer blast|eaglenyc|96d0b400rgfpagk14sc2bd1aks@google.com');
+  assert.deepEqual(card.proposal.changes, { endDate: { from: '04:00', to: '22:00' } });
+  assert.equal(card.proposal.seriesNights.length, 3);
+
+  // The first night past: the next one carries the card.
+  const later = rq.buildDeck(payload, { decisions: [] }, { now: FUTURE + 2 * 86400000 });
+  assert.equal(later.cards.length, 1);
+  assert.equal(later.cards[0].id, 's1');
+  // Every night past: no card.
+  assert.equal(rq.buildDeck(payload, { decisions: [] }, { now: FUTURE + 30 * 86400000 }).cards.length, 0);
+
+  // A swipe keeps its kind in the store…
+  const rejected = rq.buildDecision({ key: card.key, kind: 'series-change', verdict: 'reject', snapshot: card.proposal, reason: { tags: [], text: 'the party really runs late', mode: 'never' } });
+  assert.equal(rejected.kind, 'series-change');
+  // …and silences the same change on the next run, whichever night carries it; the nights stay off the deck.
+  const next = rq.buildDeck(runPayload({ analyzedEvents: [seriesChangeNight(7), seriesChangeNight(14), seriesChangeNight(21)] }), { decisions: [rejected] }, { now: FUTURE - 86400000 });
+  assert.equal(next.cards.length, 0);
+  assert.equal(next.decided.length, 1);
+  assert.equal(next.decided[0].decision.verdict, 'reject');
+  // A different change for the same series is a new card.
+  const changed = [0, 7].map((days) => seriesChangeNight(days, { _seriesLevelChange: { ...seriesChangeNight(days)._seriesLevelChange, changes: { endDate: { from: '04:00', to: '23:00' } } } }));
+  const other = rq.buildDeck(runPayload({ analyzedEvents: changed }), { decisions: [rejected] }, { now: FUTURE - 86400000 });
+  assert.equal(other.cards.length, 1);
+  assert.equal(other.cards[0].prior.verdict, 'reject', 'with the earlier no pinned on it');
+
+  // An approval is an answer, not a write: it never waits for "Execute on phone".
+  const approved = rq.buildDecision({ key: card.key, kind: 'series-change', verdict: 'approve', snapshot: card.proposal });
+  const done = rq.buildDeck(payload, { decisions: [approved] }, { now: FUTURE - 86400000 });
+  assert.equal(done.cards.length, 0);
+  assert.equal(done.decided[0].pendingExecute, false);
+  assert.equal(done.decided[0].executed, null);
+});
