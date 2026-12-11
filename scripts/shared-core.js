@@ -9875,8 +9875,16 @@ Rules:
         if (fieldName === 'bar') {
             const cityBars = this.getCuratedCityBars(context && context.cityKey);
             if (cityBars) {
-                const curatedA = this.findCuratedBarByName(cityBars, valueA);
-                const curatedB = this.findCuratedBarByName(cityBars, valueB);
+                // The curated spelling itself first ("Rockbar" over the
+                // saved "Rockbar NYC", which the city rung would also
+                // answer); with neither side spelled that way, the side
+                // the city rung answers.
+                let curatedA = this.findCuratedBarByExactName(cityBars, valueA);
+                let curatedB = this.findCuratedBarByExactName(cityBars, valueB);
+                if (!curatedA && !curatedB) {
+                    curatedA = this.findCuratedBarByName(cityBars, valueA, context.cityKey);
+                    curatedB = this.findCuratedBarByName(cityBars, valueB, context.cityKey);
+                }
                 if (Boolean(curatedA) !== Boolean(curatedB)) {
                     const matched = curatedA || curatedB;
                     return {

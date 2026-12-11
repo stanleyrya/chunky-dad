@@ -36246,3 +36246,11 @@ test('new venue candidates: a name-only lookup and finished-only events are said
   assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ barSource: 'page-adjacent' })), false);
   assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ _geocodeQueryHadAddress: true })), false);
 });
+
+test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
+  const core = createCityNameCore();
+  const context = { cityKey: 'nyc' };
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Rockbar NYC', 'Rockbar', context), { winner: 'b', reason: 'matches curated bar data (Rockbar)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Eagle NYC', 'The Eagle', context), { winner: 'a', reason: 'matches curated bar data (Eagle NYC)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Some Loft', 'The Eagle', context), { winner: 'b', reason: 'matches curated bar data (Eagle NYC)' });
+});
