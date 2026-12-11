@@ -134,6 +134,12 @@ const NEW_VENUE_CANDIDATE_BAR_SOURCES = Object.freeze(['page-adjacent', 'venue-s
 // A pin this close to a curated bar's pin IS that bar's door (findCuratedBarByPlace):
 // an exact geocode of the same street address lands on the same placemark.
 const CURATED_BAR_SAME_PLACE_KM = 0.025;
+// Two pins this close are ONE place for every merge and every "did the pin
+// change" comparison: the same radius that already says "this pin is that
+// bar's door". Two geocoders (or a hand-typed pin and a curated one) never
+// agree to the last decimal — run 20261211-054609 raised ten override cards
+// for "Bears Are Animals" over a pin 0.9 m from the saved one.
+const SAME_PIN_KM = CURATED_BAR_SAME_PLACE_KM;
 // Consecutive connection-level failures on one host, with no success this run,
 // before the rest of that host's queue is skipped (see noteHostReachability).
 // Three is enough to tell "this host is down" from one flaky request.
@@ -4444,6 +4450,15 @@ class SharedCore {
         return 2 * earthRadiusKm * Math.asin(Math.min(1, Math.sqrt(h)));
     }
 
+    // Are two "lat, lng" strings the same place? Identical strings, or two
+    // pairs within SAME_PIN_KM of each other. False when either side is not
+    // a pair (a text location is compared as text by the caller).
+    isSamePin(valueA, valueB) {
+        if (typeof valueA === 'string' && typeof valueB === 'string' && valueA === valueB) return true;
+        const km = this.coordinatePairDistanceKm(valueA, valueB);
+        return km !== null && km <= SAME_PIN_KM;
+    }
+
     // Realm-independent "is this a Date". Scriptable loads every file through
     // its own importModule, so shared-core and the parsers/normalizers hold
     // DIFFERENT Date constructors: a Date built in ai-web-parser is
@@ -6607,11 +6622,114 @@ class SharedCore {
     // "the " is dropped on BOTH sides ("The Eagle" is the curated "Eagle" and
     // vice versa). Full-name equality only — never substring — so "Eagle"
     // can't claim "Eagle Bar" vs "Dallas Eagle" ambiguously within a city.
-    findCuratedBarByName(cityBars, value) {
+    //
+    // INSIDE A KNOWN CITY, THE CITY'S OWN NAME IS NOT PART OF A BAR'S NAME.
+    // Gathr's row said "The Eagle"; nyc curates "Eagle NYC". Whole-name
+    // equality missed it, a name-only map lookup then found a building
+    // called The Eagle in Brooklyn, and the deck proposed a second Eagle
+    // (run 20261211-054609; owner: "The eagle is in manhattan"). When the
+    // exact rung finds nothing and the city is known (cityKey, or cityBars
+    // IS one city's curated list), both sides are compared again with the
+    // city's own names set aside (cityBareBarNameKey — the city config's
+    // key, name, patterns and aliases; nothing listed here). Exactly one
+    // curated bar must answer: a bare name two curated bars share matches
+    // none, so two bars are never folded together.
+    findCuratedBarByName(cityBars, value, cityKey = null) {
+        const exact = this.findCuratedBarByExactName(cityBars, value);
+        if (exact) return exact;
+        if (!Array.isArray(cityBars) || cityBars.length === 0) return null;
+        const city = (typeof cityKey === 'string' && cityKey.trim()) ? cityKey.trim().toLowerCase() : this.getCityKeyOfCuratedBars(cityBars);
+        if (!city) return null;
+        const bare = this.cityBareBarNameKey(value, city);
+        if (!bare) return null;
+        const answers = cityBars.filter(bar => bar && typeof bar.name === 'string'
+            && this.cityBareBarNameKey(bar.name, city) === bare);
+        if (answers.length === 0) return null;
+        const logKey = `${city}|${bare}|${this.normalizeBarNameKey(value)}`;
+        if (!this._cityBareBarNameLogged) this._cityBareBarNameLogged = new Set();
+        const firstTime = !this._cityBareBarNameLogged.has(logKey);
+        this._cityBareBarNameLogged.add(logKey);
+        if (answers.length > 1) {
+            if (firstTime) console.log(`🏙️ BAR NAME: "${String(value).trim()}" could be ${answers.map(bar => `"${bar.name}"`).join(' or ')} in ${city} once the city's own name is set aside — matches none`);
+            return null;
+        }
+        if (firstTime) console.log(`🏙️ BAR NAME: "${String(value).trim()}" is ${city}'s curated "${answers[0].name}" — the same name once the city's own name is set aside`);
+        return answers[0];
+    }
+
+    // The whole-name rung alone (normalizeBarNameKey equality). The
+    // cross-city scan keeps to it: with the city unknown there is no city
+    // name to set aside.
+    findCuratedBarByExactName(cityBars, value) {
         const normalized = this.normalizeBarNameKey(value);
-        if (!normalized) return null;
+        if (!normalized || !Array.isArray(cityBars)) return null;
         return cityBars.find(bar => bar && typeof bar.name === 'string'
             && this.normalizeBarNameKey(bar.name) === normalized) || null;
+    }
+
+    // Which city's curated list is this array? (The very array this.bars
+    // holds — a copy or a hand-built list answers ''.)
+    getCityKeyOfCuratedBars(cityBars) {
+        if (!Array.isArray(cityBars) || !this.bars || typeof this.bars !== 'object') return '';
+        for (const key of Object.keys(this.bars)) {
+            if (this.bars[key] === cityBars) return String(key).trim().toLowerCase();
+        }
+        return '';
+    }
+
+    // The words a city config calls its own city: key, name, patterns,
+    // aliases — each as a word list, longest first.
+    getCityOwnNameWordLists(cityKey) {
+        const key = String(cityKey || '').trim().toLowerCase();
+        if (!key) return [];
+        if (!this._cityOwnNameWordLists) this._cityOwnNameWordLists = new Map();
+        if (this._cityOwnNameWordLists.has(key)) return this._cityOwnNameWordLists.get(key);
+        const cityData = this.cities && typeof this.cities === 'object' && this.cities[key] && typeof this.cities[key] === 'object'
+            ? this.cities[key] : {};
+        const names = [key, cityData.name]
+            .concat(Array.isArray(cityData.patterns) ? cityData.patterns : [])
+            .concat(Array.isArray(cityData.aliases) ? cityData.aliases : []);
+        const lists = [];
+        const seen = new Set();
+        for (const name of names) {
+            const words = SharedCore.barNameWords(name);
+            if (words.length === 0 || seen.has(words.join(' '))) continue;
+            seen.add(words.join(' '));
+            lists.push(words);
+        }
+        lists.sort((a, b) => b.length - a.length);
+        this._cityOwnNameWordLists.set(key, lists);
+        return lists;
+    }
+
+    // A name as lowercase words: accents folded, apostrophes and full stops
+    // closed up ("Ty's" → tys, "L.A." → la), everything else a word break.
+    static barNameWords(name) {
+        return String(name === null || name === undefined ? '' : name)
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/['’.]/g, '')
+            .split(/[^a-z0-9]+/)
+            .filter(Boolean);
+    }
+
+    // A bar name with the leading "the" and the city's own names removed,
+    // as one key ("The Eagle" and "Eagle NYC" are both "eagle" in nyc).
+    // '' when the city has no names on record or nothing is left (a bar
+    // called after its city keeps its whole name for the exact rung).
+    cityBareBarNameKey(name, cityKey) {
+        const cityNames = this.getCityOwnNameWordLists(cityKey);
+        if (cityNames.length === 0) return '';
+        let words = SharedCore.barNameWords(name);
+        if (words[0] === 'the') words = words.slice(1);
+        const kept = [];
+        for (let index = 0; index < words.length;) {
+            const cityName = cityNames.find(list => list.every((word, offset) => words[index + offset] === word));
+            if (cityName) { index += cityName.length; continue; }
+            kept.push(words[index]);
+            index += 1;
+        }
+        return kept.join('');
     }
 
     // The curated bar that STANDS at this place, whatever it is called: a
@@ -6666,7 +6784,7 @@ class SharedCore {
         for (const cityKey of Object.keys(this.bars)) {
             const cityBars = this.bars[cityKey];
             if (!Array.isArray(cityBars) || cityBars.length === 0) continue;
-            const curatedBar = this.findCuratedBarByName(cityBars, barName);
+            const curatedBar = this.findCuratedBarByExactName(cityBars, barName);
             if (curatedBar) matches.push({ city: cityKey, bar: curatedBar });
         }
         if (matches.length === 0) return null;
@@ -9757,8 +9875,16 @@ Rules:
         if (fieldName === 'bar') {
             const cityBars = this.getCuratedCityBars(context && context.cityKey);
             if (cityBars) {
-                const curatedA = this.findCuratedBarByName(cityBars, valueA);
-                const curatedB = this.findCuratedBarByName(cityBars, valueB);
+                // The curated spelling itself first ("Rockbar" over the
+                // saved "Rockbar NYC", which the city rung would also
+                // answer); with neither side spelled that way, the side
+                // the city rung answers.
+                let curatedA = this.findCuratedBarByExactName(cityBars, valueA);
+                let curatedB = this.findCuratedBarByExactName(cityBars, valueB);
+                if (!curatedA && !curatedB) {
+                    curatedA = this.findCuratedBarByName(cityBars, valueA, context.cityKey);
+                    curatedB = this.findCuratedBarByName(cityBars, valueB, context.cityKey);
+                }
                 if (Boolean(curatedA) !== Boolean(curatedB)) {
                     const matched = curatedA || curatedB;
                     return {
@@ -12228,8 +12354,14 @@ Rules:
     // events; timestamps/file I/O belong to the adapter.
     buildNewVenueCandidates(events, options = {}) {
         const runId = options && options.runId ? String(options.runId) : null;
+        const nowMs = options && Number.isFinite(options.now) ? options.now : Date.now();
         const byKey = new Map();
         const poiByKey = new Map();
+        // REPORT ONLY (see the two notes after the loop): per candidate, how
+        // many vouching events there were, how many of them found the place
+        // by searching the map for the bar's name alone, and how many are
+        // already over.
+        const weakByKey = new Map();
         for (const event of Array.isArray(events) ? events : []) {
             if (!this.isNewVenueCandidateEvent(event)) continue;
             const bar = event.bar.trim();
@@ -12289,6 +12421,12 @@ Rules:
                 candidate.address = address;
             }
             if (!candidate.signals.includes(barSource)) candidate.signals.push(barSource);
+            const weak = weakByKey.get(key) || { events: 0, selfFound: 0, over: 0 };
+            weak.events += 1;
+            if (SharedCore.isSelfFoundBarPlace(event)) weak.selfFound += 1;
+            const lastMs = this.toEpochMillis(event.endDate) !== null ? this.toEpochMillis(event.endDate) : this.toEpochMillis(event.startDate);
+            if (event._pastCreateWithheld || (lastMs !== null && lastMs < nowMs)) weak.over += 1;
+            weakByKey.set(key, weak);
             if (website && !candidate.website) candidate.website = website;
             if (instagram && !candidate.instagram) candidate.instagram = instagram;
             if (candidate.sourceEvents.length < NEW_VENUE_CANDIDATE_SOURCE_EVENT_CAP) {
@@ -12318,8 +12456,40 @@ Rules:
                 _geoPoiName: poi._geoPoiName,
                 _geoPoiBarMatch: poi._geoPoiBarMatch
             }, { cityKey: candidate.city });
+            // TWO WEAKNESSES, SHOWN, NOT YET ENFORCED. The Eagle card (run
+            // 20261211-054609) rested on one finished aggregator night whose
+            // place came from searching the map for "The Eagle": the map
+            // hit that supplied the address was then counted as the bar's
+            // corroboration, which is the lookup vouching for itself. Both
+            // shapes were asked for as removals. The replay over the owner's
+            // own bar decisions says no: 41 of the 57 bars he approved were
+            // found exactly this way, and 20 of the 57 were named only by
+            // nights already over. So the card says what it rests on, the
+            // log counts it, and nothing is withheld.
+            const weak = weakByKey.get(candidate.key);
+            if (weak && weak.events > 0 && weak.selfFound === weak.events) {
+                candidate.evidence.push('⚠️ place found by searching the map for the name alone — that match is the lookup itself, not a second witness');
+                console.log(`🪞 NEW VENUE (report only): "${candidate.name}" (${candidate.city}) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration`);
+            }
+            if (weak && weak.events > 0 && weak.over === weak.events) {
+                candidate.evidence.push('⚠️ named only by events that are already over');
+                console.log(`⌛ NEW VENUE (report only): "${candidate.name}" (${candidate.city}) is named only by events that are already over`);
+            }
         }
         return Array.from(byKey.values());
+    }
+
+    // Did the bar's place come from searching the map for the bar's NAME?
+    // The pin's query carried no address (_geocodeQueryHadAddress false, the
+    // normalizer's own stamp), the address on the record is the one that
+    // hit supplied (addressSource geo-poi) and the bar's only corroboration
+    // is that same hit (barSource geo-poi).
+    static isSelfFoundBarPlace(event) {
+        if (!event || typeof event !== 'object') return false;
+        const stamp = (value) => (typeof value === 'string' ? value.trim() : '');
+        return event._geocodeQueryHadAddress === false
+            && stamp(event.barSource) === 'geo-poi'
+            && (stamp(event.addressSource) === 'geo-poi' || !stamp(event.address));
     }
 
     // Prefer a mixed-case observation of the venue name over an ALL-CAPS or
@@ -23587,8 +23757,33 @@ Rules:
                 // (an empty or text scrape must not wipe them); when neither side is
                 // coordinates, fall through to the configured merge strategy
                 // (clobber semantics today).
+                // An aggregator never moves a saved pin, whatever the address
+                // says (see "Aggregators are for DISCOVERY"). The generic
+                // aggregator rule further down never saw this field: the
+                // both-coordinates case below defers to STEP 3c, where a
+                // saved event with no address on record let the scraped pin
+                // win — Gathr's copy moved the hand-set pin of the weekly
+                // "Bears Are Animals" on ten nights (run 20261211-054609).
+                if (scrapedIsAggregator && !this.isEmptyArbitrationValue(calendarValue)) {
+                    mergedObject[fieldName] = calendarValue;
+                    if (!this.isEmptyArbitrationValue(scraperValue) && scraperValue !== calendarValue
+                        && !this.isSamePin(scraperValue, calendarValue)) {
+                        aggregatorKeptFields.push(fieldName);
+                    }
+                    continue;
+                }
                 if (this.isCoordinatePair(scraperValue)) {
                     if (this.isCoordinatePair(calendarValue)) {
+                        // Two pins within SAME_PIN_KM are the same place: the
+                        // saved one stays to the last decimal, whoever the
+                        // source is and whatever the address did, so no card
+                        // and no write comes from geocoder jitter.
+                        if (scraperValue !== calendarValue && this.isSamePin(scraperValue, calendarValue)) {
+                            mergedObject[fieldName] = calendarValue;
+                            const jitterMeters = Math.round(this.coordinatePairDistanceKm(scraperValue, calendarValue) * 1000);
+                            console.log(`📍🤏 MERGE: "${mergeTitle}" scraped pin is ${jitterMeters} m from the saved one — the same place, saved pin kept`);
+                            continue;
+                        }
                         // Both sides are coordinates: whether the fresh geocode may
                         // replace the stored pin depends on whether this event's
                         // ADDRESS actually changed this run — and the address may
@@ -24204,7 +24399,15 @@ Rules:
                 ? calendarObject.gmaps
                 : (scraperHasGmaps ? scraperObject.gmaps : '');
             let regeneratedFromMergedFacts = false;
-            if ((calendarHasGmaps || scraperHasGmaps) && (finalBar || finalAddressForGmaps)) {
+            // An aggregator never rewrites a saved maps link either: the
+            // address blank it filled must not rebuild the link the saved
+            // event already carries (the same ten nights, same run).
+            const aggregatorKeepsSavedGmaps = scrapedIsAggregator && calendarHasGmaps;
+            if (aggregatorKeepsSavedGmaps && !aggregatorKeptFields.includes('gmaps')
+                && scraperHasGmaps && String(scraperObject.gmaps).trim() !== String(calendarObject.gmaps).trim()) {
+                console.log(`🧭 AGGREGATOR: "${mergeTitle}" — the saved event keeps gmaps; an aggregator only fills blanks`);
+            }
+            if (!aggregatorKeepsSavedGmaps && (calendarHasGmaps || scraperHasGmaps) && (finalBar || finalAddressForGmaps)) {
                 const regenerated = SharedCore.generateGoogleMapsUrl({
                     coordinates: null,
                     placeId: null,
@@ -24552,7 +24755,9 @@ Rules:
         // when its instants did not move. Not an owner-review field — it
         // rides with the dates or, alone, as housekeeping.
         if (SharedCore.isWholeDayEvent(finalEvent) !== (existingEvent.isAllDay === true)) changes.push('allDay');
-        if (finalEvent.location !== existingEvent.location) changes.push('location');
+        // Two pins within SAME_PIN_KM are one place (isSamePin): not a change.
+        if (finalEvent.location !== existingEvent.location
+            && !this.isSamePin(finalEvent.location, existingEvent.location)) changes.push('location');
         // url is an output view of website (one logical field): compare the
         // canonical merged website against the calendar's canonical website
         // (which already folds in a real native url when the notes had none).

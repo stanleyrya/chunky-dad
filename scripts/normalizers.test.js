@@ -5192,3 +5192,33 @@ test('city words: a city word in a venue\'s name is part of the name when the re
   captureConsoleLog(() => { normalizer.normalize(noHome); });
   assert.equal(noHome.city, 'hong-kong');
 });
+
+// Run 20261211-054609: Gathr's "The Eagle" (no address) missed nyc's curated
+// "Eagle NYC", went on to a name-only map lookup and was pinned in Brooklyn.
+test('BarDataNormalizer: inside its city a bare bar name takes the one curated bar that carries the city\'s name', () => {
+  const bars = {
+    nyc: [
+      { name: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306' },
+      { name: 'Rockbar', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7327, -74.0098' }
+    ],
+    seattle: [
+      { name: 'Seattle Eagle', address: '314 E Pike St, Seattle, WA', coordinates: '47.6141, -122.3274' },
+      { name: 'Eagle Lynnwood', address: '1 Main St, Lynnwood, WA', coordinates: '47.8209, -122.3151' }
+    ]
+  };
+  const core = new SharedCore({
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc', 'manhattan', 'brooklyn'] },
+    seattle: { timezone: 'America/Los_Angeles', patterns: ['seattle', 'lynnwood'] }
+  }, { eventSchema: EventSchema, bars });
+  const normalizer = new BarDataNormalizer(core);
+  const event = { title: 'Bear Happy Hour', city: 'nyc', bar: 'The Eagle' };
+  normalizer.normalize(event);
+  assert.equal(event.address, '554 W 28th St, New York, NY 10001');
+  assert.equal(event.location, '40.751694, -74.004306');
+  assert.equal(event.pinSource, 'curated');
+  // Two curated bars share the bare name: neither is taken.
+  const twoEagles = { title: 'Bear Happy Hour', city: 'seattle', bar: 'The Eagle' };
+  normalizer.normalize(twoEagles);
+  assert.equal(twoEagles.address, undefined);
+  assert.equal(twoEagles.location, undefined);
+});

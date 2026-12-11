@@ -3929,9 +3929,10 @@ test('unchanged address keeps the calendar pin; a divergent fresh geocode is fla
   const adapter = buildArbitrationAdapter({});
 
   // Geocode jitter (well under the 0.4km threshold): pin kept, logged, but not flagged
+  // (70 m: outside the same-pin radius, whose own rung and log line are tested apart).
   const near = await capturePinMerge(core,
     buildPinExisting(),
-    buildPinScraped({ location: '32.8106, -96.8110709' }),
+    buildPinScraped({ location: '32.81117, -96.8110709' }),
     { httpAdapter: adapter });
   assert.equal(near.finalEvent.location, '32.810535, -96.8110709', 'the calendar pin must survive geocode jitter');
   assert.ok(near.logLines.includes('📍 MERGE: "FURBALL" location kept calendar pin (address unchanged)'),
@@ -36216,4 +36217,191 @@ test('venue statements: the venue-other-night stamp rides across the calendar me
   assert.equal(copy._aggregatorUnbackedWithheld.noCard, undefined, 'the parsed record is not rewritten');
   assert.equal(core.isOwnerReviewCandidate(merged), false);
   assert.deepEqual(SharedCore.filterEventsForExecution([merged]), [], 'and it writes nothing');
+});
+
+// ---------------------------------------------------------------------------
+// Place rules (fix wave 2026-12-11): an aggregator never moves a saved pin,
+// two pins a few metres apart are one place, and a bar name is compared
+// inside its city with the city's own names set aside.
+// ---------------------------------------------------------------------------
+
+// The saved weekly "Bears Are Animals" night (hand-made: a pin and a maps
+// link, no address on record) against a scraped copy with the curated pin.
+function buildSeriesNightPair(core, scrapedOverrides = {}) {
+  const start = new Date('2027-01-08T00:00:00.000Z');
+  const scraped = {
+    title: 'Bears Are Animals', startDate: start, endDate: null, source: 'ai-web', city: 'nyc',
+    bar: 'Animal', address: '307 Meeker Ave, Brooklyn, NY 11211', location: '40.7173904, -73.9493112',
+    gmaps: 'https://www.google.com/maps/search/?api=1&query=Animal%2C%20307%20Meeker%20Ave',
+    cover: 'Free',
+    _parserConfig: { name: 'Gathr', siteRole: 'aggregator', urls: ['https://gathrparty.com/'] },
+    _fieldPriorities: core.getResolvedFieldPriorities({}),
+    ...scrapedOverrides
+  };
+  const existing = {
+    title: 'Bears Are Animals', startDate: start, endDate: new Date('2027-01-08T03:00:00.000Z'),
+    location: '40.71739735291992, -73.94930680925715', url: '',
+    notes: ['bar: Animal', 'website: https://animal.nyc', 'gmaps: https://maps.app.goo.gl/ownersOwnLink', 'timezone: America/New_York'].join('\n')
+  };
+  return { scraped, existing };
+}
+
+async function mergeSeriesNight(core, scrapedOverrides) {
+  const { scraped, existing } = buildSeriesNightPair(core, scrapedOverrides);
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let merged;
+  try { merged = await core.createFinalEventObject(existing, scraped, { httpAdapter: buildArbitrationAdapter({}) }); } finally { restore(); }
+  return { merged, existing, lines };
+}
+
+test('calendar merge: an aggregator never moves a saved pin or rebuilds a saved maps link (Bears Are Animals)', async () => {
+  const core = createCore();
+  const near = await mergeSeriesNight(core, {});
+  assert.equal(near.merged.location, near.existing.location, 'the saved pin stays to the last decimal');
+  assert.equal(near.merged.gmaps, 'https://maps.app.goo.gl/ownersOwnLink', 'the saved maps link stays');
+  assert.equal(near.merged.address, '307 Meeker Ave, Brooklyn, NY 11211', 'a blank is still filled');
+  assert.ok(!near.merged._changes.includes('location'), `no pin change: ${JSON.stringify(near.merged._changes)}`);
+  assert.ok(!near.lines.some(line => /clobbered .*(location|gmaps)/.test(line)), JSON.stringify(near.lines.filter(l => l.includes('clobbered'))));
+  // A pin two kilometres off is a real disagreement: still the saved one, and the log says who kept it.
+  const far = await mergeSeriesNight(core, { location: '40.7350000, -73.9493112' });
+  assert.equal(far.merged.location, far.existing.location);
+  assert.ok(far.lines.some(line => line.startsWith('🧭 AGGREGATOR:') && line.includes('location')), JSON.stringify(far.lines.filter(l => l.includes('AGGREGATOR'))));
+});
+
+test('calendar merge: two pins a few metres apart are one place for any source; a real move still moves', async () => {
+  const core = createCore();
+  const firstParty = { _parserConfig: { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] } };
+  const jitter = await mergeSeriesNight(core, firstParty);
+  assert.equal(jitter.merged.location, jitter.existing.location, 'sub-building jitter keeps the saved pin');
+  assert.ok(jitter.lines.includes('📍🤏 MERGE: "Bears Are Animals" scraped pin is 1 m from the saved one — the same place, saved pin kept'),
+    JSON.stringify(jitter.lines.filter(l => l.includes('📍'))));
+  assert.ok(!jitter.merged._changes.includes('location'));
+  // No address on record and a pin 2 km away: the fresh pin wins, as before.
+  const moved = await mergeSeriesNight(core, { ...firstParty, location: '40.7350000, -73.9493112' });
+  assert.equal(moved.merged.location, '40.7350000, -73.9493112');
+  assert.ok(moved.merged._changes.includes('location'));
+});
+
+test('isSamePin / computeCalendarWriteChanges: the same-place radius, never text', () => {
+  const core = createCore();
+  assert.equal(core.isSamePin('40.71739735291992, -73.94930680925715', '40.7173904, -73.9493112'), true, '0.9 m');
+  assert.equal(core.isSamePin('40.7173904, -73.9493112', '40.7173904, -73.9493112'), true);
+  assert.equal(core.isSamePin('40.7173904, -73.9493112', '40.7177000, -73.9493112'), false, '34 m is another door');
+  assert.equal(core.isSamePin('Animal, Brooklyn', '40.7173904, -73.9493112'), false, 'text is not a pin');
+  assert.equal(core.isSamePin('', ''), true);
+  const saved = { title: 'T', startDate: new Date('2027-01-08T00:00:00Z'), endDate: new Date('2027-01-08T03:00:00Z'), location: '40.71739735291992, -73.94930680925715', notes: 'n', isAllDay: false };
+  const same = { ...saved, location: '40.7173904, -73.9493112', url: '' };
+  assert.deepEqual(core.computeCalendarWriteChanges(same, saved, { website: '' }), []);
+  assert.deepEqual(core.computeCalendarWriteChanges({ ...same, location: '40.7350000, -73.9493112' }, saved, { website: '' }), ['location']);
+});
+
+const CITY_NAME_BARS = {
+  nyc: [
+    { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306' },
+    { name: 'Rockbar', city: 'nyc', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7327, -74.0098' },
+    { name: 'Bareburger', city: 'nyc', address: '2233 Broadway, New York', coordinates: '40.7853, -73.9790' },
+    { name: "Bareburger Hell's Kitchen", city: 'nyc', address: '366 W 46th St, New York', coordinates: '40.7605, -73.9900' }
+  ],
+  seattle: [
+    { name: 'Seattle Eagle', city: 'seattle', address: '314 E Pike St, Seattle, WA', coordinates: '47.6141, -122.3274' },
+    { name: 'Eagle Lynnwood', city: 'seattle', address: '1 Main St, Lynnwood, WA', coordinates: '47.8209, -122.3151' }
+  ],
+  phoenix: [
+    { name: 'Phoenix', city: 'phoenix', address: '1 Central Ave, Phoenix, AZ', coordinates: '33.4484, -112.0740' }
+  ]
+};
+
+function createCityNameCore() {
+  return new SharedCore({
+    nyc: { timezone: 'America/New_York', calendar: 'chunky-dad-nyc', patterns: ['new york', 'nyc', 'manhattan', 'brooklyn'] },
+    seattle: { timezone: 'America/Los_Angeles', calendar: 'chunky-dad-seattle', patterns: ['seattle', 'lynnwood'] },
+    phoenix: { timezone: 'America/Phoenix', calendar: 'chunky-dad-phoenix', patterns: ['phoenix'] }
+  }, { eventSchema: EventSchema, bars: CITY_NAME_BARS });
+}
+
+test('findCuratedBarByName: inside its city a bar answers without the city\'s own name', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  try {
+    const nyc = core.getCuratedCityBars('nyc');
+    assert.equal(core.findCuratedBarByName(nyc, 'The Eagle').name, 'Eagle NYC');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle').name, 'Eagle NYC');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle New York').name, 'Eagle NYC', 'a two-word city name');
+    assert.equal(core.findCuratedBarByName(nyc, 'ROCKBAR NYC').name, 'Rockbar');
+    assert.equal(core.findCuratedBarByName(nyc, 'Bareburger').name, 'Bareburger', 'the exact rung still answers first');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle Bar'), null, 'never a substring');
+    assert.equal(core.findCuratedBarByName(nyc, 'Seattle Eagle'), null, 'another city\'s name is part of the name');
+    assert.equal(core.findCuratedBarByName(nyc, 'NYC'), null, 'nothing left is no name');
+    // Two curated bars share the bare name: it matches none.
+    const seattle = core.getCuratedCityBars('seattle');
+    assert.equal(core.findCuratedBarByName(seattle, 'The Eagle'), null);
+    assert.equal(core.findCuratedBarByName(seattle, 'Seattle Eagle').name, 'Seattle Eagle');
+    // A bar called after its city keeps its name.
+    assert.equal(core.findCuratedBarByName(core.getCuratedCityBars('phoenix'), 'Phoenix').name, 'Phoenix');
+    // A list that is not a city's own (a copy) stays on the exact rung unless the city is named.
+    assert.equal(core.findCuratedBarByName(nyc.slice(), 'The Eagle'), null);
+    assert.equal(core.findCuratedBarByName(nyc.slice(), 'The Eagle', 'nyc').name, 'Eagle NYC');
+  } finally { restore(); }
+  assert.equal(lines.filter(line => line === '🏙️ BAR NAME: "The Eagle" is nyc\'s curated "Eagle NYC" — the same name once the city\'s own name is set aside').length, 1, 'said once');
+  assert.ok(lines.includes('🏙️ BAR NAME: "The Eagle" could be "Seattle Eagle" or "Eagle Lynnwood" in seattle once the city\'s own name is set aside — matches none'), JSON.stringify(lines));
+});
+
+test('findCuratedBarCityByName keeps to whole names: an unknown city has no name to set aside', () => {
+  const core = createCityNameCore();
+  assert.equal(core.findCuratedBarCityByName('The Eagle'), null);
+  assert.equal(core.findCuratedBarCityByName('Rockbar').city, 'nyc');
+});
+
+function buildNameOnlyBarEvent(overrides = {}) {
+  return {
+    title: 'Bear Happy Hour', startDate: new Date('2026-11-27T23:00:00.000Z'), city: 'nyc',
+    bar: 'The Eagle', barSource: 'geo-poi', address: '86 Fleet Place, New York, New York', addressSource: 'geo-poi',
+    location: '40.6931826, -73.9821513', pinSource: 'geocoded-exact',
+    _geocodeQuery: 'The Eagle, new york', _geocodeQueryHadAddress: false, _geoPoiName: 'The Eagle', _geoPoiBarMatch: true,
+    ...overrides
+  };
+}
+
+test('new venue candidates: a bare name the city already curates raises no card (The Eagle, nyc)', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let candidates;
+  try { candidates = core.buildNewVenueCandidates([buildNameOnlyBarEvent()], { now: Date.parse('2026-12-11T10:00:00Z') }); } finally { restore(); }
+  assert.deepEqual(candidates, []);
+});
+
+test('new venue candidates: a name-only lookup and finished-only events are said on the card, not withheld', () => {
+  const core = createCityNameCore();
+  const now = Date.parse('2026-12-11T10:00:00Z');
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let weak, strong;
+  try {
+    weak = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge' })], { now });
+    strong = core.buildNewVenueCandidates([
+      buildNameOnlyBarEvent({ bar: 'Parkside Lounge' }),
+      buildNameOnlyBarEvent({ bar: 'Parkside Lounge', startDate: new Date('2027-01-15T23:00:00.000Z'), address: '317 E Houston St, New York, NY 10002', addressSource: 'page', _geocodeQueryHadAddress: true })
+    ], { now });
+  } finally { restore(); }
+  assert.equal(weak.length, 1, 'report only: the card is still raised');
+  assert.ok(weak[0].evidence.some(line => line.includes('searching the map for the name alone')), JSON.stringify(weak[0].evidence));
+  assert.ok(weak[0].evidence.includes('⚠️ named only by events that are already over'));
+  assert.ok(lines.includes('🪞 NEW VENUE (report only): "Parkside Lounge" (nyc) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration'));
+  assert.ok(lines.includes('⌛ NEW VENUE (report only): "Parkside Lounge" (nyc) is named only by events that are already over'));
+  assert.equal(strong.length, 1);
+  assert.ok(!strong[0].evidence.some(line => line.includes('name alone') || line.includes('already over')), JSON.stringify(strong[0].evidence));
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent()), true);
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ barSource: 'page-adjacent' })), false);
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ _geocodeQueryHadAddress: true })), false);
+});
+
+test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
+  const core = createCityNameCore();
+  const context = { cityKey: 'nyc' };
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Rockbar NYC', 'Rockbar', context), { winner: 'b', reason: 'matches curated bar data (Rockbar)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Eagle NYC', 'The Eagle', context), { winner: 'a', reason: 'matches curated bar data (Eagle NYC)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Some Loft', 'The Eagle', context), { winner: 'b', reason: 'matches curated bar data (Eagle NYC)' });
 });
