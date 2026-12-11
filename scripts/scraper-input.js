@@ -162,32 +162,6 @@ const scraperConfig = {
       },
     },
     {
-      name: "The Stonewall Inn",
-      // 53 Christopher St. Squarespace, but NOT an events collection: the
-      // home page shows two gallery summaries ("Featured" weekly nights and
-      // "Upcoming Special Events!") whose captions are hand-typed — "FRI DEC
-      // 11 / 10PM / Danny J Presents / THICC / 2nd flr/$5". No structured
-      // dates and no ?format=json twin to read (the page carries no
-      // collection-type-events marker, so the Squarespace door stays shut;
-      // the site's robots.txt disallows that twin anyway). The cards are read
-      // as text. Thicc (the bear party upstairs) is one caption among drag
-      // shows and dance nights. Traps: captions state weekday + month + day
-      // and never a year; the weekly cards ("MONDAY NIGHTS", "FRIDAYS 10PM")
-      // are undated cadence blurbs; each card's "Read more" opens a gallery
-      // item page that repeats the caption, so nothing is followed.
-      // robots.txt (read 2026-12-10): `User-agent: *` Allow: / with the
-      // content signal "search=yes,ai-train=no,use=reference" — this reads
-      // event listings for a calendar that links back and trains nothing.
-      // The host answers on the bare domain (www redirects to it).
-      urls: ["https://thestonewallinnnyc.com/"],
-      alwaysBear: false,
-      siteRole: "venue",
-      urlDiscoveryDepth: 0,
-      metadata: {
-        website: { value: "https://thestonewallinnnyc.com" },
-      },
-    },
-    {
       name: "Red Eye NY",
       // 355 W 41st St, Hell's Kitchen. The room Goldiloxx and the Bear It
       // zine parties book; before this the venue was read only through the
