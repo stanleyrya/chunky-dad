@@ -1,8 +1,10 @@
 // Replay a bear-check rule: repo A (base checkout) vs repo B (the branch) over the last N saved runs.
 // Stage 1 (no AI): every kept + dropped record; the keyword tier and the poster-at-a-bear-bar rule on both.
+// A record the saved run kept with a plain "unsure" flag is a candidate too (the unsure-with-nothing-in-hand rule).
 // Stage 2 (AI answer cache, then the live local model): the full decision, with the owner's verdict
 // store, for every record stage 1 says differs. Reads the runs; writes only under <outDir>
-// (kw-rows.json = one row per distinct record with both decisions, fresh-answers.ndjson = new AI answers).
+// (kw-rows.json = one row per distinct record with both decisions and both fates — keep, flag, drop or hold —
+// fresh-answers.ndjson = new AI answers).
 //   CHUNKY_SHARED_STORAGE_DIR=<data clone> node replay-bear-tier.js <repoA> <repoB> <outDir> [N]
 // Run it behind an offline preload (see the skill): only the local AI servers may be reached.
 const fs = require('fs'); const path = require('path');
@@ -63,7 +65,7 @@ const log = console.log;
         const groups = new Map(); const group = (name) => { if (!groups.has(name)) groups.set(name, []); return groups.get(name); };
         const byHost = new Map();
         for (const result of run.parserResults || []) {
-            for (const event of result.events || []) if (parserConfigs.has(result.name)) group(result.name).push({ was: 'kept', wasSource: event.bearSource || '', event: strip(event) });
+            for (const event of result.events || []) if (parserConfigs.has(result.name)) group(result.name).push({ was: 'kept', wasSource: event.bearSource || (event.bearReview ? `flag: ${event.bearReview}` : ''), unsureFlag: /^unsure — ai:/.test(event.bearReview || ''), event: strip(event) });
             for (const url of (result.config && result.config.urls) || []) { const host = hostOf(typeof url === 'string' ? url : url && url.url); if (!host) continue; if (!byHost.has(host)) byHost.set(host, []); if (!byHost.get(host).includes(result.name)) byHost.get(host).push(result.name); }
         }
         for (const dropped of run.bearDroppedEvents || []) {
@@ -84,7 +86,7 @@ const log = console.log;
                 const text = (e) => `${e.title || ''} ${(e._statedTitles || []).join(' ')} ${e.description || ''} ${e.bar || ''}`;
                 const a = stage1(cores.A, per.A[i], cores.A.matchBearKeywords(text(per.A[i])));
                 const b = stage1(cores.B, per.B[i], cores.B.matchBearKeywords(text(per.B[i])));
-                if (a === b) return;
+                if (a === b && !member.unsureFlag) return;
                 tally.stage1Differs += 1;
                 const e = member.event; const k = `${name}|${e.title}|${e.bar}|${e.image || ''}|${String(e.description || '').slice(0, 80)}`;
                 if (!candidates.has(k)) candidates.set(k, { parser: name, was: {}, runs: 0, last: file.slice(0, 15), stage1: { A: a, B: b }, flyer: cores.B.getFlyerTextEvidence(per.B[i]), events: {} });
@@ -106,7 +108,12 @@ const log = console.log;
             const lines = []; console.log = (...args) => { const line = args.join(' '); if (/NAME, NOT NIGHT|POSTER AT A BEAR BAR|🤝/.test(line)) lines.push(line); };
             let d; try { d = await core.computeBearCheckDecision(event, parserConfigs.get(c.parser), adapter); } catch (error) { d = { result: 'error', provenance: String(error && error.message) }; }
             console.log = log;
-            row[arm] = { result: d.result, provenance: String(d.provenance || '').slice(0, 260), tags: (d.tags || []).join(','), manual: d.manualStore === true || undefined, lines };
+            // What filterBearEvents does with the decision (twin rescue aside).
+            const config = parserConfigs.get(c.parser); const trusted = core.getEventBearTrust(event, config).trusted;
+            const fate = d.result === 'bear' || d.result === 'tagged' ? 'keep' : d.result === 'maybe' ? 'hold'
+                : (d.result === 'not_bear' && (!trusted || d.manualStore === true)) || core.isAggregatorShrug(d, trusted, config)
+                    || (typeof core.isEmptyHandedUnsure === 'function' && core.isEmptyHandedUnsure(d, event, config)) ? 'drop' : 'flag';
+            row[arm] = { fate, result: d.result, provenance: String(d.provenance || '').slice(0, 260), tags: (d.tags || []).join(','), manual: d.manualStore === true || undefined, lines };
         }
         rows.push(row); done += 1;
         if (done % 10 === 0) { log(`${new Date().toISOString().slice(11, 19)} ${done}/${candidates.size} hits ${stats.hit} live ${stats.live}`); fs.writeFileSync(path.join(OUT, 'kw-rows.json'), JSON.stringify({ tally, rows }, null, 1)); }
