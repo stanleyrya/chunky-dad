@@ -21,8 +21,8 @@
     "atlanta": {
       "name": "Atlanta",
       "status": "success",
-      "dataLength": 12074,
-      "eventCount": 9
+      "dataLength": 13794,
+      "eventCount": 10
     },
     "austin": {
       "name": "Austin",
@@ -87,8 +87,8 @@
     "chicago": {
       "name": "Chicago",
       "status": "success",
-      "dataLength": 125674,
-      "eventCount": 90
+      "dataLength": 127177,
+      "eventCount": 91
     },
     "cologne": {
       "name": "Cologne",
@@ -111,8 +111,8 @@
     "denver": {
       "name": "Denver",
       "status": "success",
-      "dataLength": 9781,
-      "eventCount": 8
+      "dataLength": 11575,
+      "eventCount": 9
     },
     "dublin": {
       "name": "Dublin",
@@ -141,8 +141,8 @@
     "fort-lauderdale": {
       "name": "Fort Lauderdale",
       "status": "success",
-      "dataLength": 65965,
-      "eventCount": 54
+      "dataLength": 73261,
+      "eventCount": 60
     },
     "gettysburg": {
       "name": "Gettysburg",
@@ -183,8 +183,8 @@
     "la": {
       "name": "Los Angeles",
       "status": "success",
-      "dataLength": 169568,
-      "eventCount": 141
+      "dataLength": 177952,
+      "eventCount": 148
     },
     "leipzig": {
       "name": "Leipzig",
@@ -249,8 +249,8 @@
     "nyc": {
       "name": "New York",
       "status": "success",
-      "dataLength": 292359,
-      "eventCount": 247
+      "dataLength": 331611,
+      "eventCount": 283
     },
     "orlando": {
       "name": "Orlando",
@@ -309,8 +309,8 @@
     "portland": {
       "name": "Portland",
       "status": "success",
-      "dataLength": 47487,
-      "eventCount": 33
+      "dataLength": 50272,
+      "eventCount": 35
     },
     "prague": {
       "name": "Prague",
@@ -321,8 +321,8 @@
     "ptown": {
       "name": "Provincetown",
       "status": "success",
-      "dataLength": 181583,
-      "eventCount": 134
+      "dataLength": 77694,
+      "eventCount": 58
     },
     "pv": {
       "name": "Puerto Vallarta",
@@ -369,8 +369,8 @@
     "sf": {
       "name": "San Francisco",
       "status": "success",
-      "dataLength": 88433,
-      "eventCount": 66
+      "dataLength": 93391,
+      "eventCount": 70
     },
     "singapore": {
       "name": "Singapore",
@@ -405,8 +405,8 @@
     "toronto": {
       "name": "Toronto",
       "status": "success",
-      "dataLength": 27834,
-      "eventCount": 24
+      "dataLength": 31389,
+      "eventCount": 27
     },
     "torremolinos": {
       "name": "Torremolinos",

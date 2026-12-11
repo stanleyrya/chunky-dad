@@ -5,6 +5,73 @@
   },
   "events": [
     {
+      "name": "BEARRACUDA: Denver NYE",
+      "day": "Thursday",
+      "time": "9PM-2AM",
+      "eventType": "routine",
+      "recurring": false,
+      "coordinates": {
+        "lat": 39.7526699,
+        "lng": -104.991983
+      },
+      "startDate": "2026-12-31T21:00:00",
+      "endDate": "2027-01-01T02:00:00",
+      "unprocessedDescription": "description: New Year's Eve with Midnight Countdown\nbar: Ophel\ria's\naddress: 1215 20th Street, Denver, Colorado, 80202\ntimezone: America/Denver\nticketUrl: https://www.ticketmaster.com/event/1E0065557CDF2341\nfacebook: https://www.facebook.com/bearracuda/\nimage: https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg\nimageVertical: https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg\nwebsite: https://bearracuda.com/events/denver2027/\nshortName: DENVER NYE\ninstagram: https://www.instagram.com/bearracuda\nfavicon: https://bearracuda.com/\nkey: bearracuda-denver-nye|2027-01-01|ophelia's\nbearSource: keyword\npinSource: curated\naddressSource: curated\nimageSource: og-image\nbarSource: curated\ngmaps: https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202",
+      "startTimezone": null,
+      "endTimezone": null,
+      "calendarTimezone": "America/Denver",
+      "wasUTC": true,
+      "sourceUid": "E6257DDD-6D68-480F-B6D4-F7646FEB32D7",
+      "uid": "E6257DDD-6D68-480F-B6D4-F7646FEB32D7",
+      "recurrenceId": null,
+      "recurrenceIdTimezone": null,
+      "sequence": 0,
+      "overrideIdentityType": null,
+      "bar": "Ophelia's",
+      "image": "https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg",
+      "imageVertical": "https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg",
+      "favicon": "https://bearracuda.com/",
+      "tea": "New Year's Eve with Midnight Countdown",
+      "cadence": null,
+      "address": "1215 20th Street, Denver, Colorado, 80202",
+      "website": "https://bearracuda.com/events/denver2027/",
+      "instagram": "https://www.instagram.com/bearracuda",
+      "facebook": "https://www.facebook.com/bearracuda/",
+      "gmaps": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202",
+      "ticketUrl": "https://www.ticketmaster.com/event/1E0065557CDF2341",
+      "shortName": "DENVER NYE",
+      "bearReview": null,
+      "tags": [],
+      "links": [
+        {
+          "type": "website",
+          "url": "https://bearracuda.com/events/denver2027/",
+          "label": "🌐 Website"
+        },
+        {
+          "type": "instagram",
+          "url": "https://www.instagram.com/bearracuda",
+          "label": "📷 Instagram"
+        },
+        {
+          "type": "facebook",
+          "url": "https://www.facebook.com/bearracuda/",
+          "label": "📘 Facebook"
+        },
+        {
+          "type": "gmaps",
+          "url": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202",
+          "label": "🗺️ Google Maps"
+        },
+        {
+          "type": "tickets",
+          "url": "https://www.ticketmaster.com/event/1E0065557CDF2341",
+          "label": "🎫 Tickets"
+        }
+      ],
+      "slug": "bearracuda-denver-nye-1c1dda6b"
+    },
+    {
       "name": "MEGAWOOF",
       "day": "Saturday",
       "time": "9PM-4:30AM",
@@ -59,45 +126,113 @@
       "slug": "megawoof-37fcce1a"
     },
     {
-      "name": "Bearracuda",
+      "name": "TWISTED BEAR DENVER - MERRY THICKMAS!",
       "day": "Saturday",
       "time": "9PM-2AM",
       "eventType": "routine",
       "recurring": false,
       "coordinates": {
-        "lat": 39.7533366,
-        "lng": -104.995064
+        "lat": 39.7239635,
+        "lng": -104.9987601
       },
-      "startDate": "2025-09-06T21:00:00",
-      "endDate": "2025-09-07T02:00:00",
-      "unprocessedDescription": "description: 16 YEAR ANNIVERSARY\nDoors Open at 9\\:00 pm - Par\rty Goes Until 2\\:00 am\nbar: Summit\naddress: 1902 Blake St, Denver, CO 80202\ntimezone: America/Denver\nurl: https://bearracuda.com/events/denverpride/\nimage: https://bearracuda.com/wp-content/uploads/2025/01/den16web.jpg\nfacebook: https://www.facebook.com/events/747044714674555\nticketUrl: https://www.ticketmaster.com/event/1E0062E79CD214B2\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\ngmaps: https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202\nkey: bearracuda-2025-09-07-denver\npinSource: geocoded-exact",
+      "startDate": "2026-12-19T21:00:00",
+      "endDate": "2026-12-20T02:00:00",
+      "unprocessedDescription": "description: TWISTED BEAR is excited to be returning to The Mil\re High City on December 19th for a Christmas Special!!\nbar: Trade\naddress: 475 Santa Fe Drive, Denver, CO 80204\nticketUrl: https://www.eventbrite.com/e/twisted-bear-denver-merry-thickmas-tickets-2004925322611\nimage: https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1198216322%2F1088207912863%2F1%2Foriginal.20261118-034143?crop=focalpoint&fit=crop&w=640&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=a05339b340b4089fd641062e0bc07cbd\ncover: $12.51-$17.85\ntimezone: America/Denver\nimageHorizontal: https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1198216322%2F1088207912863%2F1%2Foriginal.20261118-034143?crop=focalpoint&fit=crop&w=640&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=a05339b340b4089fd641062e0bc07cbd\naddressSource: page\nwebsite: https://twisted-bear.com\ngmaps: https://www.google.com/maps/search/?api=1&query=Trade%2C%20475%20Santa%20Fe%20Drive%2C%20Denver%2C%20CO%2080204\npinSource: curated\nshortName: TWIST­ED BEAR\ninstagram: https://www.instagram.com/twistedbearparty\nfacebook: https://www.facebook.com/twistedglobal/\nfavicon: https://twisted-bear.com\nkey: twisted-bear-denver-merry-thickmas|2026-12-20|trade\nimageSource: page\nbarSource: curated\nbearSource: keyword",
       "startTimezone": null,
       "endTimezone": null,
       "calendarTimezone": "America/Denver",
       "wasUTC": true,
-      "sourceUid": "2EADF29C-DD45-4A7C-938D-D57E62DB56F7",
-      "uid": "2EADF29C-DD45-4A7C-938D-D57E62DB56F7",
+      "sourceUid": "43A7DDF3-71D6-49D6-8AA4-18DC8DB1100F",
+      "uid": "43A7DDF3-71D6-49D6-8AA4-18DC8DB1100F",
       "recurrenceId": null,
       "recurrenceIdTimezone": null,
-      "sequence": 1,
+      "sequence": 0,
       "overrideIdentityType": null,
-      "bar": "Summit",
-      "image": "https://bearracuda.com/wp-content/uploads/2025/01/den16web.jpg",
-      "tea": "16 YEAR ANNIVERSARY",
+      "bar": "Trade",
+      "cover": "$12.51-$17.85",
+      "image": "https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1198216322%2F1088207912863%2F1%2Foriginal.20261118-034143?crop=focalpoint&fit=crop&w=640&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=a05339b340b4089fd641062e0bc07cbd",
+      "imageHorizontal": "https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1198216322%2F1088207912863%2F1%2Foriginal.20261118-034143?crop=focalpoint&fit=crop&w=640&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=a05339b340b4089fd641062e0bc07cbd",
+      "favicon": "https://twisted-bear.com",
+      "tea": "TWISTED BEAR is excited to be returning to The Mile High City on December 19th for a Christmas Special!!",
       "cadence": null,
-      "address": "1902 Blake St, Denver, CO 80202",
-      "website": "https://bearracuda.com/events/denverpride/",
+      "address": "475 Santa Fe Drive, Denver, CO 80204",
+      "website": "https://twisted-bear.com",
+      "instagram": "https://www.instagram.com/twistedbearparty",
+      "facebook": "https://www.facebook.com/twistedglobal/",
+      "gmaps": "https://www.google.com/maps/search/?api=1&query=Trade%2C%20475%20Santa%20Fe%20Drive%2C%20Denver%2C%20CO%2080204",
+      "ticketUrl": "https://www.eventbrite.com/e/twisted-bear-denver-merry-thickmas-tickets-2004925322611",
+      "shortName": "TWIST­ED BEAR",
+      "bearReview": null,
+      "tags": [],
+      "links": [
+        {
+          "type": "website",
+          "url": "https://twisted-bear.com",
+          "label": "🌐 Website"
+        },
+        {
+          "type": "instagram",
+          "url": "https://www.instagram.com/twistedbearparty",
+          "label": "📷 Instagram"
+        },
+        {
+          "type": "facebook",
+          "url": "https://www.facebook.com/twistedglobal/",
+          "label": "📘 Facebook"
+        },
+        {
+          "type": "gmaps",
+          "url": "https://www.google.com/maps/search/?api=1&query=Trade%2C%20475%20Santa%20Fe%20Drive%2C%20Denver%2C%20CO%2080204",
+          "label": "🗺️ Google Maps"
+        },
+        {
+          "type": "tickets",
+          "url": "https://www.eventbrite.com/e/twisted-bear-denver-merry-thickmas-tickets-2004925322611",
+          "label": "🎫 Tickets"
+        }
+      ],
+      "slug": "twisted-bear-denver-merry-thickmas-34e76527"
+    },
+    {
+      "name": "DENVER PRIDE",
+      "day": "Saturday",
+      "time": "9PM-2AM",
+      "eventType": "routine",
+      "recurring": false,
+      "coordinates": {
+        "lat": 39.7707666,
+        "lng": -104.9736604
+      },
+      "startDate": "2026-06-27T21:00:00",
+      "endDate": "2026-06-28T02:00:00",
+      "unprocessedDescription": "description: Music & Entertainment\n• TONY MORAN\n• Mateo Segad\re (Sold Pink Disco)\nbar: SUMMIT\naddress: 1302 Blake St, Denver, CO\ntimezone: America/Denver\nimage: https://bearracuda.com/wp-content/uploads/2025/01/tonydenverstory.jpg\nfacebook: https://www.facebook.com/events/3431582900333796/\nticketUrl: https://www.ticketmaster.com/event/1E00642CF2CCADDC\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\nwebsite: https://bearracuda.com/events/denverpride26/\ngmaps: https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO\nkey: bearracuda-2026-06-28-denver\npinSource: geocoded-exact",
+      "startTimezone": null,
+      "endTimezone": null,
+      "calendarTimezone": "America/Denver",
+      "wasUTC": true,
+      "sourceUid": "945D4169-D1D1-494F-AABB-A7A87C364566",
+      "uid": "945D4169-D1D1-494F-AABB-A7A87C364566",
+      "recurrenceId": null,
+      "recurrenceIdTimezone": null,
+      "sequence": 0,
+      "overrideIdentityType": null,
+      "bar": "SUMMIT",
+      "image": "https://bearracuda.com/wp-content/uploads/2025/01/tonydenverstory.jpg",
+      "tea": "Music & Entertainment",
+      "cadence": null,
+      "address": "1302 Blake St, Denver, CO",
+      "website": "https://bearracuda.com/events/denverpride26/",
       "instagram": "https://www.instagram.com/bearracuda",
-      "facebook": "https://www.facebook.com/events/747044714674555",
-      "gmaps": "https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202",
-      "ticketUrl": "https://www.ticketmaster.com/event/1E0062E79CD214B2",
+      "facebook": "https://www.facebook.com/events/3431582900333796/",
+      "gmaps": "https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO",
+      "ticketUrl": "https://www.ticketmaster.com/event/1E00642CF2CCADDC",
       "shortName": "Bear-rac-uda",
       "bearReview": null,
       "tags": [],
       "links": [
         {
           "type": "website",
-          "url": "https://bearracuda.com/events/denverpride/",
+          "url": "https://bearracuda.com/events/denverpride26/",
           "label": "🌐 Website"
         },
         {
@@ -107,21 +242,86 @@
         },
         {
           "type": "facebook",
-          "url": "https://www.facebook.com/events/747044714674555",
+          "url": "https://www.facebook.com/events/3431582900333796/",
           "label": "📘 Facebook"
         },
         {
           "type": "gmaps",
-          "url": "https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202",
+          "url": "https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO",
           "label": "🗺️ Google Maps"
         },
         {
           "type": "tickets",
-          "url": "https://www.ticketmaster.com/event/1E0062E79CD214B2",
+          "url": "https://www.ticketmaster.com/event/1E00642CF2CCADDC",
           "label": "🎫 Tickets"
         }
       ],
-      "slug": "bearracuda-0f2c13d7"
+      "slug": "denver-pride-2021bba4"
+    },
+    {
+      "name": "DENVER",
+      "day": "Saturday",
+      "time": "9PM-2AM",
+      "eventType": "routine",
+      "recurring": false,
+      "coordinates": {
+        "lat": 39.7526699,
+        "lng": -104.991983
+      },
+      "startDate": "2026-03-14T21:00:00",
+      "endDate": "2026-03-15T02:00:00",
+      "unprocessedDescription": "description: Doors Open at 9\\:00 pm - Party Goes Until 2\\:00 \ram\nbar: Ophelia's\naddress: 1215 20th Street, Denver, CO\ntimezone: America/Denver\nurl: https://bearracuda.com/events/denvermarch/\nimage: https://bearracuda.com/wp-content/uploads/2026/01/denvernew2.jpg\nfacebook: https://www.facebook.com/events/1959773034896673\nticketUrl: https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\ngmaps: https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO\nkey: bearracuda-2026-03-15-denver\npinSource: geocoded-exact",
+      "startTimezone": null,
+      "endTimezone": null,
+      "calendarTimezone": "America/Denver",
+      "wasUTC": true,
+      "sourceUid": "CEB40CFA-CC09-4975-8972-54CF6AC84812",
+      "uid": "CEB40CFA-CC09-4975-8972-54CF6AC84812",
+      "recurrenceId": null,
+      "recurrenceIdTimezone": null,
+      "sequence": 0,
+      "overrideIdentityType": null,
+      "bar": "Ophelia's",
+      "image": "https://bearracuda.com/wp-content/uploads/2026/01/denvernew2.jpg",
+      "tea": "Doors Open at 9:00 pm - Party Goes Until 2:00 am",
+      "cadence": null,
+      "address": "1215 20th Street, Denver, CO",
+      "website": "https://bearracuda.com/events/denvermarch/",
+      "instagram": "https://www.instagram.com/bearracuda",
+      "facebook": "https://www.facebook.com/events/1959773034896673",
+      "gmaps": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO",
+      "ticketUrl": "https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B",
+      "shortName": "Bear-rac-uda",
+      "bearReview": null,
+      "tags": [],
+      "links": [
+        {
+          "type": "website",
+          "url": "https://bearracuda.com/events/denvermarch/",
+          "label": "🌐 Website"
+        },
+        {
+          "type": "instagram",
+          "url": "https://www.instagram.com/bearracuda",
+          "label": "📷 Instagram"
+        },
+        {
+          "type": "facebook",
+          "url": "https://www.facebook.com/events/1959773034896673",
+          "label": "📘 Facebook"
+        },
+        {
+          "type": "gmaps",
+          "url": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO",
+          "label": "🗺️ Google Maps"
+        },
+        {
+          "type": "tickets",
+          "url": "https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B",
+          "label": "🎫 Tickets"
+        }
+      ],
+      "slug": "denver-42126767"
     },
     {
       "name": "DENVER",
@@ -189,108 +389,45 @@
       "slug": "denver-39553322"
     },
     {
-      "name": "TWISTED BEAR DENVER - feat. DJ/Producer MATT CONSOLA",
+      "name": "Bearracuda",
       "day": "Saturday",
       "time": "9PM-2AM",
       "eventType": "routine",
       "recurring": false,
       "coordinates": {
-        "lat": 39.7402498,
-        "lng": -104.9790098
+        "lat": 39.7533366,
+        "lng": -104.995064
       },
-      "startDate": "2026-05-09T21:00:00",
-      "endDate": "2026-05-10T02:00:00",
-      "unprocessedDescription": "description: Excited to return to Denver with a debut party at \rX Bar\nbar: X BAR\naddress: 629 East Colfax Avenue, Denver, CO 80203\nticketUrl: https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498\ncover: $17.85 - $23.18 (as of 4/12)\nimage: https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1180182811%2F1088207912863%2F1%2Foriginal.20260318-214151?crop=focalpoint&fit=crop&h=230&w=460&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=b3cb8f1090035f0405afc6acb5b357f5\nshortName: TWIST-ED BEAR\ninstagram: https://www.instagram.com/twistedbearparty\nfacebook: https://www.facebook.com/twistedglobal/\ngmaps: https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU\nkey: twisted-bear-denver-feat-dj-producer-matt-consola|2026-05-10|x bar",
+      "startDate": "2025-09-06T21:00:00",
+      "endDate": "2025-09-07T02:00:00",
+      "unprocessedDescription": "description: 16 YEAR ANNIVERSARY\nDoors Open at 9\\:00 pm - Par\rty Goes Until 2\\:00 am\nbar: Summit\naddress: 1902 Blake St, Denver, CO 80202\ntimezone: America/Denver\nurl: https://bearracuda.com/events/denverpride/\nimage: https://bearracuda.com/wp-content/uploads/2025/01/den16web.jpg\nfacebook: https://www.facebook.com/events/747044714674555\nticketUrl: https://www.ticketmaster.com/event/1E0062E79CD214B2\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\ngmaps: https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202\nkey: bearracuda-2025-09-07-denver\npinSource: geocoded-exact",
       "startTimezone": null,
       "endTimezone": null,
       "calendarTimezone": "America/Denver",
       "wasUTC": true,
-      "sourceUid": "5CAA4C7D-1DF7-4658-A7DA-92DB96234ABB",
-      "uid": "5CAA4C7D-1DF7-4658-A7DA-92DB96234ABB",
+      "sourceUid": "2EADF29C-DD45-4A7C-938D-D57E62DB56F7",
+      "uid": "2EADF29C-DD45-4A7C-938D-D57E62DB56F7",
       "recurrenceId": null,
       "recurrenceIdTimezone": null,
-      "sequence": 0,
+      "sequence": 1,
       "overrideIdentityType": null,
-      "bar": "X BAR",
-      "cover": "$17.85 - $23.18 (as of 4/12)",
-      "image": "https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1180182811%2F1088207912863%2F1%2Foriginal.20260318-214151?crop=focalpoint&fit=crop&h=230&w=460&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=b3cb8f1090035f0405afc6acb5b357f5",
-      "tea": "Excited to return to Denver with a debut party at X Bar",
+      "bar": "Summit",
+      "image": "https://bearracuda.com/wp-content/uploads/2025/01/den16web.jpg",
+      "tea": "16 YEAR ANNIVERSARY",
       "cadence": null,
-      "address": "629 East Colfax Avenue, Denver, CO 80203",
-      "website": null,
-      "instagram": "https://www.instagram.com/twistedbearparty",
-      "facebook": "https://www.facebook.com/twistedglobal/",
-      "gmaps": "https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU",
-      "ticketUrl": "https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498",
-      "shortName": "TWIST-ED BEAR",
-      "bearReview": null,
-      "tags": [],
-      "links": [
-        {
-          "type": "instagram",
-          "url": "https://www.instagram.com/twistedbearparty",
-          "label": "📷 Instagram"
-        },
-        {
-          "type": "facebook",
-          "url": "https://www.facebook.com/twistedglobal/",
-          "label": "📘 Facebook"
-        },
-        {
-          "type": "gmaps",
-          "url": "https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU",
-          "label": "🗺️ Google Maps"
-        },
-        {
-          "type": "tickets",
-          "url": "https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498",
-          "label": "🎫 Tickets"
-        }
-      ],
-      "slug": "twisted-bear-denver-feat-djproducer-matt-consola-0fcf1526"
-    },
-    {
-      "name": "BEARRACUDA: Denver NYE",
-      "day": "Thursday",
-      "time": "9PM-2AM",
-      "eventType": "routine",
-      "recurring": false,
-      "coordinates": {
-        "lat": 39.7526699,
-        "lng": -104.991983
-      },
-      "startDate": "2026-12-31T21:00:00",
-      "endDate": "2027-01-01T02:00:00",
-      "unprocessedDescription": "description: New Year's Eve with Midnight Countdown\nbar: Ophel\ria's\naddress: 1215 20th Street, Denver, Colorado, 80202\ntimezone: America/Denver\nticketUrl: https://www.ticketmaster.com/event/1E0065557CDF2341\ninstagram: https://www.instagram.com/bearracuda\nfacebook: https://www.facebook.com/bearracuda/\nimage: https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg\nimageSource: og-image\nimageVertical: https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg\nbarSource: curated\naddressSource: curated\nwebsite: https://bearracuda.com/events/denver2027/\ngmaps: https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202\npinSource: curated\nshortName: Bear­rac­uda\nfavicon: https://bearracuda.com/\nkey: bearracuda-denver-nye|2027-01-01|ophelia's\nbearSource: keyword",
-      "startTimezone": null,
-      "endTimezone": null,
-      "calendarTimezone": "America/Denver",
-      "wasUTC": true,
-      "sourceUid": "E6257DDD-6D68-480F-B6D4-F7646FEB32D7",
-      "uid": "E6257DDD-6D68-480F-B6D4-F7646FEB32D7",
-      "recurrenceId": null,
-      "recurrenceIdTimezone": null,
-      "sequence": 0,
-      "overrideIdentityType": null,
-      "bar": "Ophelia's",
-      "image": "https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg",
-      "imageVertical": "https://bearracuda.com/wp-content/uploads/2026/10/denvernyeweb.jpg",
-      "favicon": "https://bearracuda.com/",
-      "tea": "New Year's Eve with Midnight Countdown",
-      "cadence": null,
-      "address": "1215 20th Street, Denver, Colorado, 80202",
-      "website": "https://bearracuda.com/events/denver2027/",
+      "address": "1902 Blake St, Denver, CO 80202",
+      "website": "https://bearracuda.com/events/denverpride/",
       "instagram": "https://www.instagram.com/bearracuda",
-      "facebook": "https://www.facebook.com/bearracuda/",
-      "gmaps": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202",
-      "ticketUrl": "https://www.ticketmaster.com/event/1E0065557CDF2341",
-      "shortName": "Bear­rac­uda",
+      "facebook": "https://www.facebook.com/events/747044714674555",
+      "gmaps": "https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202",
+      "ticketUrl": "https://www.ticketmaster.com/event/1E0062E79CD214B2",
+      "shortName": "Bear-rac-uda",
       "bearReview": null,
       "tags": [],
       "links": [
         {
           "type": "website",
-          "url": "https://bearracuda.com/events/denver2027/",
+          "url": "https://bearracuda.com/events/denverpride/",
           "label": "🌐 Website"
         },
         {
@@ -300,21 +437,21 @@
         },
         {
           "type": "facebook",
-          "url": "https://www.facebook.com/bearracuda/",
+          "url": "https://www.facebook.com/events/747044714674555",
           "label": "📘 Facebook"
         },
         {
           "type": "gmaps",
-          "url": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20Colorado%2C%2080202",
+          "url": "https://maps.google.com/?q=1902%20Blake%20St%2C%20Denver%2C%20CO%2080202",
           "label": "🗺️ Google Maps"
         },
         {
           "type": "tickets",
-          "url": "https://www.ticketmaster.com/event/1E0065557CDF2341",
+          "url": "https://www.ticketmaster.com/event/1E0062E79CD214B2",
           "label": "🎫 Tickets"
         }
       ],
-      "slug": "bearracuda-denver-nye-1c1dda6b"
+      "slug": "bearracuda-0f2c13d7"
     },
     {
       "name": "BEARRACUDA: Denver 17",
@@ -384,134 +521,65 @@
       "slug": "bearracuda-denver-17-32a0e598"
     },
     {
-      "name": "DENVER",
+      "name": "TWISTED BEAR DENVER - feat. DJ/Producer MATT CONSOLA",
       "day": "Saturday",
       "time": "9PM-2AM",
       "eventType": "routine",
       "recurring": false,
       "coordinates": {
-        "lat": 39.7526699,
-        "lng": -104.991983
+        "lat": 39.7402498,
+        "lng": -104.9790098
       },
-      "startDate": "2026-03-14T21:00:00",
-      "endDate": "2026-03-15T02:00:00",
-      "unprocessedDescription": "description: Doors Open at 9\\:00 pm - Party Goes Until 2\\:00 \ram\nbar: Ophelia's\naddress: 1215 20th Street, Denver, CO\ntimezone: America/Denver\nurl: https://bearracuda.com/events/denvermarch/\nimage: https://bearracuda.com/wp-content/uploads/2026/01/denvernew2.jpg\nfacebook: https://www.facebook.com/events/1959773034896673\nticketUrl: https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\ngmaps: https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO\nkey: bearracuda-2026-03-15-denver\npinSource: geocoded-exact",
+      "startDate": "2026-05-09T21:00:00",
+      "endDate": "2026-05-10T02:00:00",
+      "unprocessedDescription": "description: Excited to return to Denver with a debut party at \rX Bar\nbar: X BAR\naddress: 629 East Colfax Avenue, Denver, CO 80203\nticketUrl: https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498\ncover: $17.85 - $23.18 (as of 4/12)\nimage: https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1180182811%2F1088207912863%2F1%2Foriginal.20260318-214151?crop=focalpoint&fit=crop&h=230&w=460&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=b3cb8f1090035f0405afc6acb5b357f5\nshortName: TWIST-ED BEAR\ninstagram: https://www.instagram.com/twistedbearparty\nfacebook: https://www.facebook.com/twistedglobal/\ngmaps: https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU\nkey: twisted-bear-denver-feat-dj-producer-matt-consola|2026-05-10|x bar",
       "startTimezone": null,
       "endTimezone": null,
       "calendarTimezone": "America/Denver",
       "wasUTC": true,
-      "sourceUid": "CEB40CFA-CC09-4975-8972-54CF6AC84812",
-      "uid": "CEB40CFA-CC09-4975-8972-54CF6AC84812",
+      "sourceUid": "5CAA4C7D-1DF7-4658-A7DA-92DB96234ABB",
+      "uid": "5CAA4C7D-1DF7-4658-A7DA-92DB96234ABB",
       "recurrenceId": null,
       "recurrenceIdTimezone": null,
       "sequence": 0,
       "overrideIdentityType": null,
-      "bar": "Ophelia's",
-      "image": "https://bearracuda.com/wp-content/uploads/2026/01/denvernew2.jpg",
-      "tea": "Doors Open at 9:00 pm - Party Goes Until 2:00 am",
+      "bar": "X BAR",
+      "cover": "$17.85 - $23.18 (as of 4/12)",
+      "image": "https://img.evbuc.com/https%3A%2F%2Fcdn.evbuc.com%2Fimages%2F1180182811%2F1088207912863%2F1%2Foriginal.20260318-214151?crop=focalpoint&fit=crop&h=230&w=460&auto=format%2Ccompress&q=75&sharp=10&fp-x=0.5&fp-y=0.5&s=b3cb8f1090035f0405afc6acb5b357f5",
+      "tea": "Excited to return to Denver with a debut party at X Bar",
       "cadence": null,
-      "address": "1215 20th Street, Denver, CO",
-      "website": "https://bearracuda.com/events/denvermarch/",
-      "instagram": "https://www.instagram.com/bearracuda",
-      "facebook": "https://www.facebook.com/events/1959773034896673",
-      "gmaps": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO",
-      "ticketUrl": "https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B",
-      "shortName": "Bear-rac-uda",
+      "address": "629 East Colfax Avenue, Denver, CO 80203",
+      "website": null,
+      "instagram": "https://www.instagram.com/twistedbearparty",
+      "facebook": "https://www.facebook.com/twistedglobal/",
+      "gmaps": "https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU",
+      "ticketUrl": "https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498",
+      "shortName": "TWIST-ED BEAR",
       "bearReview": null,
       "tags": [],
       "links": [
         {
-          "type": "website",
-          "url": "https://bearracuda.com/events/denvermarch/",
-          "label": "🌐 Website"
-        },
-        {
           "type": "instagram",
-          "url": "https://www.instagram.com/bearracuda",
+          "url": "https://www.instagram.com/twistedbearparty",
           "label": "📷 Instagram"
         },
         {
           "type": "facebook",
-          "url": "https://www.facebook.com/events/1959773034896673",
+          "url": "https://www.facebook.com/twistedglobal/",
           "label": "📘 Facebook"
         },
         {
           "type": "gmaps",
-          "url": "https://www.google.com/maps/search/?api=1&query=Ophelia's%2C%201215%2020th%20Street%2C%20Denver%2C%20CO",
+          "url": "https://www.google.com/maps/search/?api=1&query=39.7402498%2C-104.9790098&query_place_id=ChIJw4sroyx5bIcR5jU8EDoneGU",
           "label": "🗺️ Google Maps"
         },
         {
           "type": "tickets",
-          "url": "https://www.ticketmaster.com/bearracuda-denver-colorado-03-14-2026/event/1E0064260CAC881B",
+          "url": "https://www.eventbrite.com/e/twisted-bear-denver-feat-djproducer-matt-consola-tickets-1985473771498",
           "label": "🎫 Tickets"
         }
       ],
-      "slug": "denver-42126767"
-    },
-    {
-      "name": "DENVER PRIDE",
-      "day": "Saturday",
-      "time": "9PM-2AM",
-      "eventType": "routine",
-      "recurring": false,
-      "coordinates": {
-        "lat": 39.7707666,
-        "lng": -104.9736604
-      },
-      "startDate": "2026-06-27T21:00:00",
-      "endDate": "2026-06-28T02:00:00",
-      "unprocessedDescription": "description: Music & Entertainment\n• TONY MORAN\n• Mateo Segad\re (Sold Pink Disco)\nbar: SUMMIT\naddress: 1302 Blake St, Denver, CO\ntimezone: America/Denver\nimage: https://bearracuda.com/wp-content/uploads/2025/01/tonydenverstory.jpg\nfacebook: https://www.facebook.com/events/3431582900333796/\nticketUrl: https://www.ticketmaster.com/event/1E00642CF2CCADDC\nshortName: Bear-rac-uda\ninstagram: https://www.instagram.com/bearracuda\nwebsite: https://bearracuda.com/events/denverpride26/\ngmaps: https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO\nkey: bearracuda-2026-06-28-denver\npinSource: geocoded-exact",
-      "startTimezone": null,
-      "endTimezone": null,
-      "calendarTimezone": "America/Denver",
-      "wasUTC": true,
-      "sourceUid": "945D4169-D1D1-494F-AABB-A7A87C364566",
-      "uid": "945D4169-D1D1-494F-AABB-A7A87C364566",
-      "recurrenceId": null,
-      "recurrenceIdTimezone": null,
-      "sequence": 0,
-      "overrideIdentityType": null,
-      "bar": "SUMMIT",
-      "image": "https://bearracuda.com/wp-content/uploads/2025/01/tonydenverstory.jpg",
-      "tea": "Music & Entertainment",
-      "cadence": null,
-      "address": "1302 Blake St, Denver, CO",
-      "website": "https://bearracuda.com/events/denverpride26/",
-      "instagram": "https://www.instagram.com/bearracuda",
-      "facebook": "https://www.facebook.com/events/3431582900333796/",
-      "gmaps": "https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO",
-      "ticketUrl": "https://www.ticketmaster.com/event/1E00642CF2CCADDC",
-      "shortName": "Bear-rac-uda",
-      "bearReview": null,
-      "tags": [],
-      "links": [
-        {
-          "type": "website",
-          "url": "https://bearracuda.com/events/denverpride26/",
-          "label": "🌐 Website"
-        },
-        {
-          "type": "instagram",
-          "url": "https://www.instagram.com/bearracuda",
-          "label": "📷 Instagram"
-        },
-        {
-          "type": "facebook",
-          "url": "https://www.facebook.com/events/3431582900333796/",
-          "label": "📘 Facebook"
-        },
-        {
-          "type": "gmaps",
-          "url": "https://www.google.com/maps/search/?api=1&query=SUMMIT%2C%201302%20Blake%20St%2C%20Denver%2C%20CO",
-          "label": "🗺️ Google Maps"
-        },
-        {
-          "type": "tickets",
-          "url": "https://www.ticketmaster.com/event/1E00642CF2CCADDC",
-          "label": "🎫 Tickets"
-        }
-      ],
-      "slug": "denver-pride-2021bba4"
+      "slug": "twisted-bear-denver-feat-djproducer-matt-consola-0fcf1526"
     }
   ]
 }
