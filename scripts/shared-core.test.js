@@ -36992,7 +36992,7 @@ const W1211C_BARS_MEM = { nyc: [
   { name: 'Red Eye NY', city: 'nyc', address: '355 West 41st Street, New York NY 10036', coordinates: '40.7577763, -73.9925418', website: 'https://redeyeny.com' },
   { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306', website: 'https://eagle-ny.com' }
 ] };
-function w1211cCore() {
+function w1211cMemCore() {
   return new SharedCore(W1210_CITIES, { eventSchema: EventSchema, bars: W1211C_BARS_MEM });
 }
 function w1211cDropped(event, reason) {
@@ -37000,7 +37000,7 @@ function w1211cDropped(event, reason) {
 }
 
 test('one night, one verdict: a stored not-bear on one source\'s record drops every other source\'s copy of that night — never another party in the slot, never a copy the owner kept', () => {
-  const core = w1211cCore();
+  const core = w1211cMemCore();
   const listed = (overrides = {}) => w1211cRedEyeNight({
     title: 'Bear It: Go Deeper', address: '355 W 41st St, New York, NY 10036, USA', ticketUrl: 'https://redeyeny.com/events/', website: '',
     description: 'Bear It Zine presents an event at Red Eye.', isBearEvent: true, bearSource: 'keyword', _parserConfig: W1210_THOTYSSEY, ...overrides
@@ -37081,7 +37081,7 @@ test('one night, one verdict: a stored not-bear on one source\'s record drops ev
 });
 
 test('one night, one verdict: a machine-dropped copy of a night the owner kept is settled on the entry — the night is on the plan through his record', () => {
-  const core = w1211cCore();
+  const core = w1211cMemCore();
   const keptByHim = w1211cRedEyeNight({ isBearEvent: true, bearSource: 'manual-bear (verdict store 2026-11-30)' });
   const copy = w1211cRedEyeNight({ title: 'Bear It: Go Deeper', ticketUrl: 'https://redeyeny.com/events/', website: '', description: '', _parserConfig: W1210_THOTYSSEY });
   const droppedCopy = w1211cDropped(copy, 'ai: nothing bear in the text [listing site, no bear evidence]');
