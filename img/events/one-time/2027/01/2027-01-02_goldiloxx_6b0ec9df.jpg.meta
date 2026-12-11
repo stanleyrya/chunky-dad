@@ -1,0 +1,17 @@
+{
+  "originalUrl": "https://redeye-event-flyers.s3.us-east-2.amazonaws.com/artwork/events/live/social_preview/4f30bd63-c86d-40c3-851d-31d0b83d6dd5/2026/12/06/f22f14c9183449e637790d01f6dc01d2a3501df1f48eb099c2cd7fa99a0ddbea.jpg",
+  "adjustedUrl": "https://redeye-event-flyers.s3.us-east-2.amazonaws.com/artwork/events/live/social_preview/4f30bd63-c86d-40c3-851d-31d0b83d6dd5/2026/12/06/f22f14c9183449e637790d01f6dc01d2a3501df1f48eb099c2cd7fa99a0ddbea.jpg",
+  "type": "event",
+  "filename": "2027-01-02_goldiloxx_6b0ec9df.jpg",
+  "contentType": "image/jpeg",
+  "contentLength": "212138",
+  "eventInfo": {
+    "name": "GOLDILOXX",
+    "startDate": "2027-01-02T21:00:00.000Z",
+    "recurring": false
+  },
+  "downloadedAt": "2026-12-11T18:06:26.605Z",
+  "etag": "\"fe84b23cf22934f291edd5e3772969ec\"",
+  "lastModified": "Sun, 06 Dec 2026 19:57:06 GMT",
+  "flyerOptimized": 1
+}

@@ -1,0 +1,17 @@
+{
+  "originalUrl": "https://redeye-event-flyers.s3.us-east-2.amazonaws.com/artwork/events/live/portrait_cover/d5fc3cb4-a51b-42f8-9618-c532c30f6157/3c79c354c650ef940e7a3ce5/img_7362-optimized_82f1_verified_3c79c354c650ef940e7a3ce5c3bc1dce.jpg?v=3c79c354c650ef940e7a3ce5c3bc1dce986a3d313aa2c87ed2f40c7bd9515b09",
+  "adjustedUrl": "https://redeye-event-flyers.s3.us-east-2.amazonaws.com/artwork/events/live/portrait_cover/d5fc3cb4-a51b-42f8-9618-c532c30f6157/3c79c354c650ef940e7a3ce5/img_7362-optimized_82f1_verified_3c79c354c650ef940e7a3ce5c3bc1dce.jpg?v=3c79c354c650ef940e7a3ce5c3bc1dce986a3d313aa2c87ed2f40c7bd9515b09",
+  "type": "event",
+  "filename": "2026-12-12_goldiloxx-holiday_7d21978e.jpg",
+  "contentType": "image/jpeg",
+  "contentLength": "882205",
+  "eventInfo": {
+    "name": "GOLDILOXX Holiday",
+    "startDate": "2026-12-12T21:00:00.000Z",
+    "recurring": false
+  },
+  "downloadedAt": "2026-12-11T18:06:27.658Z",
+  "etag": "\"3b96f9a7051dad693331d171288aca7b\"",
+  "lastModified": "Fri, 20 Nov 2026 00:37:40 GMT",
+  "flyerOptimized": 1
+}
