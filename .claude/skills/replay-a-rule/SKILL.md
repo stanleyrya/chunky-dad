@@ -21,6 +21,8 @@ A bear-check rule (keyword tier, poster rule: anything that changes a keep or a 
 
 `scripts/replay-aggregator-rules.js <base-repo> <new-repo> [--runs N]` replays the aggregator rules the same way, old tree against new: titles newly read as closure notices, record pairs the fold now joins (or no longer joins), aggregator copies the venue's own calendar lists on another night, and aggregator slot takeovers.
 
+`scripts/replay-place-rules.js <base-repo> <new-repo> [--runs N]` replays the place rules, old tree against new: proposals whose pin moved inside the same-pin radius (pin-only ones stop being cards), bar names that now answer to a curated bar of their own city (every new fold is listed), bar cards gone and left per run, and the owner's own bar decisions against the name rule (an approved bar answered by another curated bar is a loss).
+
 For a rule that is none of those, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after
