@@ -36668,3 +36668,155 @@ test('series change: a night with a change of its own keeps its card; one night,
   withNoOp[0]._mergeNoOp = true;
   assert.deepEqual(fold(withNoOp), []);
 });
+
+// ---------------------------------------------------------------------------
+// 2026-12-11c (run 20261211-151519): one curated bar spelled twice is one
+// value, and an override says something about its night or is not one.
+// ---------------------------------------------------------------------------
+const W1211C_CITIES = {
+  nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] },
+  'fort-lauderdale': { timezone: 'America/New_York', patterns: ['fort lauderdale', 'wilton manors'] },
+  la: { timezone: 'America/Los_Angeles', patterns: ['los angeles', 'dtla'] },
+  seattle: { timezone: 'America/Los_Angeles', patterns: ['seattle', 'lynnwood'] }
+};
+const W1211C_BARS = {
+  nyc: [
+    { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306' },
+    { name: 'Rockbar', city: 'nyc', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7327, -74.0098' }
+  ],
+  'fort-lauderdale': [
+    { name: 'Eagle', city: 'fort-lauderdale', address: '1951 Powerline Rd, Fort Lauderdale, FL', coordinates: '26.1512, -80.1530' },
+    { name: 'Ramrod', city: 'fort-lauderdale', address: '1508 NE 4th Ave, Fort Lauderdale, FL', coordinates: '26.1465, -80.1390' }
+  ],
+  la: [
+    { name: 'Precinct LA', city: 'la', address: '357 S Broadway, Los Angeles, CA', coordinates: '34.0500, -118.2490' },
+    { name: 'Eagle LA', city: 'la', address: '4219 Santa Monica Blvd, Los Angeles, CA', coordinates: '34.0912, -118.2840' }
+  ],
+  seattle: [
+    { name: 'The Lumber Yard Bar', city: 'seattle', address: '9619 16th Ave SW, Seattle, WA', coordinates: '47.5170, -122.3550' },
+    { name: 'Seattle Eagle', city: 'seattle', address: '314 E Pike St, Seattle, WA', coordinates: '47.6141, -122.3274' },
+    { name: 'Eagle Lynnwood', city: 'seattle', address: '1 Main St, Lynnwood, WA', coordinates: '47.8209, -122.3151' }
+  ]
+};
+function w1211cCore() {
+  return new SharedCore(W1211C_CITIES, { eventSchema: EventSchema, bars: W1211C_BARS });
+}
+
+test('same bar: two names that answer to ONE curated bar of the city are one value; another bar, a placeholder and an unknown city are not', () => {
+  const core = w1211cCore();
+  const { result, logs } = w1210Quiet(() => ({
+    eagle: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale'),
+    eagleAgain: core.areBarValuesOneBar('Eagle', 'Eagle Wilton Manors', 'fort-lauderdale'),
+    precinct: core.areBarValuesOneBar('Precinct DTLA', 'Precinct LA', 'la'),
+    precinctBare: core.areBarValuesOneBar('Precinct DTLA', 'Precinct', 'la'),
+    lumber: core.areBarValuesOneBar('Lumberyard', 'The Lumber Yard Bar', 'seattle'),
+    nyc: core.areBarValuesOneBar('The Eagle', 'Eagle NYC', 'nyc'),
+    spelling: core.areBarValuesOneBar('Jacques\' Cabaret', 'Jacques Cabaret', 'nyc'),
+    otherBar: core.areBarValuesOneBar('Eagle', 'Ramrod', 'fort-lauderdale'),
+    twoCurated: core.areBarValuesOneBar('Eagle NYC', 'Rockbar', 'nyc'),
+    placeholder: core.areBarValuesOneBar('Check instagram for this week\'s location.', 'Eagle LA', 'la'),
+    blank: core.areBarValuesOneBar('', 'Eagle LA', 'la'),
+    uncurated: core.areBarValuesOneBar('Some Loft', 'Some Loft Brooklyn', 'nyc'),
+    noCity: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', ''),
+    wrongCity: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', 'nyc'),
+    // A bare name two curated bars of the city share answers to neither.
+    shared: core.areBarValuesOneBar('The Eagle', 'Seattle Eagle', 'seattle')
+  }));
+  assert.deepEqual(result, {
+    eagle: true, eagleAgain: true, precinct: true, precinctBare: true, lumber: true, nyc: true, spelling: true,
+    otherBar: false, twoCurated: false, placeholder: false, blank: false, uncurated: false, noCity: false, wrongCity: false, shared: false
+  });
+  assert.equal(core.resolveCuratedBarOfName('Lumberyard', 'seattle').name, 'The Lumber Yard Bar');
+  assert.equal(core.resolveCuratedBarOfName('Venue TBA', 'seattle'), null);
+  const said = logs.filter(line => line.startsWith('🍻 SAME BAR:'));
+  assert.equal(said.filter(line => line.includes('"Eagle Wilton Manors"')).length, 1, 'one line per pair, whichever way round it is asked');
+  assert.ok(said.includes('🍻 SAME BAR: "Eagle Wilton Manors" and "Eagle" are both fort-lauderdale\'s curated "Eagle" — one bar spelled twice, not a change; a saved spelling stands'), JSON.stringify(said));
+  assert.equal(said.length, 5);
+});
+
+test('same bar: the calendar merge keeps the saved spelling under every strategy, and still takes another bar', async () => {
+  const core = w1211cCore();
+  const saved = (bar) => buildSavedTysNight({ name: 'DADDY POP', notes: [`bar: ${bar}`, 'address: 1951 Powerline Rd, Fort Lauderdale, FL', 'timezone: America/New_York'].join('\n'), coordinates: { lat: 26.1512, lng: -80.1530 } });
+  const row = (bar, merge) => buildTysNight({ title: 'DADDY POP', bar, city: 'fort-lauderdale', address: '1951 Powerline Rd, Fort Lauderdale, FL', location: '26.1512, -80.1530', _fieldPriorities: { bar: { merge } } });
+  for (const strategy of ['clobber', 'upsert', 'ai']) {
+    const { result: merged, logs } = await w1210Quiet(() => core.createFinalEventObject(saved('Eagle Wilton Manors'), row('Eagle', strategy), {}));
+    assert.equal(merged.bar, 'Eagle Wilton Manors', `saved spelling stands (${strategy})`);
+    assert.ok(/^bar: Eagle Wilton Manors$/m.test(merged.notes), merged.notes);
+    assert.ok(!logs.some(line => /clobbered .*\bbar\b/.test(line)), JSON.stringify(logs.filter(line => line.includes('clobbered'))));
+  }
+  const moved = (await w1210Quiet(() => core.createFinalEventObject(saved('Eagle Wilton Manors'), row('Ramrod', 'clobber'), {}))).result;
+  assert.equal(moved.bar, 'Ramrod', 'another curated bar is a real change');
+  const placed = (await w1210Quiet(() => core.createFinalEventObject(saved('Check instagram for this week\'s location.'), row('Eagle', 'clobber'), {}))).result;
+  assert.equal(placed.bar, 'Eagle', 'a placeholder gives way to a bar');
+});
+
+test('same bar: the card\'s bar row, the deterministic rung and the drift guard all ask the one question', () => {
+  const core = w1211cCore();
+  const merge = (from, to, city) => ({ _action: 'merge', city, _mergeDiff: { updated: [{ key: 'bar', from, to }], added: [], removed: [] } });
+  w1210Quiet(() => {
+    assert.equal(core.getOwnerReviewBarChange(merge('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale')), null);
+    assert.equal(core.getOwnerReviewBarChange(merge('Lumberyard', 'The Lumber Yard Bar', 'seattle')), null);
+    assert.deepEqual(core.getOwnerReviewBarChange(merge('Eagle', 'Ramrod', 'fort-lauderdale')), { from: 'Eagle', to: 'Ramrod' });
+    assert.deepEqual(core.getOwnerReviewBarChange(merge('Check instagram for this week\'s location.', 'Eagle LA', 'la')),
+      { from: 'Check instagram for this week\'s location.', to: 'Eagle LA' });
+    // A merge whose only difference is the respelled bar is not a card.
+    assert.equal(core.hasOwnerVisibleChange(merge('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale')), false);
+    assert.equal(core.hasOwnerVisibleChange(merge('Eagle', 'Ramrod', 'fort-lauderdale')), true);
+    // Neither side is the curated spelling: the first (saved) side stands, no arbiter.
+    assert.deepEqual(core.resolveConflictDeterministically('bar', 'Precinct DTLA', 'Precinct', { cityKey: 'la' }),
+      { winner: 'a', reason: 'one curated bar spelled twice (Precinct LA)' });
+    assert.deepEqual(core.resolveConflictDeterministically('bar', 'Precinct', 'Precinct DTLA', { cityKey: 'la' }),
+      { winner: 'a', reason: 'one curated bar spelled twice (Precinct LA)' });
+    // The identity gate: two names of one curated bar never contradict.
+    const shape = (bar) => ({ bar, address: '', locationText: '', names: ['Bear Night'] });
+    assert.equal(core.haveContradictingPlaceEvidence(shape('Eagle Wilton Manors'), shape('Eagle'), { city: 'fort-lauderdale' }, { city: 'fort-lauderdale' }), false);
+    assert.equal(core.haveContradictingPlaceEvidence(shape('Ramrod'), shape('Eagle'), { city: 'fort-lauderdale' }, { city: 'fort-lauderdale' }), true);
+  });
+});
+
+test('override: a night that differs from its series night only in notes or its link is no card and no write; a night with a time, a venue or a verdict of its own still is', async () => {
+  const core = w1211cCore();
+  const savedEnd = (i) => new Date(Date.parse('2027-02-14T22:00:00.000Z') + i * 7 * 86400000 + 11 * 3600000);
+  // Animal's "Bears Are Animals", Thu 17 Dec: same title, start, end, pin and link; only notes differ.
+  const priorities = { title: { merge: 'clobber' }, startDate: { merge: 'clobber' }, endDate: { merge: 'clobber' }, website: { merge: 'clobber' }, description: { merge: 'clobber' } };
+  const same = { website: 'https://eagle-ny.com', _fieldPriorities: priorities };
+  const nights = await w1211SeriesNights(core, [
+    { ...same, endDate: savedEnd(0), description: 'Weekly beer blast at the Eagle', cover: 'Free', image: 'https://eagle-ny.com/og-image.png' },
+    { ...same, endDate: new Date(savedEnd(1).getTime() - 6 * 3600000) },
+    { ...same, endDate: savedEnd(2), bar: 'The Eagle' },
+    { ...same, endDate: savedEnd(3), bar: 'Rockbar', _fieldPriorities: { ...priorities, bar: { merge: 'clobber' } } }
+  ]);
+  assert.equal(nights[0]._mergeNoOp, false, 'precondition: its notes differ, so the no-op gate lets it through');
+  assert.equal(nights[0].bar, 'Eagle NYC');
+  assert.equal(nights[2].bar, 'Eagle NYC', 'the series night keeps its spelling');
+  const { result: withheld, logs } = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(nights));
+  assert.deepEqual(withheld, [nights[0]].concat(nights[2]._mergeNoOp ? [] : [nights[2]]));
+  assert.deepEqual(nights[0]._overrideNothingOwnWithheld.fields, ['cover (added)', 'description (added)', 'image (added)']);
+  assert.ok(logs.some(line => /^🌙 OVERRIDE: "Beer Blast" \(2027-02-14\) — Eagle NYC differs from the saved series night only by cover \(added\), description \(added\), image \(added\): no title, time, pin or venue of its own — the night stays with its series; no card, nothing written$/.test(line)), JSON.stringify(logs));
+  assert.equal(core.isOwnerReviewCandidate(nights[0]), false);
+  assert.deepEqual(SharedCore.filterEventsForExecution([nights[0]]), []);
+  assert.deepEqual(SharedCore.filterEventsForExecution([nights[0]], { offeringToOwner: true }), []);
+  assert.match(SharedCore.describeExecutionDisposition(nights[0]), /^WITHHELD \(override with nothing of its own — differs from its series night only by cover \(added\)/);
+  assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_overrideNothingOwnWithheld'));
+  // A run saved before the stamp existed raises no card either.
+  const old = { ...nights[0] };
+  delete old._overrideNothingOwnWithheld;
+  assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(old)).result, false);
+  // Its own end, another bar: still cards, still written.
+  for (const night of [nights[1], nights[3]]) {
+    assert.equal(night._overrideNothingOwnWithheld, undefined);
+    assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(night)).result, true);
+    assert.equal(SharedCore.filterEventsForExecution([night]).length, 1);
+  }
+  assert.deepEqual(Object.keys(w1210Quiet(() => core.buildOwnerReviewProposal(nights[1])).result.changes), ['endDate']);
+  assert.deepEqual(w1210Quiet(() => core.buildOwnerReviewProposal(nights[3])).result.changes.bar, { from: 'Eagle NYC', to: 'Rockbar' });
+  // The owner's own verdict on a night always lands on that night.
+  const verdict = await w1211SeriesNights(core, [{ ...same, endDate: savedEnd(0), bearSource: 'manual-not-bear', isBearEvent: false }]);
+  if (verdict[0]._mergeNoOp !== true && core.overrideCarriesOwnVerdict(verdict[0])) {
+    assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(verdict)).result, []);
+  }
+  // A rerun starts clean.
+  nights[0].endDate = new Date(savedEnd(0).getTime() - 3600000);
+  w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(nights));
+  assert.equal(nights[0]._overrideNothingOwnWithheld, undefined);
+});
