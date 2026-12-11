@@ -1241,6 +1241,24 @@ test('renderReviewCard (override): the series night it replaces, and the changes
   assert.ok(html.includes('>rockbarnyc.com/events/bears-night-out</a>'));
 });
 
+test('renderReviewCard (series correction): the change stated once as clocks, the nights it was seen on, and what a swipe does not do', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'series-change', key: 'series-change|beer blast|eaglenyc|uid', proposal: {
+    kind: 'series-change', title: 'Beer Blast', existingTitle: 'Beer Blast', startDate: '2030-10-06T21:00:00.000Z', endDate: '2030-10-07T08:00:00.000Z',
+    timezone: 'America/New_York', bar: 'Eagle NYC', city: 'nyc', source: 'Eagle NYC', seriesUid: 'uid',
+    seriesNights: ['2030-10-06', '2030-10-13', '2030-10-20', '2030-10-27', '2030-11-03', '2030-11-10', '2030-11-17'],
+    changes: { endDate: { from: '04:00', to: '22:00' }, location: { from: '40.75168692425323, -74.00431317114098', to: '40.751694, -74.004306' } }
+  }, display: {} }, ctx);
+  assert.ok(html.includes('🔁 Series correction — one card for 7 nights'));
+  assert.ok(html.includes('<span>saved series has</span><span>the source says, every night</span>'));
+  assert.ok(html.includes('<span class="chg-k">Ends</span>') && html.includes('<span class="was">4:00 AM</span>') && html.includes('<span class="now">10:00 PM</span>'));
+  assert.ok(html.includes('<span class="chg-k">Pin</span>') && html.includes('<span class="now">40.751694, -74.004306</span>'));
+  assert.ok(html.includes('seen on 7 nights: Sun, Oct 6, Sun, Oct 13, Sun, Oct 20, Sun, Oct 27, Sun, Nov 3, Sun, Nov 10, …'));
+  assert.ok(html.includes('Nothing is written by either swipe: the phone never edits a recurring event.'));
+  assert.ok(!html.includes('Override — this night only'));
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(html), 'no lone surrogate (one blanks the whole page in WebKit)');
+});
+
 test('renderReviewCard (bar): route line, distance from the city center, labelled links, a map, and the events it was seen in', () => {
   const ctx = buildReviewCtx();
   const html = renderReviewCard({ kind: 'bar', key: 'bar|nyc|thewoods', proposal: {

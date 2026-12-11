@@ -1512,12 +1512,61 @@ function renderReviewShapeRow(entry) {
     return lines.length > 0 ? `<div class="shape-row">${lines.join('')}</div>` : '';
 }
 
+// A correction to a saved SERIES (SharedCore.foldSeriesLevelOverrideChanges):
+// the change a source proposes identically on every night it lists, stated
+// once, with the nights it was seen on. Report-only: neither swipe writes
+// anything. The phone cannot edit a recurring event, and the deck has no
+// ICS for an existing series (the per-event ICS mints a new UID, which
+// imports as a second series), so the card says where the edit is made.
+const REVIEW_SERIES_CHANGE_LABELS = { title: 'Title', startDate: 'Starts', endDate: 'Ends', location: 'Pin', url: 'Link', bar: 'Venue' };
+function reviewSeriesClockWords(value) {
+    const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+    if (!match) return String(value || '');
+    const hour = Number(match[1]);
+    return `${hour % 12 === 0 ? 12 : hour % 12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+function reviewSeriesNightLabel(day) {
+    const ms = Date.parse(`${String(day || '')}T12:00:00Z`);
+    if (!Number.isFinite(ms)) return String(day || '');
+    return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(ms));
+}
+function renderReviewSeriesChangeCard(entry, ctx = {}) {
+    const proposal = entry && entry.proposal ? entry.proposal : {};
+    const display = entry && entry.display ? entry.display : {};
+    const tz = proposal.timezone || null;
+    const changes = proposal.changes && typeof proposal.changes === 'object' ? proposal.changes : {};
+    const nights = Array.isArray(proposal.seriesNights) ? proposal.seriesNights : [];
+    const rows = Object.keys(changes).map((field) => {
+        const isClock = field === 'startDate' || field === 'endDate';
+        const words = (value) => (isClock ? reviewSeriesClockWords(value) : reviewVisibleText(value));
+        return `<div class="chg" data-field="${escapeHtmlText(field)}"><span class="chg-k">${escapeHtmlText(REVIEW_SERIES_CHANGE_LABELS[field] || field)}</span><span class="chg-v"><span class="was">${escapeHtmlText(words(changes[field].from)) || '<span class="muted">(empty)</span>'}</span><span class="arrow">→</span><span class="now">${escapeHtmlText(words(changes[field].to))}</span></span></div>`;
+    }).join('');
+    const shown = nights.slice(0, 6).map(reviewSeriesNightLabel).join(', ');
+    const cityConfig = ctx.adapter && ctx.adapter.cities && proposal.city ? ctx.adapter.cities[proposal.city] : null;
+    const calendarName = cityConfig && typeof cityConfig.calendar === 'string' ? cityConfig.calendar : '';
+    const sourceBits = [proposal.source || display.parserName || 'unknown source', calendarName ? `📱 ${calendarName}` : ''].filter(Boolean);
+    const dateLine = formatReviewDateLine(proposal.startDate, proposal.endDate, tz, {});
+    return `<div class="card-body">
+  ${renderReviewThumb(display, proposal.image)}
+  <div class="kind-row"><span class="kind kind-merge">🔁 Series correction — one card for ${nights.length} night${nights.length === 1 ? '' : 's'}</span></div>
+  ${renderReviewPriorRow(entry.prior)}
+  <h2>${escapeHtmlText(proposal.title)}</h2>
+  <div class="line">📅 saved series night: ${escapeHtmlText(dateLine)}</div>
+  ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource })}
+  <div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>
+  <div class="chgs"><div class="chgs-head"><span>saved series has</span><span>the source says, every night</span></div>${rows}</div>
+  <div class="line muted">seen on ${nights.length} night${nights.length === 1 ? '' : 's'}: ${escapeHtmlText(shown)}${nights.length > 6 ? ', …' : ''}</div>
+  <div class="line muted">Nothing is written by either swipe: the phone never edits a recurring event. Yes = you will correct the series yourself (Event Builder → edit the saved series → ICS); the per-night overrides stay folded. No = not a correction; the same change is not offered again.</div>
+</div>`;
+}
+
 function renderReviewCard(entry, ctx = {}) {
     if (entry && entry.kind === 'manual') return renderReviewManualCard(entry, ctx);
     if (entry && entry.kind === 'bar') return renderReviewBarCard(entry, ctx);
     if (entry && entry.kind === 'gone' && entry.proposal && entry.proposal.reason === 'twin') return renderReviewTwinCard(entry, ctx);
     if (entry && entry.kind === 'gone') return renderReviewGoneCard(entry, ctx);
     if (entry && entry.kind === 'verdict-conflict') return renderReviewVerdictConflictCard(entry, ctx);
+    if (entry && entry.kind === 'series-change') return renderReviewSeriesChangeCard(entry, ctx);
     const proposal = entry && entry.proposal ? entry.proposal : {};
     const display = entry && entry.display ? entry.display : {};
     const adapter = ctx.adapter;
@@ -2687,7 +2736,7 @@ window.__startDeck = function () {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
   }
-  function tabOf(kind) { return kind === 'override' ? 'merge' : kind; } // 'series' is its own tab
+  function tabOf(kind) { return kind === 'override' ? 'merge' : kind === 'series-change' ? 'series' : kind; } // 'series' is its own tab; a series correction waits there too
   // Every word typed must appear somewhere on the card (title, source,
   // venue, address, city, links, description); a word led by "-" must
   // not. Case-insensitive, nothing clever.
@@ -3412,7 +3461,7 @@ window.__startDeck = function () {
       html += '<div class="lrow" data-i="' + i + '">'
         + (p.image ? '<img class="lthumb" data-act="flyer" src="' + escapeHtml(p.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<div class="lthumb none" data-act="go">' + (c.kind === 'bar' ? '🍺' : '🐻') + '</div>')
         + '<div class="lbody" data-act="go"><h4>' + escapeHtml(titleOf(c)) + '</h4>'
-        + '<div class="lmeta"><span class="lkind">' + escapeHtml(tabOf(c.kind) === 'merge' ? 'update' : c.kind === 'series' ? 'series' : c.kind) + '</span>' + escapeHtml([whenOf(c), placeOf(c)].filter(Boolean).join(' · ') + nights) + '</div>'
+        + '<div class="lmeta"><span class="lkind">' + escapeHtml(tabOf(c.kind) === 'merge' ? 'update' : tabOf(c.kind) === 'series' ? 'series' : c.kind) + '</span>' + escapeHtml([whenOf(c), placeOf(c)].filter(Boolean).join(' · ') + nights) + '</div>'
         + (p.source ? '<div class="lmeta">' + escapeHtml(p.source) + '</div>' : '') + '</div>'
         + (isRemoval(c)
           ? '<div class="lacts"><button type="button" class="no" data-act="takeoff">Take it off</button><button type="button" class="ok" data-act="reject">Keep it…</button></div>'

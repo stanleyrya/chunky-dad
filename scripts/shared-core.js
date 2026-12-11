@@ -413,6 +413,10 @@ const IMAGE_SLOT_FIELDS = new Set(['image', 'imageVertical', 'imageHorizontal'])
 // that, and the reviewer could not see why any of them were there.
 // bearSource is deliberately ABSENT: it carries the owner's manual verdict,
 // and his verdicts always land (see the fail-closed no-op test).
+// How many DISTINCT parties must share one end clock on a source's rows
+// before that clock is read as the house closing hour (markHouseClosingEnds).
+const HOUSE_CLOSING_MIN_TITLES = 3;
+
 const REGENERATED_NOTES_KEYS = new Set([
     'key', 'gmaps', 'favicon', 'timezone',
     'barSource', 'pinSource', 'addressSource', 'imageSource'
@@ -2002,7 +2006,7 @@ class SharedCore {
     rekeyOwnerDecisions(decisions) {
         if (!Array.isArray(decisions)) return [];
         return decisions.map(decision => {
-            if (!decision || typeof decision !== 'object' || decision.kind === 'bar' || decision.kind === 'dropped' || decision.kind === 'gone' || decision.kind === 'manual') return decision;
+            if (!decision || typeof decision !== 'object' || decision.kind === 'bar' || decision.kind === 'dropped' || decision.kind === 'gone' || decision.kind === 'manual' || decision.kind === 'series-change') return decision;
             const snapshot = decision.snapshot && typeof decision.snapshot === 'object' ? decision.snapshot : null;
             if (!snapshot || !snapshot.title || !snapshot.startDate) return decision;
             const key = this.getOwnerReviewKey({
@@ -4162,7 +4166,7 @@ class SharedCore {
     static getOwnerReviewDrift(decision, proposal) {
         const snapshot = decision && decision.snapshot && typeof decision.snapshot === 'object' ? decision.snapshot : null;
         if (!snapshot || !proposal || typeof proposal !== 'object') return [];
-        if (proposal.kind === 'merge' || proposal.kind === 'override') {
+        if (proposal.kind === 'merge' || proposal.kind === 'override' || proposal.kind === 'series-change') {
             const proposed = proposal.changes && typeof proposal.changes === 'object' ? proposal.changes : {};
             const decided = snapshot.changes && typeof snapshot.changes === 'object' ? snapshot.changes : {};
             return Object.keys(proposed).filter(field => !decided[field]
@@ -4300,7 +4304,7 @@ class SharedCore {
             }
             return true;
         }
-        if (proposal.kind !== 'merge' && proposal.kind !== 'override') {
+        if (proposal.kind !== 'merge' && proposal.kind !== 'override' && proposal.kind !== 'series-change') {
             // A rejection speaks for the proposal it was made on. When the
             // scraper later shows something else for the same card (a fixed
             // flyer, a real event page, a corrected time or venue) the card
@@ -4351,6 +4355,19 @@ class SharedCore {
         const store = this.rekeyOwnerDecisions(Array.isArray(decisions) ? decisions : []);
         for (const event of Array.isArray(analyzedEvents) ? analyzedEvents : []) {
             if (!event || typeof event !== 'object') continue;
+            // A night folded into a series card (foldSeriesLevelOverrideChanges)
+            // that the owner had ALREADY approved as an override of its own,
+            // on a deck dealt before the fold existed: his yes on that exact
+            // night stands, and it is written as the override he approved.
+            if (event._seriesLevelChange) {
+                const nightProposal = this.buildOwnerReviewProposal(event);
+                const ownYes = nightProposal ? store.find(decision => decision && decision.key === nightProposal.key
+                    && decision.verdict === 'approve' && decision.kind === 'override' && SharedCore.ownerDecisionCovers(decision, nightProposal)) : null;
+                if (ownYes) {
+                    delete event._seriesLevelChange;
+                    console.log(`🪢 SERIES CHANGE: "${event.title || 'Unknown'}" was approved as an override of its own night${ownYes.stampedAt ? ` (${String(ownYes.stampedAt).slice(0, 10)})` : ''} — that approval stands; the night leaves the series card`);
+                }
+            }
             // The deck's view: a big-drift merge is a card, so it reaches the
             // decision lookup below (approved → writes; otherwise withheld).
             if (SharedCore.filterEventsForExecution([event], { offeringToOwner: true }).length !== 1) {
@@ -4539,6 +4556,70 @@ class SharedCore {
             console.log(`🕓 END: ${cleared} record(s) carried an end at or before their own start — read as "no end stated" (a zero-length span is never data)`);
         }
         return cleared;
+    }
+
+    // THE HOUSE CLOSING HOUR IS NOT A PARTY'S END.
+    //
+    // A venue's own list can print one end on every row because that is when
+    // the doors shut, whatever is on: animal.nyc's structured list gave
+    // 04:00 on all 18 nights under 14 different names (run 20261211-054609),
+    // and the "source's stated clock stands" rule then proposed a 4 AM end
+    // for a happy hour saved 7 to 10 PM. Judged per source site inside one
+    // parser's batch, BEFORE the bear check and the future filter (the rows
+    // of other parties are the evidence): when every row that carries an end
+    // shows the same local end clock, and those rows name at least
+    // HOUSE_CLOSING_MIN_TITLES distinct parties (titles, not rows: a
+    // repeating party repeats its own hours), each row is stamped
+    // `_houseClosingEnd`. The end itself stays on the record, so a new event
+    // still shows the house hours; what the stamp takes away is the standing
+    // of a STATED end: it never wins the stated-clock rule and never
+    // replaces a saved end (createFinalEventObject). A site whose parties
+    // carry different ends is untouched, and so is one whose rows name more
+    // than one venue or city (a promoter's parties, each with its own end).
+    // Returns the stamped count.
+    markHouseClosingEnds(events) {
+        if (!Array.isArray(events) || events.length < HOUSE_CLOSING_MIN_TITLES) return 0;
+        const bySite = new Map();
+        for (const event of events) {
+            if (!event || typeof event !== 'object') continue;
+            delete event._houseClosingEnd;
+            if (event._endDateDefaulted === true || event._timezoneUnresolved) continue;
+            const startMs = this.toEpochMillis(event.startDate);
+            const endMs = this.toEpochMillis(event.endDate);
+            if (startMs === null || endMs === null || endMs <= startMs) continue;
+            if (SharedCore.isWholeDayEvent(event) || this.isAllDayShapedRecord(event)) continue;
+            const endLocal = this.getMergeLocalStartParts({ ...event, startDate: event.endDate });
+            if (!endLocal) continue;
+            const site = SharedCore.hostOfUrl(event._sourcePageUrl) || SharedCore.hostOfUrl(event.url || event.website) || '';
+            if (!bySite.has(site)) bySite.set(site, []);
+            bySite.get(site).push({ event, clock: endLocal.minutesOfDay });
+        }
+        let stamped = 0;
+        for (const [site, rows] of bySite) {
+            if (new Set(rows.map(row => row.clock)).size !== 1) continue;
+            const titles = new Set(rows.map((row, index) => this.normalizeIdentityText(row.event.title || row.event.name) || `untitled-${index}`));
+            if (titles.size < HOUSE_CLOSING_MIN_TITLES) continue;
+            // One door: a promoter whose parties in different rooms all end
+            // at one hour is stating each party's end, not a house's hours.
+            const doors = new Set(rows.map(row => this.normalizeBarNameKey(row.event.bar || row.event.venue) || this.normalizeIdentityText(row.event.address)).filter(Boolean));
+            const cities = new Set(rows.map(row => String(row.event.city || '').trim().toLowerCase()).filter(city => city && city !== 'unknown'));
+            if (doors.size > 1 || cities.size > 1) continue;
+            const clock = `${String(Math.floor(rows[0].clock / 60)).padStart(2, '0')}:${String(rows[0].clock % 60).padStart(2, '0')}`;
+            for (const row of rows) {
+                row.event._houseClosingEnd = { clock, rows: rows.length, titles: titles.size };
+                stamped++;
+            }
+            console.log(`🛎️ HOUSE HOURS: ${site || 'this source'} gives the same end ${clock} on all ${rows.length} row(s) with an end, across ${titles.size} different parties — read as the house closing hour, not each party's stated end (it never replaces a saved end)`);
+        }
+        return stamped;
+    }
+
+    // Is this record's end the house closing hour (markHouseClosingEnds)?
+    // The stamp speaks for the end it was read with: a record whose end has
+    // since been replaced (a fold took another source's) no longer carries it.
+    hasHouseClosingEnd(record) {
+        return Boolean(record && typeof record === 'object' && record._houseClosingEnd && typeof record._houseClosingEnd === 'object'
+            && this.toEpochMillis(record.endDate) !== null);
     }
 
     // ONE END CONTRACT, STEP 2 (the only place an end is ever invented).
@@ -11000,6 +11081,9 @@ Rules:
         // JSON-LD). Before the filters and every merge, so nothing downstream
         // ever sees a fabricated instant.
         this.clearDegenerateScrapedEnds(allEvents);
+        // One end on every row across different parties is the house closing
+        // hour, judged while the other parties' rows are still in the batch.
+        this.markHouseClosingEnds(allEvents);
         const futureEvents = this.filterFutureEvents(allEvents, effectiveParserConfig.daysToLookAhead, keepPastEvents);
         // Curated promoter registry pass (before the bear check so a matched
         // promoter's bearAffinity can steer per-event trust): match each
@@ -22965,6 +23049,21 @@ Rules:
             }
         }
 
+        // THE HOUSE-CLOSING STAMP follows the end it describes
+        // (markHouseClosingEnds): kept only while the merged end is one a
+        // stamped side read, and no unstamped side states that same end on
+        // its own (another source giving the same hour is a stated end).
+        {
+            const mergedEndMs = this.toEpochMillis(mergedEvent.endDate);
+            const sides = [newEvent, existingEvent].filter(side => side && mergedEndMs !== null && this.toEpochMillis(side.endDate) === mergedEndMs);
+            const stampedSide = sides.find(side => side._houseClosingEnd && typeof side._houseClosingEnd === 'object');
+            if (stampedSide && sides.every(side => side._houseClosingEnd && typeof side._houseClosingEnd === 'object')) {
+                mergedEvent._houseClosingEnd = stampedSide._houseClosingEnd;
+            } else {
+                delete mergedEvent._houseClosingEnd;
+            }
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had
@@ -23027,6 +23126,8 @@ Rules:
         if (this.getRecordExtractionRank(scraperObject) !== 2) return null;
         if (this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent)) return null;
         if (scraperObject._timezoneUnresolved || scraperObject._endDateDefaulted === true || (newEvent && newEvent._endDateDefaulted === true)) return null;
+        // The house closing hour is not a stated end (markHouseClosingEnds).
+        if (fieldName === 'endDate' && (this.hasHouseClosingEnd(scraperObject) || this.hasHouseClosingEnd(newEvent))) return null;
         const scrapedStartMs = this.toEpochMillis(scraperObject.startDate);
         const scrapedEndMs = this.toEpochMillis(scraperObject.endDate);
         if (scrapedStartMs === null) return null;
@@ -23333,6 +23434,11 @@ Rules:
             && scrapedEndMs !== null && scrapedStartMs !== null && scrapedEndMs > scrapedStartMs
             && calendarEndMs !== null && scrapedEndMs !== calendarEndMs;
 
+        // The scraped end is the venue's closing hour, not this party's end.
+        const houseClosingStamp = this.hasHouseClosingEnd(scraperObject) ? scraperObject._houseClosingEnd
+            : this.hasHouseClosingEnd(newEvent) ? newEvent._houseClosingEnd : null;
+        const scrapedEndIsHouseClosing = Boolean(houseClosingStamp) && !keepCalendarEndOverDegenerateScrape;
+
         const scrapedIsAggregator = this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent);
         const aggregatorKeptFields = [];
         const aggregatorLinkBlanksKept = [];
@@ -23364,6 +23470,28 @@ Rules:
 
             if (fieldName === 'endDate' && keepCalendarEndOverDegenerateScrape) {
                 mergedObject[fieldName] = calendarValue;
+                continue;
+            }
+
+            // THE HOUSE CLOSING HOUR never replaces a saved end: it is when
+            // the venue shuts, not when this party stops (markHouseClosingEnds).
+            // Before every rung that lets a stated end win: the slot taker's,
+            // the 3h-default replacement, the stated clock and the arbiter.
+            if (fieldName === 'endDate' && scrapedEndIsHouseClosing
+                && !this.isEmptyArbitrationValue(calendarValue) && !this.isEmptyArbitrationValue(scraperValue)) {
+                mergedObject[fieldName] = calendarValue;
+                if (this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue)) {
+                    const houseReason = `the scraped end is the house closing hour (${houseClosingStamp.clock} on all ${houseClosingStamp.rows} rows of the source, ${houseClosingStamp.titles} different parties) — not a stated end; the saved end stands`;
+                    console.log(`🛎️ MERGE: "${mergeTitle}" field=endDate kept the saved end — ${houseReason}`);
+                    aiDecisionRecords.push({
+                        field: fieldName,
+                        existingValue: calendarValue,
+                        newValue: scraperValue,
+                        chosenValue: calendarValue,
+                        reason: houseReason,
+                        source: 'deterministic'
+                    });
+                }
                 continue;
             }
 
@@ -24140,6 +24268,20 @@ Rules:
             console.log(`🔄 MERGE: "${mergedObject.title || 'event'}" clobbered ${clobberedFields.length} field${clobberedFields.length === 1 ? '' : 's'} (${previewText})`);
         }
         
+        // The saved end was kept over the house closing hour, and the start
+        // that won now sits at or after it (the night starts later than the
+        // saved one ends): no end is stated for this night, so it takes the
+        // one default (ONE END CONTRACT), stamped like every other.
+        if (scrapedEndIsHouseClosing) {
+            const keptStartMs = this.toEpochMillis(mergedObject.startDate);
+            const keptEndMs = this.toEpochMillis(mergedObject.endDate);
+            if (keptStartMs !== null && keptEndMs !== null && keptEndMs <= keptStartMs && keptEndMs === calendarEndMs) {
+                mergedObject.endDate = new Date(keptStartMs + DEFAULT_MISSING_END_DURATION_MS);
+                mergedObject._endDateDefaulted = true;
+                console.log(`🛎️ MERGE: "${mergeTitle}" starts at or after the saved end and the source's only end is the house closing hour — no end stated, the default ${DEFAULT_MISSING_END_DURATION_HOURS}h span is written`);
+            }
+        }
+
         // WHOLE-DAY follows the dates that won: the flag (`allDay` or
         // `timeUnknown`) is derived from the merged start and end
         // (applyAllDayConvention), never arbitrated on its own, so the note
@@ -28104,6 +28246,9 @@ Rules:
             // The same blank-fill on every night of a saved series is a
             // fact about the series (withholdSeriesLevelOverrideFills).
             !event?._seriesLevelFillWithheld &&
+            // …and so is the same stored change on every night: one series
+            // card, never a night's write (foldSeriesLevelOverrideChanges).
+            !event?._seriesLevelChange &&
             // One record, one destination: a record assembled from two
             // listings (stamp site: the ai-web parser's
             // applyOneDestinationGuard) is never written — and never
@@ -28218,6 +28363,7 @@ Rules:
             '_noCityCalendarWithheld',
             '_announcementOnlyWithheld',
             '_seriesLevelFillWithheld',
+            '_seriesLevelChange',
             '_ownerReviewWithheld',
             '_ownerReviewApproved',
             '_bigDriftWithheld',
@@ -28268,6 +28414,11 @@ Rules:
         if (event._seriesLevelFillWithheld) {
             const fields = Array.isArray(event._seriesLevelFillWithheld.fields) ? event._seriesLevelFillWithheld.fields.join(', ') : '';
             return `WITHHELD (series-level fact — the same ${fields || 'value'} on ${event._seriesLevelFillWithheld.nights} nights of the saved series; edit the series, not its nights)`;
+        }
+        if (event._seriesLevelChange) {
+            const fields = Array.isArray(event._seriesLevelChange.fields) ? event._seriesLevelChange.fields.join(', ') : '';
+            const nights = Array.isArray(event._seriesLevelChange.nights) ? event._seriesLevelChange.nights.length : 0;
+            return `WITHHELD (series-level change — the same ${fields || 'change'} on ${nights} nights of the saved series; one series card on the deck, nothing written)`;
         }
         if (event._chimeraWithheld) {
             const reason = String(event._chimeraWithheld.reason || '').trim();
@@ -30342,6 +30493,10 @@ Rules:
         // series is a fact about the SERIES, never a reason to detach its
         // nights one by one (see withholdSeriesLevelOverrideFills).
         this.withholdSeriesLevelOverrideFills(analyzedEvents);
+        // …and a stored change it proposes identically on every night is a
+        // correction to the series: one card, no per-night detaching (see
+        // foldSeriesLevelOverrideChanges).
+        this.foldSeriesLevelOverrideChanges(analyzedEvents);
 
         // Same-venue overlap surfacing (report-only, never throws): stamp
         // colliding cards + one ⚔️ OVERLAP line per pair. Actions, merges and
@@ -30442,6 +30597,185 @@ Rules:
             console.log(`🔁 SERIES FILL: "${seriesTitle}" — ${source} adds the same ${fields.join(', ')} to ${nights.length} nights of the saved series and changes nothing else; a fact about the series, not about a night — ${nights.length} override(s) withheld (the series itself is edited through the Event Builder / ICS)`);
         }
         return withheld;
+    }
+
+    // ONE CARD FOR THE SERIES, NOT ONE PER NIGHT.
+    //
+    // Run 20261211-054609 raised 86 single-night overrides against 12 saved
+    // series, and almost none said anything about its night: Eagle NYC's
+    // feed ends every Sunday "Beer Blast" at 22:00 where the saved weekly
+    // series ends 04:00, so each Sunday became a card of its own, and
+    // Rockbar's own clocks for its two monthly series (rows that state a
+    // rule, withheld "save via ICS export") never reached the deck at all.
+    // The owner, on one of those cards: "Should we just update the
+    // underlying recurring event?" Yes: what a source says identically
+    // about every night it lists is a correction to the SERIES.
+    //
+    // Judged on the finished plan, per saved series (its ICS uid):
+    //   - a stored change (title, start, end, pin, link, venue) is
+    //     series-level when ONE source proposes it on every night it lists
+    //     for that series, to the same new value (a start or an end compared
+    //     as a local clock, since every night's instant differs), on two or
+    //     more nights, replacing a value the series already carries. A blank
+    //     the series leaves open ("check instagram for this week's place")
+    //     is filled per night, which is what an override is for;
+    //   - two sources that give different new values for one field settle
+    //     nothing: that field stays a per-night matter;
+    //   - a night folds into the series card when every stored change it
+    //     proposes is series-level (its own link aside: links are decided by
+    //     the merge rules, never by a card). A night that changes anything
+    //     else (a guest's title, a later start that one night) keeps its own
+    //     override card, untouched.
+    // Two or more folded nights make the card; each is stamped
+    // `_seriesLevelChange` and withheld from every write. NOTHING here
+    // writes or edits a series, and approving the card writes nothing
+    // either: the scraper and the phone never touch a recurring event; the
+    // card states the change once for the owner to make through the Event
+    // Builder / ICS. Rejecting it is remembered against the same change.
+    foldSeriesLevelOverrideChanges(analyzedEvents) {
+        if (!Array.isArray(analyzedEvents) || analyzedEvents.length < 2) return [];
+        const bySeries = new Map();
+        for (const event of analyzedEvents) {
+            if (!event || typeof event !== 'object') continue;
+            delete event._seriesLevelChange;
+            if (event._mergeNoOp === true || event._seriesLevelFillWithheld || event._chimeraWithheld) continue;
+            if (!SharedCore.isOverrideCreate(event)) continue;
+            const seriesNight = event._original.calendar;
+            const seriesUid = this.normalizeOverrideUid(event.overrideUid
+                || (event._original.scraper && event._original.scraper.overrideUid) || seriesNight.uid);
+            if (!seriesUid) continue;
+            const changes = this.getSeriesNightChanges(event);
+            if (!changes) continue;
+            const local = this.getMergeLocalStartParts(event);
+            const source = String((event._parserConfig && event._parserConfig.name) || event.source || 'the source');
+            if (!bySeries.has(seriesUid)) bySeries.set(seriesUid, []);
+            bySeries.get(seriesUid).push({ event, changes, source, day: local ? local.localDay : String(event.startDate) });
+        }
+        const folded = [];
+        for (const [seriesUid, nights] of bySeries) {
+            // What each source says on every one of its nights.
+            const seriesLevel = new Map();
+            const contested = new Set();
+            const sources = [...new Set(nights.map(night => night.source))];
+            for (const source of sources) {
+                const own = nights.filter(night => night.source === source);
+                if (new Set(own.map(night => night.day)).size < 2) continue;
+                for (const field of Object.keys(own[0].changes)) {
+                    const first = own[0].changes[field];
+                    if (!first.fromKey) continue;
+                    if (!own.every(night => night.changes[field] && night.changes[field].toKey === first.toKey)) continue;
+                    const known = seriesLevel.get(field);
+                    if (known && known.toKey !== first.toKey) { contested.add(field); continue; }
+                    if (known) known.sources.push(source);
+                    else seriesLevel.set(field, { from: first.from, to: first.to, toKey: first.toKey, sources: [source] });
+                }
+            }
+            for (const field of contested) seriesLevel.delete(field);
+            if (seriesLevel.size === 0) continue;
+            const members = nights.filter(night => {
+                const fields = Object.keys(night.changes).filter(field => field !== 'url' || seriesLevel.has('url'));
+                return fields.some(field => seriesLevel.has(field))
+                    && fields.every(field => seriesLevel.has(field) && seriesLevel.get(field).toKey === night.changes[field].toKey);
+            });
+            if (new Set(members.map(night => night.day)).size < 2) continue;
+            // Only what the folded nights actually propose rides on the card.
+            const fields = [...seriesLevel.keys()].filter(field => members.some(night => night.changes[field])).sort();
+            const changes = {};
+            for (const field of fields) changes[field] = { from: seriesLevel.get(field).from, to: seriesLevel.get(field).to };
+            const seriesTitle = String(members[0].event._original.calendar.title || members[0].event.title || 'Unknown');
+            const memberSources = [...new Set(members.map(night => night.source))];
+            const stamp = {
+                uid: seriesUid,
+                title: seriesTitle,
+                fields,
+                changes,
+                sources: memberSources,
+                nights: members.map(night => night.day).sort()
+            };
+            for (const night of members) {
+                // A copy per night: the run file's writer flattens an object
+                // it meets twice, and every folded night must be able to
+                // carry the card.
+                night.event._seriesLevelChange = JSON.parse(JSON.stringify(stamp));
+                folded.push(night.event);
+            }
+            const kept = nights.length - members.length;
+            const said = fields.map(field => `${field} ${changes[field].from} → ${changes[field].to}`).join('; ');
+            console.log(`🪢 SERIES CHANGE: "${seriesTitle}" — ${memberSources.join(', ')} proposes the same change on ${members.length} night(s) of the saved series (${said}); a correction to the series, not to a night — ${members.length} per-night override(s) folded into one series card, nothing written${kept > 0 ? `; ${kept} night(s) with a change of their own keep their card` : ''}`);
+        }
+        return folded;
+    }
+
+    // The stored changes one override night proposes against the series
+    // night it would replace, in a form nights can be compared by:
+    // { field: { from, to, fromKey, toKey } }. A start or an end is its local
+    // clock ("22:00"), everything else its text. null when the night changes
+    // no stored field (its notes are another rule's:
+    // withholdSeriesLevelOverrideFills).
+    getSeriesNightChanges(event) {
+        const proposal = this.buildOwnerReviewProposal(event);
+        const raw = proposal && proposal.changes && typeof proposal.changes === 'object' ? proposal.changes : {};
+        const fields = Object.keys(raw);
+        if (fields.length === 0) return null;
+        const clock = (value) => {
+            if (!value) return '';
+            const parts = this.getMergeLocalStartParts({ timezone: event.timezone, city: event.city, startDate: value });
+            if (!parts) return String(value);
+            return `${String(Math.floor(parts.minutesOfDay / 60)).padStart(2, '0')}:${String(parts.minutesOfDay % 60).padStart(2, '0')}`;
+        };
+        const changes = {};
+        for (const field of fields) {
+            const isDate = field === 'startDate' || field === 'endDate';
+            const from = isDate ? clock(raw[field].from) : String(raw[field].from || '').trim();
+            const to = isDate ? clock(raw[field].to) : String(raw[field].to || '').trim();
+            changes[field] = { from, to, fromKey: SharedCore.normalizeOwnerReviewValue(from), toKey: SharedCore.normalizeOwnerReviewValue(to) };
+        }
+        return changes;
+    }
+
+    // The series card one folded night carries (foldSeriesLevelOverrideChanges):
+    // the saved series as it stands, and the change stated once. Scalars
+    // only, persisted in the decision snapshot. kind 'series-change' is an
+    // answer the phone never executes: there is no write behind it.
+    buildSeriesChangeProposal(event) {
+        const stamp = event && event._seriesLevelChange && typeof event._seriesLevelChange === 'object' ? event._seriesLevelChange : null;
+        const seriesNight = stamp && event._original && event._original.calendar && typeof event._original.calendar === 'object' ? event._original.calendar : null;
+        if (!seriesNight) return null;
+        const savedNotes = this.parseNotesIntoFields(seriesNight.notes || '');
+        const bar = String(seriesNight.bar || savedNotes.bar || event.bar || '');
+        const titleKey = this.getBearVerdictTitleKey(stamp.title, [bar]);
+        if (!titleKey) return null;
+        const iso = (value) => {
+            const ms = SharedCore.toEpochMillis(value);
+            return ms === null ? null : new Date(ms).toISOString();
+        };
+        const changes = {};
+        for (const field of Array.isArray(stamp.fields) ? stamp.fields : []) {
+            if (stamp.changes && stamp.changes[field]) changes[field] = { from: String(stamp.changes[field].from || ''), to: String(stamp.changes[field].to || '') };
+        }
+        return {
+            kind: 'series-change',
+            key: `series-change|${titleKey}|${this.getOwnerReviewPlaceKey({ bar, address: seriesNight.address || savedNotes.address, location: seriesNight.location, city: event.city })}|${stamp.uid}`,
+            title: String(stamp.title || ''),
+            existingTitle: String(stamp.title || ''),
+            // The saved series night this row was compared with.
+            startDate: iso(seriesNight.startDate),
+            endDate: iso(seriesNight.endDate),
+            timezone: event.timezone || this.getCityTimezone(event.city) || null,
+            bar,
+            address: String(seriesNight.address || savedNotes.address || ''),
+            city: String(event.city || ''),
+            location: typeof seriesNight.location === 'string' ? seriesNight.location : '',
+            source: (Array.isArray(stamp.sources) ? stamp.sources : []).join(', '),
+            url: String(seriesNight.website || savedNotes.website || seriesNight.url || ''),
+            ticketUrl: '',
+            image: String(savedNotes.image || ''),
+            cover: '',
+            description: '',
+            seriesUid: String(stamp.uid || ''),
+            seriesNights: (Array.isArray(stamp.nights) ? stamp.nights : []).slice(),
+            changes
+        };
     }
 
     // What an override would ADD to the series night it replaces, when
