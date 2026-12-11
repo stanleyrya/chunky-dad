@@ -3929,9 +3929,10 @@ test('unchanged address keeps the calendar pin; a divergent fresh geocode is fla
   const adapter = buildArbitrationAdapter({});
 
   // Geocode jitter (well under the 0.4km threshold): pin kept, logged, but not flagged
+  // (70 m: outside the same-pin radius, whose own rung and log line are tested apart).
   const near = await capturePinMerge(core,
     buildPinExisting(),
-    buildPinScraped({ location: '32.8106, -96.8110709' }),
+    buildPinScraped({ location: '32.81117, -96.8110709' }),
     { httpAdapter: adapter });
   assert.equal(near.finalEvent.location, '32.810535, -96.8110709', 'the calendar pin must survive geocode jitter');
   assert.ok(near.logLines.includes('📍 MERGE: "FURBALL" location kept calendar pin (address unchanged)'),
@@ -6264,6 +6265,70 @@ test('name, not night: a bear word inside a performer, venue or handle name does
   assert.equal(classify({ title: 'Facebook', bar: 'Woofs Atlanta', city: 'atlanta', description: 'Bearracuda is the biggest bear dance party.' }).source, 'description-brand');
 });
 
+test('name, not night: a bear word in the part of the title the page credits as host does not settle the keyword tier', async () => {
+  const core = createNameNotNightCore();
+  const classify = (event) => core.classifyBearKeywordMatch(
+    event,
+    core.matchBearKeywords(`${event.title || ''} ${event.description || ''} ${event.bar || ''}`)
+  );
+  // Verbatim from run 20261211-054609 (Red Eye NY, read on gaytherings.com).
+  const zine = {
+    title: 'Bear It Zine – GO DEEPER Magazine Tour',
+    bar: 'Red Eye NY',
+    city: 'nyc',
+    description: 'Leave your inhibitions at the door. Learn more: https://gaytherings.com/events/eve4954176 Bear It Zine invites you to an after-dark experience celebrating the launch of the GO DEEPER Magazine Tour in New York City. A gathering where sensuality meets self-expression.',
+    _organizer: 'Gaytherings'
+  };
+  const tier = classify(zine);
+  assert.equal(tier.shortCircuit, false);
+  assert.equal(tier.source, 'name-only', 'not the title, and not the registry short name "BEAR IT" inside the host\'s name');
+  assert.deepEqual(tier.names.map(entry => [entry.keyword, entry.shape]), [['bear', "the host's own name"]]);
+  for (const description of [
+    'Presented by Bear It Zine: the GO DEEPER Magazine Tour comes to New York.',
+    'BEAR IT ZINE is proud to present the Go Deeper Magazine Tour.'
+  ]) {
+    assert.equal(classify({ ...zine, description }).source, 'name-only', description);
+  }
+
+  // The title still settles the tier when the page does not say so.
+  const title = { shortCircuit: true, source: 'title', brand: '' };
+  for (const event of [
+    // No description, or one that credits nobody.
+    { ...zine, description: '' },
+    { ...zine, description: 'A zine launch with DJs until late.' },
+    // The host is credited, but the description does not name the other part as what is on.
+    { ...zine, description: 'Bear It Zine invites you to an after-dark experience.' },
+    // One part only: the bear word is the night's own name.
+    { title: 'Bear Happy Hour', description: 'Bear Happy Hour invites you to two-for-one drinks.' },
+    { title: 'Hibearnation: Body at Phoenix', bar: 'Phoenix Bar', description: 'Hibearnation presents Body at Phoenix, our winter party.' },
+    // Both parts say bear.
+    { title: 'Bear Club Leeds – Bear Pool Party', description: 'Bear Club Leeds invites you to the Bear Pool Party.' },
+    // A registry brand is the whole host part, or the event is a registry bear promoter's own.
+    { title: 'Bear it MTL – Winter Edition', description: 'Bear it MTL invites you to the Winter Edition of the party.' },
+    { title: 'Bears Sitges Week – Farewell Pink Party', description: 'Bears Sitges Week presents the Farewell Pink Party by Scandal.', url: 'https://bearssitges.org/bears-sitges-week/' }
+  ]) {
+    assert.deepEqual(classify(event), title, `${event.title} / ${event.description}`);
+  }
+  // A registry brand named elsewhere in the description still settles it.
+  assert.equal(classify({ ...zine, description: `${zine.description} A Bearracuda production.` }).source, 'description-brand');
+
+  // The AI tier is asked, and with no AI the keyword verdict stands.
+  const lines = [];
+  const originalLog = console.log;
+  const judge = async (adapter) => {
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await createNameNotNightCore().computeBearCheckDecision(zine, bearCheckConfig('enforce', { name: 'Red Eye NY', siteRole: 'venue' }), adapter); } finally { console.log = originalLog; }
+  };
+  const asked = buildTagAwareAdapter({ verdict: 'not_bear', eventEvidence: [], reason: 'a magazine launch party' });
+  const decision = await judge(asked);
+  assert.equal(decision.result, 'not_bear');
+  assert.ok(asked.calls.length > 0);
+  assert.ok(lines.some(line => line.startsWith('🎭 NAME, NOT NIGHT: "Bear It Zine – GO DEEPER Magazine Tour" — keyword bear in the host\'s own name')), lines.join('\n'));
+  const down = await judge(buildTagAwareAdapter({}, {}, { fail: true }));
+  assert.equal(down.result, 'bear');
+  assert.equal(down.provenance, 'keyword: bear (ai unavailable)');
+});
+
 test('name, not night: the AI tier judges a name-only hit; with no AI the keyword verdict stands', async () => {
   const core = createNameNotNightCore();
   const lines = [];
@@ -6546,7 +6611,10 @@ test('bear check enforce: untrusted sources rescue on bear, flag on unsure, drop
     // An AI 'bear' verdict on an UNCURATED source must carry event-level
     // evidence to survive the evidence gate (see the gate tests below).
     { verdict: { verdict: 'bear', reason: 'bear promoter event', eventEvidence: ['Treasure Trail'] }, kept: true, bearReview: undefined, isBearEvent: true },
-    { verdict: { verdict: 'unsure', reason: 'cannot tell' }, kept: true, bearReview: 'unsure — ai: cannot tell', isBearEvent: undefined },
+    // An unsure keeps its flag when the model had something in hand; with
+    // nothing but the name it is treated as not bear (isEmptyHandedUnsure).
+    { verdict: { verdict: 'unsure', reason: 'cannot tell', eventEvidence: ['Treasure Trail'] }, kept: true, bearReview: 'unsure — ai: cannot tell', isBearEvent: undefined },
+    { verdict: { verdict: 'unsure', reason: 'cannot tell' }, kept: false },
     { verdict: { verdict: 'not_bear', reason: 'lesbian night' }, kept: false }
   ];
   for (const testCase of cases) {
@@ -30843,10 +30911,12 @@ test('aggregator: a listing site row the model can say nothing about goes to the
   assert.match(drops[0].reason, /\[listing site, no bear evidence\]$/);
   assert.equal(drops[0].event.title, 'PONPON', 'the whole record rides along, so it can be recovered');
 
-  // The same answer on a venue's or promoter's own page is still a question.
-  const firstParty = await createCore().filterBearEvents([{ title: 'PONPON', bar: 'Club Nine' }], bearCheckConfig('enforce'), buildBearVerdictAdapter(unsure), []);
-  assert.equal(firstParty.length, 1);
-  assert.match(firstParty[0].bearReview, /^unsure — ai: /);
+  // The same answer on a venue's or promoter's own page goes to the same
+  // pile since 2026-12-11, under its own reason (isEmptyHandedUnsure).
+  const firstPartyDrops = [];
+  const firstParty = await createCore().filterBearEvents([{ title: 'PONPON', bar: 'Club Nine' }], bearCheckConfig('enforce'), buildBearVerdictAdapter(unsure), firstPartyDrops);
+  assert.equal(firstParty.length, 0);
+  assert.match(firstPartyDrops[0].reason, /\[unsure with nothing in hand: no quote, no bear word, no poster text\]$/);
 
   // Report mode changes nothing and collects nothing.
   const reportDrops = [];
@@ -30885,6 +30955,88 @@ test('aggregator: a not-bear held because the row names a usually-bear promoter 
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, false, { siteRole: 'aggregator' }), true);
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, true, { siteRole: 'aggregator' }), false, 'a trusted promoter is never dropped here');
   assert.equal(core.isAggregatorShrug({ result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x' }, false, { siteRole: 'venue' }), false);
+});
+
+// ---------------------------------------------------------------------------
+// An unsure with nothing in hand is not a question (2026-12-11). Fixtures
+// are verbatim from run 20261211-054609.
+// ---------------------------------------------------------------------------
+
+test('unsure, nothing in hand: a first-party unsure that rests on a name alone goes to the Not-bear pile with its reason', async () => {
+  const lodge = bearCheckConfig('enforce', { name: 'Lodge NY', urls: ['https://calendar.google.com/calendar/ical/info%40lodgeny.com/public/basic.ics'] });
+  const animal = bearCheckConfig('enforce', { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] });
+  const stag = { title: 'Lodge NY: Stag HK', description: 'Sign up at nycstag.com.', address: '457 W 56th St, 2nd Fl, New York, NY 10036, USA', city: 'nyc', _organizer: 'Lodge NY', _promoter: 'Lodge NY', _promoterEvidence: 'organizer' };
+  const jeremy = { title: 'W. Jeremy', bar: 'Animal', city: 'nyc', _sourcePageUrl: 'https://animal.nyc/' };
+  const lines = [];
+  const originalLog = console.log;
+  const run = async (events, config, adapter, drops) => {
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return await createNameNotNightCore().filterBearEvents(events, config, adapter, drops); } finally { console.log = originalLog; }
+  };
+
+  const drops = [];
+  const kept = await run([stag], lodge, buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'The title and description contain no bear-specific wording or evidence of bear community targeting.' }), drops);
+  assert.equal(kept.length, 0, 'not proposed');
+  assert.equal(drops.length, 1, 'in the Not-bear pile');
+  assert.equal(drops[0].event.title, 'Lodge NY: Stag HK', 'the whole record rides along, so it can be brought back');
+  assert.match(drops[0].reason, /^ai: The title and description contain no bear-specific wording.* \[unsure with nothing in hand: no quote, no bear word, no poster text\]$/);
+  assert.ok(lines.some(line => line.startsWith('🫥 UNSURE, NOTHING IN HAND: "Lodge NY: Stag HK" — the model answered unsure and quoted nothing')), lines.join('\n'));
+  const jeremyDrops = [];
+  assert.equal((await run([jeremy], animal, buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'no wording' }), jeremyDrops)).length, 0);
+  assert.equal(jeremyDrops.length, 1);
+
+  // Report mode changes nothing and collects nothing.
+  const reportDrops = [];
+  await run([jeremy], bearCheckConfig('report', { name: 'Animal', siteRole: 'venue' }), buildTagAwareAdapter({ verdict: 'unsure', eventEvidence: [], reason: 'x' }), reportDrops);
+  assert.equal(reportDrops.length, 0);
+});
+
+test('unsure, nothing in hand: an unsure with something in hand keeps its flag', async () => {
+  const venue = bearCheckConfig('enforce', { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] });
+  const unsure = (eventEvidence = []) => buildTagAwareAdapter({ verdict: 'unsure', eventEvidence, reason: 'too thin to tell' });
+  const flagged = async (event, config, adapter, core = createNameNotNightCore()) => {
+    const drops = [];
+    const kept = await core.filterBearEvents([event], config, adapter, drops);
+    assert.equal(drops.length, 0, event.title);
+    assert.equal(kept.length, 1, event.title);
+    return kept[0];
+  };
+
+  // The model quoted words that are in the event's own text.
+  const quoted = await flagged({ title: 'Big Boy', bar: 'Animal', description: 'A night for the big boys and those who love them.' }, venue, unsure(['big boys']));
+  assert.match(quoted.bearReview, /^unsure — ai: too thin to tell$/);
+  // A bear word the keyword tier deferred: in the description only…
+  await flagged({ title: 'Sunday Session', bar: 'Animal', description: 'Otters welcome, as is everyone.' }, venue, unsure());
+  // …or inside a name in the title.
+  await flagged({ title: 'Sunday Night Ft. DJ Papa Bear', bar: 'Animal' }, venue, unsure());
+  // The event has a poster the model read (Camp Out Poconos' SEASON OPENER).
+  const withPoster = createNameNotNightCore();
+  withPoster.setFlyerEvidenceLookup(() => ({ text: 'SEASON OPENER\nMAY 1-3\nPOOL OPENS', classification: 'event-flyer' }));
+  await flagged({ title: 'SEASON OPENER', bar: 'Camp Out', description: 'Check back soon for more info!', image: 'https://campout.example/opener.jpg' }, venue, unsure(), withPoster);
+  // A bear answer the evidence gate demoted is a lead.
+  const demoted = await flagged({ title: 'Meat Rack', bar: 'Animal' }, venue, buildTagAwareAdapter({ verdict: 'bear', eventEvidence: [], reason: 'a known bear night' }));
+  assert.match(demoted.bearReview, /\[evidence gate: no event-level evidence quoted\]$/);
+  // No judge ran: never drop on a missing judge.
+  const noJudge = await flagged({ title: 'W. Jeremy', bar: 'Animal' }, venue, buildTagAwareAdapter({}, {}, { fail: true }));
+  assert.equal(noJudge.bearReview, 'unsure — fallback: ai unavailable');
+  // A trusted source never loses an event.
+  await flagged({ title: 'W. Jeremy', bar: 'Animal' }, { ...venue, alwaysBear: true }, unsure());
+});
+
+test('unsure, nothing in hand: read off the decision, never off the model\'s sentence', () => {
+  const core = createNameNotNightCore();
+  const config = bearCheckConfig('enforce');
+  const event = { title: 'W. Jeremy', bar: 'Animal' };
+  const base = { result: 'unsure', aiAnswer: 'unsure', provenance: 'ai: x', unsureEvidence: [] };
+  assert.equal(core.isEmptyHandedUnsure(base, event, config), true);
+  assert.equal(core.isEmptyHandedUnsure({ ...base, unsureEvidence: ['bear'] }, event, config), false);
+  assert.equal(core.isEmptyHandedUnsure({ ...base, aiAnswer: 'not_bear' }, event, config), false, 'a not-bear held for a usually-bear promoter');
+  assert.equal(core.isEmptyHandedUnsure({ ...base, aiAnswer: 'bear' }, event, config), false, 'a bear the evidence gate demoted');
+  assert.equal(core.isEmptyHandedUnsure({ result: 'unsure', provenance: 'fallback: ai unavailable' }, event, config), false, 'no judge ran');
+  assert.equal(core.isEmptyHandedUnsure({ ...base, manualStore: true }, event, config), false);
+  assert.equal(core.isEmptyHandedUnsure(base, event, { ...config, alwaysBear: true }), false);
+  // A promoter the owner tracks as usually bear, named by the event itself.
+  assert.equal(core.isEmptyHandedUnsure(base, { title: 'Treasure Trail: Rim Reaper', _promoter: 'Bearracuda', _promoterEvidence: 'title' }, config), false);
 });
 
 test('tags: a stored bear verdict given without tags is described by the machine like any bear event; a stored not-bear is never rescued', async () => {
@@ -36065,4 +36217,454 @@ test('venue statements: the venue-other-night stamp rides across the calendar me
   assert.equal(copy._aggregatorUnbackedWithheld.noCard, undefined, 'the parsed record is not rewritten');
   assert.equal(core.isOwnerReviewCandidate(merged), false);
   assert.deepEqual(SharedCore.filterEventsForExecution([merged]), [], 'and it writes nothing');
+});
+
+// ---------------------------------------------------------------------------
+// Place rules (fix wave 2026-12-11): an aggregator never moves a saved pin,
+// two pins a few metres apart are one place, and a bar name is compared
+// inside its city with the city's own names set aside.
+// ---------------------------------------------------------------------------
+
+// The saved weekly "Bears Are Animals" night (hand-made: a pin and a maps
+// link, no address on record) against a scraped copy with the curated pin.
+function buildSeriesNightPair(core, scrapedOverrides = {}) {
+  const start = new Date('2027-01-08T00:00:00.000Z');
+  const scraped = {
+    title: 'Bears Are Animals', startDate: start, endDate: null, source: 'ai-web', city: 'nyc',
+    bar: 'Animal', address: '307 Meeker Ave, Brooklyn, NY 11211', location: '40.7173904, -73.9493112',
+    gmaps: 'https://www.google.com/maps/search/?api=1&query=Animal%2C%20307%20Meeker%20Ave',
+    cover: 'Free',
+    _parserConfig: { name: 'Gathr', siteRole: 'aggregator', urls: ['https://gathrparty.com/'] },
+    _fieldPriorities: core.getResolvedFieldPriorities({}),
+    ...scrapedOverrides
+  };
+  const existing = {
+    title: 'Bears Are Animals', startDate: start, endDate: new Date('2027-01-08T03:00:00.000Z'),
+    location: '40.71739735291992, -73.94930680925715', url: '',
+    notes: ['bar: Animal', 'website: https://animal.nyc', 'gmaps: https://maps.app.goo.gl/ownersOwnLink', 'timezone: America/New_York'].join('\n')
+  };
+  return { scraped, existing };
+}
+
+async function mergeSeriesNight(core, scrapedOverrides) {
+  const { scraped, existing } = buildSeriesNightPair(core, scrapedOverrides);
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let merged;
+  try { merged = await core.createFinalEventObject(existing, scraped, { httpAdapter: buildArbitrationAdapter({}) }); } finally { restore(); }
+  return { merged, existing, lines };
+}
+
+test('calendar merge: an aggregator never moves a saved pin or rebuilds a saved maps link (Bears Are Animals)', async () => {
+  const core = createCore();
+  const near = await mergeSeriesNight(core, {});
+  assert.equal(near.merged.location, near.existing.location, 'the saved pin stays to the last decimal');
+  assert.equal(near.merged.gmaps, 'https://maps.app.goo.gl/ownersOwnLink', 'the saved maps link stays');
+  assert.equal(near.merged.address, '307 Meeker Ave, Brooklyn, NY 11211', 'a blank is still filled');
+  assert.ok(!near.merged._changes.includes('location'), `no pin change: ${JSON.stringify(near.merged._changes)}`);
+  assert.ok(!near.lines.some(line => /clobbered .*(location|gmaps)/.test(line)), JSON.stringify(near.lines.filter(l => l.includes('clobbered'))));
+  // A pin two kilometres off is a real disagreement: still the saved one, and the log says who kept it.
+  const far = await mergeSeriesNight(core, { location: '40.7350000, -73.9493112' });
+  assert.equal(far.merged.location, far.existing.location);
+  assert.ok(far.lines.some(line => line.startsWith('🧭 AGGREGATOR:') && line.includes('location')), JSON.stringify(far.lines.filter(l => l.includes('AGGREGATOR'))));
+});
+
+test('calendar merge: two pins a few metres apart are one place for any source; a real move still moves', async () => {
+  const core = createCore();
+  const firstParty = { _parserConfig: { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] } };
+  const jitter = await mergeSeriesNight(core, firstParty);
+  assert.equal(jitter.merged.location, jitter.existing.location, 'sub-building jitter keeps the saved pin');
+  assert.ok(jitter.lines.includes('📍🤏 MERGE: "Bears Are Animals" scraped pin is 1 m from the saved one — the same place, saved pin kept'),
+    JSON.stringify(jitter.lines.filter(l => l.includes('📍'))));
+  assert.ok(!jitter.merged._changes.includes('location'));
+  // No address on record and a pin 2 km away: the fresh pin wins, as before.
+  const moved = await mergeSeriesNight(core, { ...firstParty, location: '40.7350000, -73.9493112' });
+  assert.equal(moved.merged.location, '40.7350000, -73.9493112');
+  assert.ok(moved.merged._changes.includes('location'));
+});
+
+test('isSamePin / computeCalendarWriteChanges: the same-place radius, never text', () => {
+  const core = createCore();
+  assert.equal(core.isSamePin('40.71739735291992, -73.94930680925715', '40.7173904, -73.9493112'), true, '0.9 m');
+  assert.equal(core.isSamePin('40.7173904, -73.9493112', '40.7173904, -73.9493112'), true);
+  assert.equal(core.isSamePin('40.7173904, -73.9493112', '40.7177000, -73.9493112'), false, '34 m is another door');
+  assert.equal(core.isSamePin('Animal, Brooklyn', '40.7173904, -73.9493112'), false, 'text is not a pin');
+  assert.equal(core.isSamePin('', ''), true);
+  const saved = { title: 'T', startDate: new Date('2027-01-08T00:00:00Z'), endDate: new Date('2027-01-08T03:00:00Z'), location: '40.71739735291992, -73.94930680925715', notes: 'n', isAllDay: false };
+  const same = { ...saved, location: '40.7173904, -73.9493112', url: '' };
+  assert.deepEqual(core.computeCalendarWriteChanges(same, saved, { website: '' }), []);
+  assert.deepEqual(core.computeCalendarWriteChanges({ ...same, location: '40.7350000, -73.9493112' }, saved, { website: '' }), ['location']);
+});
+
+const CITY_NAME_BARS = {
+  nyc: [
+    { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306' },
+    { name: 'Rockbar', city: 'nyc', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7327, -74.0098' },
+    { name: 'Bareburger', city: 'nyc', address: '2233 Broadway, New York', coordinates: '40.7853, -73.9790' },
+    { name: "Bareburger Hell's Kitchen", city: 'nyc', address: '366 W 46th St, New York', coordinates: '40.7605, -73.9900' }
+  ],
+  seattle: [
+    { name: 'Seattle Eagle', city: 'seattle', address: '314 E Pike St, Seattle, WA', coordinates: '47.6141, -122.3274' },
+    { name: 'Eagle Lynnwood', city: 'seattle', address: '1 Main St, Lynnwood, WA', coordinates: '47.8209, -122.3151' }
+  ],
+  phoenix: [
+    { name: 'Phoenix', city: 'phoenix', address: '1 Central Ave, Phoenix, AZ', coordinates: '33.4484, -112.0740' }
+  ]
+};
+
+function createCityNameCore() {
+  return new SharedCore({
+    nyc: { timezone: 'America/New_York', calendar: 'chunky-dad-nyc', patterns: ['new york', 'nyc', 'manhattan', 'brooklyn'] },
+    seattle: { timezone: 'America/Los_Angeles', calendar: 'chunky-dad-seattle', patterns: ['seattle', 'lynnwood'] },
+    phoenix: { timezone: 'America/Phoenix', calendar: 'chunky-dad-phoenix', patterns: ['phoenix'] }
+  }, { eventSchema: EventSchema, bars: CITY_NAME_BARS });
+}
+
+test('findCuratedBarByName: inside its city a bar answers without the city\'s own name', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  try {
+    const nyc = core.getCuratedCityBars('nyc');
+    assert.equal(core.findCuratedBarByName(nyc, 'The Eagle').name, 'Eagle NYC');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle').name, 'Eagle NYC');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle New York').name, 'Eagle NYC', 'a two-word city name');
+    assert.equal(core.findCuratedBarByName(nyc, 'ROCKBAR NYC').name, 'Rockbar');
+    assert.equal(core.findCuratedBarByName(nyc, 'Bareburger').name, 'Bareburger', 'the exact rung still answers first');
+    assert.equal(core.findCuratedBarByName(nyc, 'Eagle Bar'), null, 'never a substring');
+    assert.equal(core.findCuratedBarByName(nyc, 'Seattle Eagle'), null, 'another city\'s name is part of the name');
+    assert.equal(core.findCuratedBarByName(nyc, 'NYC'), null, 'nothing left is no name');
+    // Two curated bars share the bare name: it matches none.
+    const seattle = core.getCuratedCityBars('seattle');
+    assert.equal(core.findCuratedBarByName(seattle, 'The Eagle'), null);
+    assert.equal(core.findCuratedBarByName(seattle, 'Seattle Eagle').name, 'Seattle Eagle');
+    // A bar called after its city keeps its name.
+    assert.equal(core.findCuratedBarByName(core.getCuratedCityBars('phoenix'), 'Phoenix').name, 'Phoenix');
+    // A list that is not a city's own (a copy) stays on the exact rung unless the city is named.
+    assert.equal(core.findCuratedBarByName(nyc.slice(), 'The Eagle'), null);
+    assert.equal(core.findCuratedBarByName(nyc.slice(), 'The Eagle', 'nyc').name, 'Eagle NYC');
+  } finally { restore(); }
+  assert.equal(lines.filter(line => line === '🏙️ BAR NAME: "The Eagle" is nyc\'s curated "Eagle NYC" — the same name once the city\'s own name is set aside').length, 1, 'said once');
+  assert.ok(lines.includes('🏙️ BAR NAME: "The Eagle" could be "Seattle Eagle" or "Eagle Lynnwood" in seattle once the city\'s own name is set aside — matches none'), JSON.stringify(lines));
+});
+
+test('findCuratedBarCityByName keeps to whole names: an unknown city has no name to set aside', () => {
+  const core = createCityNameCore();
+  assert.equal(core.findCuratedBarCityByName('The Eagle'), null);
+  assert.equal(core.findCuratedBarCityByName('Rockbar').city, 'nyc');
+});
+
+function buildNameOnlyBarEvent(overrides = {}) {
+  return {
+    title: 'Bear Happy Hour', startDate: new Date('2026-11-27T23:00:00.000Z'), city: 'nyc',
+    bar: 'The Eagle', barSource: 'geo-poi', address: '86 Fleet Place, New York, New York', addressSource: 'geo-poi',
+    location: '40.6931826, -73.9821513', pinSource: 'geocoded-exact',
+    _geocodeQuery: 'The Eagle, new york', _geocodeQueryHadAddress: false, _geoPoiName: 'The Eagle', _geoPoiBarMatch: true,
+    ...overrides
+  };
+}
+
+test('new venue candidates: a bare name the city already curates raises no card (The Eagle, nyc)', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let candidates;
+  try { candidates = core.buildNewVenueCandidates([buildNameOnlyBarEvent()], { now: Date.parse('2026-12-11T10:00:00Z') }); } finally { restore(); }
+  assert.deepEqual(candidates, []);
+});
+
+test('new venue candidates: a name-only lookup and finished-only events are said on the card, not withheld', () => {
+  const core = createCityNameCore();
+  const now = Date.parse('2026-12-11T10:00:00Z');
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let weak, strong;
+  try {
+    weak = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge' })], { now });
+    strong = core.buildNewVenueCandidates([
+      buildNameOnlyBarEvent({ bar: 'Parkside Lounge' }),
+      buildNameOnlyBarEvent({ bar: 'Parkside Lounge', startDate: new Date('2027-01-15T23:00:00.000Z'), address: '317 E Houston St, New York, NY 10002', addressSource: 'page', _geocodeQueryHadAddress: true })
+    ], { now });
+  } finally { restore(); }
+  assert.equal(weak.length, 1, 'report only: the card is still raised');
+  assert.ok(weak[0].evidence.some(line => line.includes('searching the map for the name alone')), JSON.stringify(weak[0].evidence));
+  assert.ok(weak[0].evidence.includes('⚠️ named only by events that are already over'));
+  assert.ok(lines.includes('🪞 NEW VENUE (report only): "Parkside Lounge" (nyc) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration'));
+  assert.ok(lines.includes('⌛ NEW VENUE (report only): "Parkside Lounge" (nyc) is named only by events that are already over'));
+  assert.equal(strong.length, 1);
+  assert.ok(!strong[0].evidence.some(line => line.includes('name alone') || line.includes('already over')), JSON.stringify(strong[0].evidence));
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent()), true);
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ barSource: 'page-adjacent' })), false);
+  assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ _geocodeQueryHadAddress: true })), false);
+});
+
+test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
+  const core = createCityNameCore();
+  const context = { cityKey: 'nyc' };
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Rockbar NYC', 'Rockbar', context), { winner: 'b', reason: 'matches curated bar data (Rockbar)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Eagle NYC', 'The Eagle', context), { winner: 'a', reason: 'matches curated bar data (Eagle NYC)' });
+  assert.deepEqual(core.resolveConflictDeterministically('bar', 'Some Loft', 'The Eagle', context), { winner: 'b', reason: 'matches curated bar data (Eagle NYC)' });
+});
+
+// ---------------------------------------------------------------------------
+// 2026-12-11 (run 20261211-054609): the house closing hour, and one card for
+// a correction to a saved series.
+// ---------------------------------------------------------------------------
+const W1211_ANIMAL = { name: 'Animal', siteRole: 'venue', urls: ['https://animal.nyc/'] };
+function w1211AnimalRow(title, start, overrides = {}) {
+  // animal.nyc's JSON-LD: every night ends 04:00 local, whatever is on.
+  const startDate = new Date(start);
+  const endDate = new Date(`${new Date(startDate.getTime() + 5 * 3600000).toISOString().slice(0, 10)}T09:00:00.000Z`);
+  return {
+    title, startDate, endDate, bar: 'Animal', address: '307 Meeker Av, Brooklyn, NY 11211', city: 'nyc', timezone: 'America/New_York',
+    source: 'ai-web', _extractionSource: 'jsonld', _sourcePageUrl: 'https://animal.nyc/', _parserConfig: W1211_ANIMAL,
+    _fieldPriorities: { endDate: { merge: 'ai' }, startDate: { merge: 'ai' } },
+    ...overrides
+  };
+}
+
+test('house hours: one end clock on every row across different parties is the house closing hour; different ends, few parties, or several rooms are not', () => {
+  const core = w1210Core();
+  const animal = () => [
+    w1211AnimalRow('Bears Are Animals', '2026-12-18T00:00:00.000Z'),
+    w1211AnimalRow('CUIR', '2026-12-17T03:00:00.000Z'),
+    w1211AnimalRow('86\'D', '2026-12-15T01:00:00.000Z'),
+    w1211AnimalRow('Bears Are Animals', '2027-01-08T03:00:00.000Z'),
+    // A row with no end takes no part.
+    w1211AnimalRow('Tigga Calore', '2026-12-24T03:00:00.000Z', { endDate: null })
+  ];
+  const rows = animal();
+  const { result: stamped, logs } = w1210Quiet(() => core.markHouseClosingEnds(rows));
+  assert.equal(stamped, 4);
+  assert.deepEqual(rows[0]._houseClosingEnd, { clock: '04:00', rows: 4, titles: 3 });
+  assert.equal(rows[4]._houseClosingEnd, undefined);
+  assert.equal(new Date(rows[0].endDate).toISOString(), '2026-12-18T09:00:00.000Z', 'the end stays on the record');
+  assert.equal(logs.filter((line) => /^🛎️ HOUSE HOURS: animal\.nyc gives the same end 04:00 on all 4 row\(s\) with an end, across 3 different parties/.test(line)).length, 1, logs.join('\n'));
+
+  // Rows, not parties: one repeating party repeats its own hours (count-parties-not-rows).
+  const oneParty = [0, 7, 14, 21].map((days) => w1211AnimalRow('Beer Blast', new Date(Date.parse('2027-01-03T22:00:00.000Z') + days * 86400000).toISOString()));
+  assert.equal(w1210Quiet(() => core.markHouseClosingEnds(oneParty)).result, 0);
+  const twoParties = [w1211AnimalRow('A Night', '2026-12-18T00:00:00.000Z'), w1211AnimalRow('B Night', '2026-12-19T00:00:00.000Z'), w1211AnimalRow('B Night', '2026-12-26T00:00:00.000Z')];
+  assert.equal(w1210Quiet(() => core.markHouseClosingEnds(twoParties)).result, 0);
+
+  // A source whose parties carry different ends keeps every end as stated (Eagle NYC: Beer Blast 22:00 among 04:00 nights).
+  const mixed = animal();
+  mixed[1].endDate = new Date('2026-12-17T07:00:00.000Z');
+  assert.equal(w1210Quiet(() => core.markHouseClosingEnds(mixed)).result, 0);
+  assert.equal(mixed[0]._houseClosingEnd, undefined);
+
+  // A promoter's parties in different rooms, all ending at one hour, state their own ends.
+  const rooms = animal();
+  rooms[1].bar = 'Precinct DTLA'; rooms[1].address = '357 S Broadway, Los Angeles, CA';
+  assert.equal(w1210Quiet(() => core.markHouseClosingEnds(rooms)).result, 0);
+
+  // Another site in the same batch is judged by its own rows.
+  const twoSites = animal().concat([w1211AnimalRow('Elsewhere', '2026-12-18T00:00:00.000Z', { _sourcePageUrl: 'https://other.example/', endDate: new Date('2026-12-18T05:00:00.000Z') })]);
+  assert.equal(w1210Quiet(() => core.markHouseClosingEnds(twoSites)).result, 4);
+  // A stale stamp does not survive a second look.
+  const restamped = animal();
+  restamped[0]._houseClosingEnd = { clock: '04:00', rows: 9, titles: 9 };
+  restamped[1].endDate = new Date('2026-12-17T07:00:00.000Z');
+  w1210Quiet(() => core.markHouseClosingEnds(restamped));
+  assert.equal(restamped[0]._houseClosingEnd, undefined);
+});
+
+test('house hours: the closing hour never replaces a saved end — not by the stated-clock rule, not over a 3h-shaped saved end; a stated end still does', async () => {
+  const core = w1210Core();
+  // The owner's weekly series night: 7 to 10 PM, exactly three hours.
+  const saved = (overrides = {}) => buildSavedTysNight({ name: 'Bears Are Animals', startDate: new Date('2026-12-18T00:00:00.000Z'), endDate: new Date('2026-12-18T03:00:00.000Z'), ...overrides }, ['cadence: FREQ=WEEKLY;BYDAY=TH']);
+  const house = { clock: '04:00', rows: 18, titles: 14 };
+  const row = (overrides = {}) => w1211AnimalRow('Bears Are Animals', '2026-12-18T00:00:00.000Z', { bar: 'Ty\'s Bar NYC', address: '114 Christopher St, New York, NY 10014, USA', location: '40.7333, -74.0031', _houseClosingEnd: house, ...overrides });
+
+  const { result: kept, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), row(), {}));
+  assert.equal(new Date(kept.endDate).toISOString(), '2026-12-18T03:00:00.000Z', 'the happy hour still ends at 10 PM');
+  assert.ok(logs.some((line) => /^🛎️ MERGE: "Bears Are Animals" field=endDate kept the saved end — the scraped end is the house closing hour \(04:00 on all 18 rows of the source, 14 different parties\)/.test(line)), logs.join('\n'));
+  assert.ok(!logs.some((line) => /🕰️ MERGE|🕓 MERGE|AI MERGE/.test(line)), 'no rung that lets a stated end win ran, and nothing went to the model');
+  assert.ok((kept._mergeDecisions || []).some((decision) => decision.field === 'endDate' && decision.source === 'deterministic' && /house closing hour/.test(decision.reason)));
+  assert.equal(kept.endUnknown, undefined, 'the saved end is not relabelled');
+
+  // The same row without the stamp is today's behaviour: a stated end replaces the 3h-shaped saved one.
+  const stated = await w1210Quiet(() => core.createFinalEventObject(saved(), row({ _houseClosingEnd: undefined }), {}));
+  assert.equal(new Date(stated.result.endDate).toISOString(), '2026-12-18T09:00:00.000Z');
+  // …and over a saved end of another length the stated-clock rule decides, as before (Rockbar, Eagle NYC).
+  const longer = saved({ endDate: new Date('2026-12-18T05:00:00.000Z') });
+  const clock = await w1210Quiet(() => core.createFinalEventObject(longer, row({ _houseClosingEnd: undefined }), {}));
+  assert.ok(clock.logs.some((line) => /🕰️ MERGE: ".*" field=endDate takes the source's stated clock/.test(line)));
+  const houseOverLonger = await w1210Quiet(() => core.createFinalEventObject(saved({ endDate: new Date('2026-12-18T05:00:00.000Z') }), row(), {}));
+  assert.equal(new Date(houseOverLonger.result.endDate).toISOString(), '2026-12-18T05:00:00.000Z');
+  const record = row();
+  assert.equal(core.sourceStatedClockStands('endDate', record, { title: 'x', startDate: record.startDate, endDate: new Date('2026-12-18T05:00:00.000Z'), timezone: 'America/New_York', city: 'nyc' }, record), null);
+  assert.match(core.sourceStatedClockStands('startDate', row({ startDate: new Date('2026-12-18T01:00:00.000Z') }), { title: 'x', startDate: record.startDate, endDate: record.endDate, timezone: 'America/New_York', city: 'nyc' }, record), /states this start/, 'the start is still the source\'s to state');
+
+  // A night whose stated start is at the saved end: no end is stated for it, so it takes the one default.
+  const late = await w1210Quiet(() => core.createFinalEventObject(saved({ startDate: new Date('2027-01-08T00:00:00.000Z'), endDate: new Date('2027-01-08T03:00:00.000Z') }),
+    w1211AnimalRow('Bears Are Animals', '2027-01-08T03:00:00.000Z', { bar: 'Ty\'s Bar NYC', address: '114 Christopher St, New York, NY 10014, USA', location: '40.7333, -74.0031', _houseClosingEnd: house }), {}));
+  assert.equal(new Date(late.result.startDate).toISOString(), '2027-01-08T03:00:00.000Z');
+  assert.equal(new Date(late.result.endDate).toISOString(), '2027-01-08T06:00:00.000Z');
+  assert.equal(late.result.endUnknown, true);
+  assert.ok(late.logs.some((line) => /^🛎️ MERGE: "Bears Are Animals" starts at or after the saved end/.test(line)));
+
+  // No saved end to protect: a new event still shows the house hours.
+  assert.equal(core.hasHouseClosingEnd(row()), true);
+  assert.equal(core.hasHouseClosingEnd(row({ endDate: null })), false);
+});
+
+test('house hours: through the parser fold the stamp follows the end it describes', async () => {
+  const core = w1210Core();
+  const house = { clock: '04:00', rows: 18, titles: 14 };
+  const venue = () => w1211AnimalRow('Bears Are Animals', '2026-12-18T00:00:00.000Z', { _houseClosingEnd: house });
+  const copy = (overrides = {}) => ({ ...w1211AnimalRow('Bears Are Animals', '2026-12-18T00:00:00.000Z'), _parserConfig: W1210_THOTYSSEY, _extractionSource: 'ai', _sourcePageUrl: 'https://thotyssey.com/', ...overrides });
+  const merge = async (existing, incoming) => (await w1210Quiet(() => core.mergeParsedEvents(existing, incoming, {}))).result;
+  // The other side states no end: the merged end is still the house hour, either way round.
+  for (const merged of [await merge(venue(), copy({ endDate: null })), await merge(copy({ endDate: null }), venue())]) {
+    assert.equal(new Date(merged.endDate).toISOString(), '2026-12-18T09:00:00.000Z');
+    assert.deepEqual(merged._houseClosingEnd, house);
+  }
+  // An aggregator's copy repeating the hour is a copy: the venue's record keeps its end and its stamp.
+  assert.deepEqual((await merge(venue(), copy()))._houseClosingEnd, house);
+  // Another first-party source states that same hour by itself: a stated end after all.
+  const promoter = (overrides = {}) => copy({ _parserConfig: { name: 'Bears Are Animals', urls: ['https://bearsareanimals.example/'] }, _sourcePageUrl: 'https://bearsareanimals.example/', ...overrides });
+  for (const merged of [await merge(venue(), promoter()), await merge(promoter(), venue())]) {
+    assert.equal(new Date(merged.endDate).toISOString(), '2026-12-18T09:00:00.000Z');
+    assert.equal(merged._houseClosingEnd, undefined);
+  }
+  // The fold took another end: the stamp does not ride on it.
+  for (const merged of [await merge(venue(), promoter({ endDate: new Date('2026-12-18T03:00:00.000Z') })), await merge(promoter({ endDate: new Date('2026-12-18T03:00:00.000Z') }), venue())]) {
+    const end = new Date(merged.endDate).toISOString();
+    assert.equal(Boolean(merged._houseClosingEnd), end === '2026-12-18T09:00:00.000Z', `stamp and end agree (${end})`);
+  }
+});
+
+// One saved weekly series, N nights each proposing the same change (Eagle
+// NYC's "Beer Blast": the feed ends every Sunday 22:00, the series 04:00).
+async function w1211SeriesNights(core, nights, options = {}) {
+  const uid = options.uid || '96d0b400rgfpagk14sc2bd1aks@google.com';
+  const title = options.title || 'Beer Blast';
+  const notes = options.notes || ['bar: Eagle NYC', 'address: 554 W 28th St, New York, NY 10001', 'timezone: America/New_York', 'website: https://eagle-ny.com'].join('\n');
+  const first = Date.parse('2027-02-14T22:00:00.000Z');
+  const built = [];
+  await w1210Quiet(async () => {
+    for (let i = 0; i < nights.length; i++) {
+      const start = new Date(first + i * 7 * 86400000);
+      const seriesNight = { title, uid, identifier: `cal:${uid}`, startDate: start, endDate: new Date(start.getTime() + 11 * 3600000), location: options.savedLocation === undefined ? '40.7515, -74.0045' : options.savedLocation, notes };
+      const scraped = {
+        title, startDate: start, endDate: new Date(start.getTime() + 5 * 3600000), city: 'nyc', timezone: 'America/New_York',
+        bar: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001', location: '40.7515, -74.0045', website: `https://eagle-ny.com/calendarofevents/beer-blast/${start.toISOString().slice(0, 10)}/`,
+        source: 'ai-web', _extractionSource: 'json-api', _parserConfig: W1210_EAGLE,
+        _fieldPriorities: { title: { merge: 'clobber' }, startDate: { merge: 'clobber' }, endDate: { merge: 'clobber' }, website: { merge: 'clobber' } },
+        ...nights[i]
+      };
+      built.push(await core.buildAnalyzedCalendarEvent(scraped, {
+        action: 'new', reason: 'Recurring source match found - creating override', sourceEvent: seriesNight, existingKey: uid,
+        overrideIdentity: { overrideUid: uid, overrideRecurrenceId: start.toISOString() }
+      }, {}, {}));
+    }
+  });
+  return built;
+}
+
+test('series change: the same stored change on every night of a saved series is ONE series card; the nights are withheld and nothing is written', async () => {
+  const core = w1210Core();
+  const nights = await w1211SeriesNights(core, [{}, {}, {}, {}]);
+  for (const night of nights) {
+    assert.equal(SharedCore.isOverrideCreate(night), true);
+    assert.equal(core.isOwnerReviewCandidate(night), true, 'precondition: today each night is a card of its own');
+    assert.deepEqual(Object.keys(core.getSeriesNightChanges(night)).sort(), ['endDate', 'url']);
+  }
+  const { result: folded, logs } = w1210Quiet(() => core.foldSeriesLevelOverrideChanges(nights));
+  assert.equal(folded.length, 4);
+  assert.deepEqual(nights[0]._seriesLevelChange, {
+    uid: '96d0b400rgfpagk14sc2bd1aks@google.com', title: 'Beer Blast', fields: ['endDate'],
+    changes: { endDate: { from: '04:00', to: '22:00' } }, sources: ['Eagle NYC'],
+    nights: ['2027-02-14', '2027-02-21', '2027-02-28', '2027-03-07']
+  }, 'the end as a clock; each night\'s own event page is not a series fact and not a reason for a card');
+  assert.notEqual(nights[0]._seriesLevelChange, nights[1]._seriesLevelChange, 'a copy per night (the run file flattens a shared object)');
+  assert.equal(logs.filter((line) => /^🪢 SERIES CHANGE: "Beer Blast" — Eagle NYC proposes the same change on 4 night\(s\) of the saved series \(endDate 04:00 → 22:00\).*4 per-night override\(s\) folded into one series card, nothing written$/.test(line)).length, 1, logs.join('\n'));
+  assert.deepEqual(SharedCore.filterEventsForExecution(nights), [], 'no night is written');
+  assert.deepEqual(SharedCore.filterEventsForExecution(nights, { offeringToOwner: true }), []);
+  assert.equal(core.isOwnerReviewCandidate(nights[0]), false, 'and none is a card of its own');
+  assert.equal(SharedCore.describeExecutionDisposition(nights[0]),
+    'WITHHELD (series-level change — the same endDate on 4 nights of the saved series; one series card on the deck, nothing written)');
+  assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_seriesLevelChange'), 'a re-analysis starts clean');
+
+  const card = core.buildSeriesChangeProposal(nights[1]);
+  assert.equal(card.kind, 'series-change');
+  assert.equal(card.key, 'series-change|beer blast|eaglenyc|96d0b400rgfpagk14sc2bd1aks@google.com');
+  assert.deepEqual(card.changes, { endDate: { from: '04:00', to: '22:00' } });
+  assert.deepEqual(card.seriesNights, ['2027-02-14', '2027-02-21', '2027-02-28', '2027-03-07']);
+  assert.equal(card.startDate, '2027-02-21T22:00:00.000Z', 'shown against the saved series night');
+  assert.equal(card.endDate, '2027-02-22T09:00:00.000Z');
+  assert.equal(core.buildSeriesChangeProposal(nights[0]).key, card.key, 'one key whichever night carries the card');
+  assert.equal(core.buildSeriesChangeProposal({ title: 'x' }), null);
+
+  // The decision is about the change: a rejection silences the same change, and a different one comes back.
+  const rejected = { key: card.key, kind: 'series-change', verdict: 'reject', stampedAt: '2026-12-11T18:00:00.000Z', reason: null, snapshot: card };
+  assert.equal(SharedCore.ownerDecisionCovers(rejected, card), true);
+  assert.equal(SharedCore.ownerDecisionCovers(rejected, { ...card, changes: { endDate: { from: '04:00', to: '23:00' } } }), false);
+  assert.equal(SharedCore.ownerDecisionCovers(rejected, { ...card, changes: { ...card.changes, startDate: { from: '17:00', to: '18:00' } } }), false);
+  assert.equal(SharedCore.ownerDecisionCovers({ ...rejected, verdict: 'approve' }, card), true);
+  assert.deepEqual(core.rekeyOwnerDecisions([rejected]), [rejected], 'its key is the series, never re-keyed to a night');
+  // …and it never speaks for a night's own card, nor a night's decision for it.
+  const nightProposal = core.buildOwnerReviewProposal({ ...nights[0], _seriesLevelChange: undefined });
+  assert.equal(SharedCore.ownerDecisionCovers(rejected, nightProposal), false);
+  assert.equal(SharedCore.ownerDecisionCovers({ key: nightProposal.key, kind: 'override', verdict: 'reject', snapshot: nightProposal }, card), false);
+
+  // The phone's execute: nothing is approved into a write by the series card's yes…
+  const fresh = await w1211SeriesNights(core, [{}, {}, {}]);
+  w1210Quiet(() => core.foldSeriesLevelOverrideChanges(fresh));
+  const counts = w1210Quiet(() => core.applyOwnerDecisions(fresh, [{ ...rejected, verdict: 'approve' }])).result;
+  assert.deepEqual(counts, { approved: 0, rejected: 0, awaiting: 0, housekeeping: 0, withheld: 3 });
+  assert.deepEqual(SharedCore.filterEventsForExecution(fresh), []);
+  // …while a night he approved as an override of its own, before the fold existed, is still written.
+  const again = await w1211SeriesNights(core, [{}, {}, {}]);
+  w1210Quiet(() => core.foldSeriesLevelOverrideChanges(again));
+  const ownNight = core.buildOwnerReviewProposal({ ...again[1], _seriesLevelChange: undefined });
+  const honoured = w1210Quiet(() => core.applyOwnerDecisions(again, [{ key: ownNight.key, kind: 'override', verdict: 'approve', stampedAt: '2026-12-11T17:40:00.000Z', reason: null, snapshot: ownNight }]));
+  assert.equal(honoured.result.approved, 1);
+  assert.equal(again[1]._seriesLevelChange, undefined);
+  assert.deepEqual(SharedCore.filterEventsForExecution(again), [again[1]]);
+  assert.ok(honoured.logs.some((line) => /^🪢 SERIES CHANGE: "Beer Blast" was approved as an override of its own night/.test(line)));
+});
+
+test('series change: a night with a change of its own keeps its card; one night, a per-night value, a blank the series leaves open and two sources that disagree fold nothing', async () => {
+  const core = w1210Core();
+  const fold = (nights) => w1210Quiet(() => core.foldSeriesLevelOverrideChanges(nights)).result;
+
+  // A guest's title that one Sunday: that night is a real one-off.
+  const guest = await w1211SeriesNights(core, [{}, { title: 'BEER BLAST: Mr. Eagle Contest' }, {}]);
+  assert.equal(fold(guest).length, 2);
+  assert.equal(guest[1]._seriesLevelChange, undefined);
+  assert.equal(core.isOwnerReviewCandidate(guest[1]), true, 'its own override card, as before');
+  assert.deepEqual(guest[0]._seriesLevelChange.nights, ['2027-02-14', '2027-02-28']);
+
+  // A later start on one night only (Animal, 2027-01-07) is that night's.
+  const lateStart = await w1211SeriesNights(core, [{}, {}, {}]);
+  lateStart[2] = (await w1211SeriesNights(core, [{}, {}, { startDate: new Date('2027-03-01T01:00:00.000Z'), endDate: new Date('2027-03-01T03:00:00.000Z') }]))[2];
+  assert.equal(fold(lateStart).length, 2);
+  assert.equal(lateStart[2]._seriesLevelChange, undefined);
+
+  // One night cannot show the change is the series'.
+  assert.deepEqual(fold(await w1211SeriesNights(core, [{}])), []);
+  // Every night its own value: nothing is said about the series.
+  const ownEnds = await w1211SeriesNights(core, [{}, {}]);
+  const perNight = await w1211SeriesNights(core, [{ endDate: new Date('2027-02-15T02:00:00.000Z') }, { endDate: new Date('2027-02-22T04:00:00.000Z') }]);
+  assert.deepEqual(fold(perNight), []);
+  assert.equal(core.isOwnerReviewCandidate(perNight[0]), true);
+  assert.equal(fold(ownEnds).length, 2);
+
+  // The series leaves its place open ("check instagram"): this week's pin fills a blank, per night.
+  const roaming = await w1211SeriesNights(core, [{ endDate: null }, { endDate: null }], { savedLocation: '', title: 'Bear Happy Hour', uid: 'dkep613fqcsi8tlh6bfsp12h50@google.com' });
+  assert.ok(core.getSeriesNightChanges(roaming[0]).location, 'precondition: each night proposes a pin');
+  assert.deepEqual(fold(roaming), []);
+  assert.equal(core.isOwnerReviewCandidate(roaming[0]), true);
+
+  // Two sources, two different ends for the same series: neither is the series' until one of them is right.
+  const eagle = await w1211SeriesNights(core, [{}, {}]);
+  const other = (await w1211SeriesNights(core, [{}, {}, { endDate: new Date('2027-03-01T04:00:00.000Z'), _parserConfig: W1210_ROCKBAR }, { endDate: new Date('2027-03-08T04:00:00.000Z'), _parserConfig: W1210_ROCKBAR }])).slice(2);
+  assert.deepEqual(fold(eagle.concat(other)), []);
+
+  // A no-op night and a night already folded as a blank fill take no part.
+  const withNoOp = await w1211SeriesNights(core, [{}, {}]);
+  withNoOp[0]._mergeNoOp = true;
+  assert.deepEqual(fold(withNoOp), []);
 });

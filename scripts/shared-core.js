@@ -134,6 +134,12 @@ const NEW_VENUE_CANDIDATE_BAR_SOURCES = Object.freeze(['page-adjacent', 'venue-s
 // A pin this close to a curated bar's pin IS that bar's door (findCuratedBarByPlace):
 // an exact geocode of the same street address lands on the same placemark.
 const CURATED_BAR_SAME_PLACE_KM = 0.025;
+// Two pins this close are ONE place for every merge and every "did the pin
+// change" comparison: the same radius that already says "this pin is that
+// bar's door". Two geocoders (or a hand-typed pin and a curated one) never
+// agree to the last decimal — run 20261211-054609 raised ten override cards
+// for "Bears Are Animals" over a pin 0.9 m from the saved one.
+const SAME_PIN_KM = CURATED_BAR_SAME_PLACE_KM;
 // Consecutive connection-level failures on one host, with no success this run,
 // before the rest of that host's queue is skipped (see noteHostReachability).
 // Three is enough to tell "this host is down" from one flaky request.
@@ -413,6 +419,10 @@ const IMAGE_SLOT_FIELDS = new Set(['image', 'imageVertical', 'imageHorizontal'])
 // that, and the reviewer could not see why any of them were there.
 // bearSource is deliberately ABSENT: it carries the owner's manual verdict,
 // and his verdicts always land (see the fail-closed no-op test).
+// How many DISTINCT parties must share one end clock on a source's rows
+// before that clock is read as the house closing hour (markHouseClosingEnds).
+const HOUSE_CLOSING_MIN_TITLES = 3;
+
 const REGENERATED_NOTES_KEYS = new Set([
     'key', 'gmaps', 'favicon', 'timezone',
     'barSource', 'pinSource', 'addressSource', 'imageSource'
@@ -2002,7 +2012,7 @@ class SharedCore {
     rekeyOwnerDecisions(decisions) {
         if (!Array.isArray(decisions)) return [];
         return decisions.map(decision => {
-            if (!decision || typeof decision !== 'object' || decision.kind === 'bar' || decision.kind === 'dropped' || decision.kind === 'gone' || decision.kind === 'manual') return decision;
+            if (!decision || typeof decision !== 'object' || decision.kind === 'bar' || decision.kind === 'dropped' || decision.kind === 'gone' || decision.kind === 'manual' || decision.kind === 'series-change') return decision;
             const snapshot = decision.snapshot && typeof decision.snapshot === 'object' ? decision.snapshot : null;
             if (!snapshot || !snapshot.title || !snapshot.startDate) return decision;
             const key = this.getOwnerReviewKey({
@@ -4162,7 +4172,7 @@ class SharedCore {
     static getOwnerReviewDrift(decision, proposal) {
         const snapshot = decision && decision.snapshot && typeof decision.snapshot === 'object' ? decision.snapshot : null;
         if (!snapshot || !proposal || typeof proposal !== 'object') return [];
-        if (proposal.kind === 'merge' || proposal.kind === 'override') {
+        if (proposal.kind === 'merge' || proposal.kind === 'override' || proposal.kind === 'series-change') {
             const proposed = proposal.changes && typeof proposal.changes === 'object' ? proposal.changes : {};
             const decided = snapshot.changes && typeof snapshot.changes === 'object' ? snapshot.changes : {};
             return Object.keys(proposed).filter(field => !decided[field]
@@ -4300,7 +4310,7 @@ class SharedCore {
             }
             return true;
         }
-        if (proposal.kind !== 'merge' && proposal.kind !== 'override') {
+        if (proposal.kind !== 'merge' && proposal.kind !== 'override' && proposal.kind !== 'series-change') {
             // A rejection speaks for the proposal it was made on. When the
             // scraper later shows something else for the same card (a fixed
             // flyer, a real event page, a corrected time or venue) the card
@@ -4351,6 +4361,19 @@ class SharedCore {
         const store = this.rekeyOwnerDecisions(Array.isArray(decisions) ? decisions : []);
         for (const event of Array.isArray(analyzedEvents) ? analyzedEvents : []) {
             if (!event || typeof event !== 'object') continue;
+            // A night folded into a series card (foldSeriesLevelOverrideChanges)
+            // that the owner had ALREADY approved as an override of its own,
+            // on a deck dealt before the fold existed: his yes on that exact
+            // night stands, and it is written as the override he approved.
+            if (event._seriesLevelChange) {
+                const nightProposal = this.buildOwnerReviewProposal(event);
+                const ownYes = nightProposal ? store.find(decision => decision && decision.key === nightProposal.key
+                    && decision.verdict === 'approve' && decision.kind === 'override' && SharedCore.ownerDecisionCovers(decision, nightProposal)) : null;
+                if (ownYes) {
+                    delete event._seriesLevelChange;
+                    console.log(`🪢 SERIES CHANGE: "${event.title || 'Unknown'}" was approved as an override of its own night${ownYes.stampedAt ? ` (${String(ownYes.stampedAt).slice(0, 10)})` : ''} — that approval stands; the night leaves the series card`);
+                }
+            }
             // The deck's view: a big-drift merge is a card, so it reaches the
             // decision lookup below (approved → writes; otherwise withheld).
             if (SharedCore.filterEventsForExecution([event], { offeringToOwner: true }).length !== 1) {
@@ -4442,6 +4465,15 @@ class SharedCore {
             + Math.cos(toRadians(a.lat)) * Math.cos(toRadians(b.lat)) * sinHalfLng * sinHalfLng;
         const earthRadiusKm = 6371;
         return 2 * earthRadiusKm * Math.asin(Math.min(1, Math.sqrt(h)));
+    }
+
+    // Are two "lat, lng" strings the same place? Identical strings, or two
+    // pairs within SAME_PIN_KM of each other. False when either side is not
+    // a pair (a text location is compared as text by the caller).
+    isSamePin(valueA, valueB) {
+        if (typeof valueA === 'string' && typeof valueB === 'string' && valueA === valueB) return true;
+        const km = this.coordinatePairDistanceKm(valueA, valueB);
+        return km !== null && km <= SAME_PIN_KM;
     }
 
     // Realm-independent "is this a Date". Scriptable loads every file through
@@ -4539,6 +4571,70 @@ class SharedCore {
             console.log(`🕓 END: ${cleared} record(s) carried an end at or before their own start — read as "no end stated" (a zero-length span is never data)`);
         }
         return cleared;
+    }
+
+    // THE HOUSE CLOSING HOUR IS NOT A PARTY'S END.
+    //
+    // A venue's own list can print one end on every row because that is when
+    // the doors shut, whatever is on: animal.nyc's structured list gave
+    // 04:00 on all 18 nights under 14 different names (run 20261211-054609),
+    // and the "source's stated clock stands" rule then proposed a 4 AM end
+    // for a happy hour saved 7 to 10 PM. Judged per source site inside one
+    // parser's batch, BEFORE the bear check and the future filter (the rows
+    // of other parties are the evidence): when every row that carries an end
+    // shows the same local end clock, and those rows name at least
+    // HOUSE_CLOSING_MIN_TITLES distinct parties (titles, not rows: a
+    // repeating party repeats its own hours), each row is stamped
+    // `_houseClosingEnd`. The end itself stays on the record, so a new event
+    // still shows the house hours; what the stamp takes away is the standing
+    // of a STATED end: it never wins the stated-clock rule and never
+    // replaces a saved end (createFinalEventObject). A site whose parties
+    // carry different ends is untouched, and so is one whose rows name more
+    // than one venue or city (a promoter's parties, each with its own end).
+    // Returns the stamped count.
+    markHouseClosingEnds(events) {
+        if (!Array.isArray(events) || events.length < HOUSE_CLOSING_MIN_TITLES) return 0;
+        const bySite = new Map();
+        for (const event of events) {
+            if (!event || typeof event !== 'object') continue;
+            delete event._houseClosingEnd;
+            if (event._endDateDefaulted === true || event._timezoneUnresolved) continue;
+            const startMs = this.toEpochMillis(event.startDate);
+            const endMs = this.toEpochMillis(event.endDate);
+            if (startMs === null || endMs === null || endMs <= startMs) continue;
+            if (SharedCore.isWholeDayEvent(event) || this.isAllDayShapedRecord(event)) continue;
+            const endLocal = this.getMergeLocalStartParts({ ...event, startDate: event.endDate });
+            if (!endLocal) continue;
+            const site = SharedCore.hostOfUrl(event._sourcePageUrl) || SharedCore.hostOfUrl(event.url || event.website) || '';
+            if (!bySite.has(site)) bySite.set(site, []);
+            bySite.get(site).push({ event, clock: endLocal.minutesOfDay });
+        }
+        let stamped = 0;
+        for (const [site, rows] of bySite) {
+            if (new Set(rows.map(row => row.clock)).size !== 1) continue;
+            const titles = new Set(rows.map((row, index) => this.normalizeIdentityText(row.event.title || row.event.name) || `untitled-${index}`));
+            if (titles.size < HOUSE_CLOSING_MIN_TITLES) continue;
+            // One door: a promoter whose parties in different rooms all end
+            // at one hour is stating each party's end, not a house's hours.
+            const doors = new Set(rows.map(row => this.normalizeBarNameKey(row.event.bar || row.event.venue) || this.normalizeIdentityText(row.event.address)).filter(Boolean));
+            const cities = new Set(rows.map(row => String(row.event.city || '').trim().toLowerCase()).filter(city => city && city !== 'unknown'));
+            if (doors.size > 1 || cities.size > 1) continue;
+            const clock = `${String(Math.floor(rows[0].clock / 60)).padStart(2, '0')}:${String(rows[0].clock % 60).padStart(2, '0')}`;
+            for (const row of rows) {
+                row.event._houseClosingEnd = { clock, rows: rows.length, titles: titles.size };
+                stamped++;
+            }
+            console.log(`🛎️ HOUSE HOURS: ${site || 'this source'} gives the same end ${clock} on all ${rows.length} row(s) with an end, across ${titles.size} different parties — read as the house closing hour, not each party's stated end (it never replaces a saved end)`);
+        }
+        return stamped;
+    }
+
+    // Is this record's end the house closing hour (markHouseClosingEnds)?
+    // The stamp speaks for the end it was read with: a record whose end has
+    // since been replaced (a fold took another source's) no longer carries it.
+    hasHouseClosingEnd(record) {
+        return Boolean(record && typeof record === 'object' && record._houseClosingEnd && typeof record._houseClosingEnd === 'object'
+            && this.toEpochMillis(record.endDate) !== null);
     }
 
     // ONE END CONTRACT, STEP 2 (the only place an end is ever invented).
@@ -6607,11 +6703,114 @@ class SharedCore {
     // "the " is dropped on BOTH sides ("The Eagle" is the curated "Eagle" and
     // vice versa). Full-name equality only — never substring — so "Eagle"
     // can't claim "Eagle Bar" vs "Dallas Eagle" ambiguously within a city.
-    findCuratedBarByName(cityBars, value) {
+    //
+    // INSIDE A KNOWN CITY, THE CITY'S OWN NAME IS NOT PART OF A BAR'S NAME.
+    // Gathr's row said "The Eagle"; nyc curates "Eagle NYC". Whole-name
+    // equality missed it, a name-only map lookup then found a building
+    // called The Eagle in Brooklyn, and the deck proposed a second Eagle
+    // (run 20261211-054609; owner: "The eagle is in manhattan"). When the
+    // exact rung finds nothing and the city is known (cityKey, or cityBars
+    // IS one city's curated list), both sides are compared again with the
+    // city's own names set aside (cityBareBarNameKey — the city config's
+    // key, name, patterns and aliases; nothing listed here). Exactly one
+    // curated bar must answer: a bare name two curated bars share matches
+    // none, so two bars are never folded together.
+    findCuratedBarByName(cityBars, value, cityKey = null) {
+        const exact = this.findCuratedBarByExactName(cityBars, value);
+        if (exact) return exact;
+        if (!Array.isArray(cityBars) || cityBars.length === 0) return null;
+        const city = (typeof cityKey === 'string' && cityKey.trim()) ? cityKey.trim().toLowerCase() : this.getCityKeyOfCuratedBars(cityBars);
+        if (!city) return null;
+        const bare = this.cityBareBarNameKey(value, city);
+        if (!bare) return null;
+        const answers = cityBars.filter(bar => bar && typeof bar.name === 'string'
+            && this.cityBareBarNameKey(bar.name, city) === bare);
+        if (answers.length === 0) return null;
+        const logKey = `${city}|${bare}|${this.normalizeBarNameKey(value)}`;
+        if (!this._cityBareBarNameLogged) this._cityBareBarNameLogged = new Set();
+        const firstTime = !this._cityBareBarNameLogged.has(logKey);
+        this._cityBareBarNameLogged.add(logKey);
+        if (answers.length > 1) {
+            if (firstTime) console.log(`🏙️ BAR NAME: "${String(value).trim()}" could be ${answers.map(bar => `"${bar.name}"`).join(' or ')} in ${city} once the city's own name is set aside — matches none`);
+            return null;
+        }
+        if (firstTime) console.log(`🏙️ BAR NAME: "${String(value).trim()}" is ${city}'s curated "${answers[0].name}" — the same name once the city's own name is set aside`);
+        return answers[0];
+    }
+
+    // The whole-name rung alone (normalizeBarNameKey equality). The
+    // cross-city scan keeps to it: with the city unknown there is no city
+    // name to set aside.
+    findCuratedBarByExactName(cityBars, value) {
         const normalized = this.normalizeBarNameKey(value);
-        if (!normalized) return null;
+        if (!normalized || !Array.isArray(cityBars)) return null;
         return cityBars.find(bar => bar && typeof bar.name === 'string'
             && this.normalizeBarNameKey(bar.name) === normalized) || null;
+    }
+
+    // Which city's curated list is this array? (The very array this.bars
+    // holds — a copy or a hand-built list answers ''.)
+    getCityKeyOfCuratedBars(cityBars) {
+        if (!Array.isArray(cityBars) || !this.bars || typeof this.bars !== 'object') return '';
+        for (const key of Object.keys(this.bars)) {
+            if (this.bars[key] === cityBars) return String(key).trim().toLowerCase();
+        }
+        return '';
+    }
+
+    // The words a city config calls its own city: key, name, patterns,
+    // aliases — each as a word list, longest first.
+    getCityOwnNameWordLists(cityKey) {
+        const key = String(cityKey || '').trim().toLowerCase();
+        if (!key) return [];
+        if (!this._cityOwnNameWordLists) this._cityOwnNameWordLists = new Map();
+        if (this._cityOwnNameWordLists.has(key)) return this._cityOwnNameWordLists.get(key);
+        const cityData = this.cities && typeof this.cities === 'object' && this.cities[key] && typeof this.cities[key] === 'object'
+            ? this.cities[key] : {};
+        const names = [key, cityData.name]
+            .concat(Array.isArray(cityData.patterns) ? cityData.patterns : [])
+            .concat(Array.isArray(cityData.aliases) ? cityData.aliases : []);
+        const lists = [];
+        const seen = new Set();
+        for (const name of names) {
+            const words = SharedCore.barNameWords(name);
+            if (words.length === 0 || seen.has(words.join(' '))) continue;
+            seen.add(words.join(' '));
+            lists.push(words);
+        }
+        lists.sort((a, b) => b.length - a.length);
+        this._cityOwnNameWordLists.set(key, lists);
+        return lists;
+    }
+
+    // A name as lowercase words: accents folded, apostrophes and full stops
+    // closed up ("Ty's" → tys, "L.A." → la), everything else a word break.
+    static barNameWords(name) {
+        return String(name === null || name === undefined ? '' : name)
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/['’.]/g, '')
+            .split(/[^a-z0-9]+/)
+            .filter(Boolean);
+    }
+
+    // A bar name with the leading "the" and the city's own names removed,
+    // as one key ("The Eagle" and "Eagle NYC" are both "eagle" in nyc).
+    // '' when the city has no names on record or nothing is left (a bar
+    // called after its city keeps its whole name for the exact rung).
+    cityBareBarNameKey(name, cityKey) {
+        const cityNames = this.getCityOwnNameWordLists(cityKey);
+        if (cityNames.length === 0) return '';
+        let words = SharedCore.barNameWords(name);
+        if (words[0] === 'the') words = words.slice(1);
+        const kept = [];
+        for (let index = 0; index < words.length;) {
+            const cityName = cityNames.find(list => list.every((word, offset) => words[index + offset] === word));
+            if (cityName) { index += cityName.length; continue; }
+            kept.push(words[index]);
+            index += 1;
+        }
+        return kept.join('');
     }
 
     // The curated bar that STANDS at this place, whatever it is called: a
@@ -6666,7 +6865,7 @@ class SharedCore {
         for (const cityKey of Object.keys(this.bars)) {
             const cityBars = this.bars[cityKey];
             if (!Array.isArray(cityBars) || cityBars.length === 0) continue;
-            const curatedBar = this.findCuratedBarByName(cityBars, barName);
+            const curatedBar = this.findCuratedBarByExactName(cityBars, barName);
             if (curatedBar) matches.push({ city: cityKey, bar: curatedBar });
         }
         if (matches.length === 0) return null;
@@ -9757,8 +9956,16 @@ Rules:
         if (fieldName === 'bar') {
             const cityBars = this.getCuratedCityBars(context && context.cityKey);
             if (cityBars) {
-                const curatedA = this.findCuratedBarByName(cityBars, valueA);
-                const curatedB = this.findCuratedBarByName(cityBars, valueB);
+                // The curated spelling itself first ("Rockbar" over the
+                // saved "Rockbar NYC", which the city rung would also
+                // answer); with neither side spelled that way, the side
+                // the city rung answers.
+                let curatedA = this.findCuratedBarByExactName(cityBars, valueA);
+                let curatedB = this.findCuratedBarByExactName(cityBars, valueB);
+                if (!curatedA && !curatedB) {
+                    curatedA = this.findCuratedBarByName(cityBars, valueA, context.cityKey);
+                    curatedB = this.findCuratedBarByName(cityBars, valueB, context.cityKey);
+                }
                 if (Boolean(curatedA) !== Boolean(curatedB)) {
                     const matched = curatedA || curatedB;
                     return {
@@ -11000,6 +11207,9 @@ Rules:
         // JSON-LD). Before the filters and every merge, so nothing downstream
         // ever sees a fabricated instant.
         this.clearDegenerateScrapedEnds(allEvents);
+        // One end on every row across different parties is the house closing
+        // hour, judged while the other parties' rows are still in the batch.
+        this.markHouseClosingEnds(allEvents);
         const futureEvents = this.filterFutureEvents(allEvents, effectiveParserConfig.daysToLookAhead, keepPastEvents);
         // Curated promoter registry pass (before the bear check so a matched
         // promoter's bearAffinity can steer per-event trust): match each
@@ -12228,8 +12438,14 @@ Rules:
     // events; timestamps/file I/O belong to the adapter.
     buildNewVenueCandidates(events, options = {}) {
         const runId = options && options.runId ? String(options.runId) : null;
+        const nowMs = options && Number.isFinite(options.now) ? options.now : Date.now();
         const byKey = new Map();
         const poiByKey = new Map();
+        // REPORT ONLY (see the two notes after the loop): per candidate, how
+        // many vouching events there were, how many of them found the place
+        // by searching the map for the bar's name alone, and how many are
+        // already over.
+        const weakByKey = new Map();
         for (const event of Array.isArray(events) ? events : []) {
             if (!this.isNewVenueCandidateEvent(event)) continue;
             const bar = event.bar.trim();
@@ -12289,6 +12505,12 @@ Rules:
                 candidate.address = address;
             }
             if (!candidate.signals.includes(barSource)) candidate.signals.push(barSource);
+            const weak = weakByKey.get(key) || { events: 0, selfFound: 0, over: 0 };
+            weak.events += 1;
+            if (SharedCore.isSelfFoundBarPlace(event)) weak.selfFound += 1;
+            const lastMs = this.toEpochMillis(event.endDate) !== null ? this.toEpochMillis(event.endDate) : this.toEpochMillis(event.startDate);
+            if (event._pastCreateWithheld || (lastMs !== null && lastMs < nowMs)) weak.over += 1;
+            weakByKey.set(key, weak);
             if (website && !candidate.website) candidate.website = website;
             if (instagram && !candidate.instagram) candidate.instagram = instagram;
             if (candidate.sourceEvents.length < NEW_VENUE_CANDIDATE_SOURCE_EVENT_CAP) {
@@ -12318,8 +12540,40 @@ Rules:
                 _geoPoiName: poi._geoPoiName,
                 _geoPoiBarMatch: poi._geoPoiBarMatch
             }, { cityKey: candidate.city });
+            // TWO WEAKNESSES, SHOWN, NOT YET ENFORCED. The Eagle card (run
+            // 20261211-054609) rested on one finished aggregator night whose
+            // place came from searching the map for "The Eagle": the map
+            // hit that supplied the address was then counted as the bar's
+            // corroboration, which is the lookup vouching for itself. Both
+            // shapes were asked for as removals. The replay over the owner's
+            // own bar decisions says no: 41 of the 57 bars he approved were
+            // found exactly this way, and 20 of the 57 were named only by
+            // nights already over. So the card says what it rests on, the
+            // log counts it, and nothing is withheld.
+            const weak = weakByKey.get(candidate.key);
+            if (weak && weak.events > 0 && weak.selfFound === weak.events) {
+                candidate.evidence.push('⚠️ place found by searching the map for the name alone — that match is the lookup itself, not a second witness');
+                console.log(`🪞 NEW VENUE (report only): "${candidate.name}" (${candidate.city}) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration`);
+            }
+            if (weak && weak.events > 0 && weak.over === weak.events) {
+                candidate.evidence.push('⚠️ named only by events that are already over');
+                console.log(`⌛ NEW VENUE (report only): "${candidate.name}" (${candidate.city}) is named only by events that are already over`);
+            }
         }
         return Array.from(byKey.values());
+    }
+
+    // Did the bar's place come from searching the map for the bar's NAME?
+    // The pin's query carried no address (_geocodeQueryHadAddress false, the
+    // normalizer's own stamp), the address on the record is the one that
+    // hit supplied (addressSource geo-poi) and the bar's only corroboration
+    // is that same hit (barSource geo-poi).
+    static isSelfFoundBarPlace(event) {
+        if (!event || typeof event !== 'object') return false;
+        const stamp = (value) => (typeof value === 'string' ? value.trim() : '');
+        return event._geocodeQueryHadAddress === false
+            && stamp(event.barSource) === 'geo-poi'
+            && (stamp(event.addressSource) === 'geo-poi' || !stamp(event.address));
     }
 
     // Prefer a mixed-case observation of the venue name over an ALL-CAPS or
@@ -16913,7 +17167,8 @@ Rules:
                     }
                 });
             } else if ((decision.result === 'not_bear' && (!trusted || decision.manualStore === true))
-                || this.isAggregatorShrug(decision, trusted, parserConfig)) {
+                || this.isAggregatorShrug(decision, trusted, parserConfig)
+                || this.isEmptyHandedUnsure(decision, event, parserConfig)) {
                 // A stored manual not_bear drops even TRUSTED (alwaysBear /
                 // promoter-always) events: the owner's explicit verdict wins
                 // in both directions, like the calendar-record demote path.
@@ -16922,8 +17177,17 @@ Rules:
                 // a listing site's row the model could say nothing about goes
                 // to the Not-bear pile, where it stays visible and recoverable,
                 // instead of onto the plan with a review flag.
+                //
+                // AN UNSURE WITH NOTHING IN HAND IS NOT A QUESTION
+                // (isEmptyHandedUnsure): the same pile, on any source.
                 counts.dropped++;
-                const shrug = decision.result === 'unsure' ? ' — a listing site\'s row with nothing bear in it; kept in the Not-bear pile, not flagged onto the plan' : '';
+                const emptyHanded = decision.result === 'unsure' && !this.isAggregatorShrug(decision, trusted, parserConfig);
+                const shrug = decision.result !== 'unsure' ? ''
+                    : emptyHanded ? ' — the model could not tell and had nothing to go on but the name; kept in the Not-bear pile, not flagged onto the plan'
+                        : ' — a listing site\'s row with nothing bear in it; kept in the Not-bear pile, not flagged onto the plan';
+                if (emptyHanded) {
+                    console.log(`🫥 UNSURE, NOTHING IN HAND${tag}: "${title}" — the model answered unsure and quoted nothing; no bear word in the page text, no poster text, no promoter you track — treated as not bear (it stays in the Not-bear pile, where you can bring it back)`);
+                }
                 console.log(`🐻 BEAR CHECK${tag}: "${title}" → DROP (${decision.provenance})${shrug}`);
                 // Flag, don't drop silently: enforce-mode drops are surfaced to
                 // the results UI (and prep-time manual-override rescue) via the
@@ -16936,7 +17200,9 @@ Rules:
                         title,
                         startDate: event.startDate || event.date || null,
                         venue: event.bar || event.venue || '',
-                        reason: decision.result === 'unsure' ? `${decision.provenance} [listing site, no bear evidence]` : decision.provenance,
+                        reason: decision.result !== 'unsure' ? decision.provenance
+                            : emptyHanded ? `${decision.provenance} [unsure with nothing in hand: no quote, no bear word, no poster text]`
+                                : `${decision.provenance} [listing site, no bear evidence]`,
                         host: this.getHostFromUrl(event._sourcePageUrl || event.url || event.website || '') || '',
                         // The tags it would carry (owner, 2026-11-14: "keep
                         // track of these events so we can add them later"):
@@ -17036,6 +17302,37 @@ Rules:
         if (!decision || decision.result !== 'unsure' || trusted) return false;
         if (!parserConfig || String(parserConfig.siteRole || '').trim().toLowerCase() !== 'aggregator') return false;
         return decision.aiAnswer === 'unsure';
+    }
+
+    // AN UNSURE WITH NOTHING IN HAND IS NOT A QUESTION (2026-12-11). A
+    // first-party "unsure" was always kept and offered to the owner, and one
+    // run offered thirteen "Lodge NY: Stag HK" nights and "W. Jeremy" at
+    // Animal (run 20261211-054609, all rejected as not bear). The model had
+    // been given a name and nothing else it could use, and answered "unsure"
+    // where it answered "not_bear" for the rows beside them on the same
+    // feeds (Workman's Lunch, Squeeze, 86'D, Tigga Calore — all dropped):
+    // same evidence, another word. Such an answer is the model's coin, not a
+    // lead, and it is treated as the not-bear it sits beside: the Not-bear
+    // pile, where the record stays visible and recoverable.
+    //
+    // "Nothing in hand" is read off the decision and the event, never off
+    // the model's sentence. ALL must hold:
+    //   - the model's OWN answer is "unsure" (a bear answer the evidence
+    //     gate demoted, a not-bear held for a usually-bear promoter and "ai
+    //     unavailable" are leads or a missing judge, and keep their flag)
+    //   - it quoted nothing that is in the event's text
+    //   - no bear word anywhere in the page text or on the poster (a word
+    //     the keyword tier deferred is something to ask about)
+    //   - the event has no poster text at all (a poster the model read and
+    //     still could not place is a real question)
+    //   - no promoter the owner tracks as bear, and the source is not
+    //     trusted (those never lose events)
+    isEmptyHandedUnsure(decision, event, parserConfig) {
+        if (!decision || decision.result !== 'unsure' || decision.aiAnswer !== 'unsure' || decision.manualStore === true) return false;
+        if (!Array.isArray(decision.unsureEvidence) || decision.unsureEvidence.length > 0) return false;
+        const trust = this.getEventBearTrust(event, parserConfig);
+        if (trust.trusted || trust.affinity) return false;
+        return !this.getFlyerTextEvidence(event);
     }
 
     // `{ tags: 'leather' }` for a decision that carries tags, `{}` otherwise —
@@ -17532,6 +17829,12 @@ Rules:
             // usually-bear hold rewrite the result. filterBearEvents reads it
             // to tell "the model saw nothing" from "something was held".
             const aiDecision = { result: aiVerdict.verdict, aiAnswer: aiVerdict.verdict, provenance: `ai: ${aiVerdict.reason || 'no reason given'}` };
+            // What an "unsure" had in hand, for isEmptyHandedUnsure: the
+            // model's quotes that are in the event's text, and the bear
+            // words the keyword tier deferred (page text or poster).
+            if (aiVerdict.verdict === 'unsure') {
+                aiDecision.unsureEvidence = [...this.verifyBearEvidenceQuotes(aiVerdict.evidence, event), ...matched, ...flyerMatched];
+            }
             // A bear verdict that rests on the poster says so, with the words.
             if (onFlyer.length > 0) {
                 aiDecision.provenance = `${aiDecision.provenance} [on the flyer: "${onFlyer[0].replace(/\s+/g, ' ').slice(0, 80)}"]`;
@@ -18357,7 +18660,9 @@ Rules:
             }
             names.push(...barWords.map(keyword => ({ keyword, shape: 'the venue\'s own name', name: String(event.bar).trim() })));
         }
-        const brand = this.textNamesBearBrand(event && event.description);
+        // A brand's words inside the longer name the page credits as host
+        // are that host's name, here as in the title (getTitleHostCredit).
+        const brand = this.textNamesBearBrand(this.getDescriptionWithoutCreditedHosts(event, names));
         if (brand) return { shortCircuit: true, source: 'description-brand', brand };
         if (names.length > 0) return { shortCircuit: false, source: 'name-only', brand: '', names };
         return { shortCircuit: false, source: 'description-generic', brand: '' };
@@ -18384,6 +18689,8 @@ Rules:
     //                     (a brand that starts or ends on the word stands:
     //                     Cubhouse, Bearracuda, Underbear, MEGAWOOF)
     //   another sense     "Fur Coat", "faux fur": the garment
+    //   the host          the title's own part that the description credits
+    //                     as who invites or presents (getTitleHostCredit)
     // options.poster: the text is a poster, where a credit and its name sit
     // on stacked lines and a sponsor is credited too. Returns the shape's
     // name, or '' for a plain word.
@@ -18429,8 +18736,105 @@ Rules:
             // bear promoter signs its poster ("BEARMANIA PRESENTS").
             if (/\b(?:sponsored|powered)\s+by\b[^\n.!?]{0,40}$/i.test(sameLine)
                 || /\b(?:sponsored|powered)\s+by\b[ \t:]*\n[^\n.!?]{0,40}$/i.test(lead)) return 'a sponsor\'s name';
+            return '';
         }
+        if (this.getTitleHostCredit(source, start, end, event)) return 'the host\'s own name';
         return '';
+    }
+
+    // WHO INVITES IS NOT WHAT THE NIGHT IS (2026-12-11). "Bear It Zine –
+    // GO DEEPER Magazine Tour" at Red Eye NY was kept on the word "bear"
+    // and the AI was never asked (run 20261211-054609; rejected as not
+    // bear). The word is in a publication's name: the page says "Bear It
+    // Zine invites you to … the launch of the GO DEEPER Magazine Tour". The
+    // title has two parts, and the page itself says which is the host and
+    // which is the night.
+    //
+    // The bear word at [start, end) of `title` is in the host's name when
+    // ALL hold, each read off the event's own text:
+    //   - the title has two or more parts (split at a dash, bar, bullet or
+    //     colon) and the word sits in one of them, a name of 2–6 words
+    //   - the description credits that very part as the host: "<part>
+    //     invites you / presents / welcomes you / brings you / is hosting",
+    //     or "hosted / presented / brought to you / organized by <part>"
+    //   - the description also names another part of the title as what is
+    //     on ("… the launch of the GO DEEPER Magazine Tour"), and that part
+    //     carries no bear word of its own
+    //   - the part is not itself a registry brand's name, and the event is
+    //     not a registry bear promoter's own (isRegistryBearPromoterEvent):
+    //     a bear promoter's name IS what its night is (Bearracuda, Bears
+    //     Sitges Week), and that keyword verdict stands. A longer name that
+    //     only starts with a brand's short name is another name: "Bear It
+    //     Zine" is not Bear it MTL ("BEAR IT")
+    // Returns the host part, or ''. Nothing is dropped here: the AI tier
+    // reads the event, and with no AI to ask the keyword verdict stands.
+    getTitleHostCredit(title, start, end, event) {
+        const description = String((event && event.description) || '');
+        if (!description.trim()) return '';
+        const source = String(title || '');
+        const parts = [];
+        const separator = /\s+[-–—|•·]+\s+|:\s+/g;
+        let from = 0;
+        let cut;
+        while ((cut = separator.exec(source))) {
+            parts.push({ start: from, end: cut.index });
+            from = cut.index + cut[0].length;
+        }
+        parts.push({ start: from, end: source.length });
+        if (parts.length < 2) return '';
+        const words = text => this.normalizeBearEvidenceText(text).split(' ').filter(Boolean);
+        const hostPart = parts.find(part => part.start <= start && end <= part.end);
+        const host = hostPart ? words(source.slice(hostPart.start, hostPart.end)) : [];
+        if (host.length < 2 || host.length > 6) return '';
+        const hostText = source.slice(hostPart.start, hostPart.end).trim();
+        const brands = this.getBearBrandPhraseIndex();
+        if (brands.phrases.includes(this.buildPromoterTokenPhrase(hostText)) || brands.keys.includes(this.normalizePromoterNameKey(hostText))) return '';
+        if (this.isRegistryBearPromoterEvent(event)) return '';
+        const said = ` ${words(description).join(' ')} `;
+        const name = host.join(' ');
+        const credited = new RegExp(` ${name} (?:invites?|presents?|welcomes?|brings?|hosts?|is (?:hosting|presenting|bringing|throwing|proud|excited|thrilled|pleased)) `).test(said)
+            || new RegExp(` (?:hosted|presented|brought to you|organi[sz]ed|produced|curated|thrown) by ${name} `).test(said);
+        if (!credited) return '';
+        const namesTheNight = parts.some(part => {
+            if (part === hostPart) return false;
+            const other = source.slice(part.start, part.end);
+            const otherWords = words(other);
+            return otherWords.length >= 2 && this.matchBearKeywords(other).length === 0 && said.includes(` ${otherWords.join(' ')} `);
+        });
+        return namesTheNight ? hostText : '';
+    }
+
+    // The description with the title's credited host name taken out, for
+    // the one reader that looks for a registry brand in it. Untouched unless
+    // the title's bear word was read as the host's own name.
+    getDescriptionWithoutCreditedHosts(event, names) {
+        const description = String((event && event.description) || '');
+        if (!Array.isArray(names) || !names.some(entry => entry.shape === 'the host\'s own name')) return description;
+        let text = description;
+        for (const title of [event.title, ...this.getStatedTitles(event)]) {
+            const source = String(title || '');
+            for (const keyword of this.matchBearKeywords(source)) {
+                const pattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+                let match;
+                while ((match = pattern.exec(source))) {
+                    const host = this.getTitleHostCredit(source, match.index, match.index + match[0].length, event);
+                    if (!host) continue;
+                    const hostPattern = host.split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+                    text = text.replace(new RegExp(hostPattern, 'gi'), ' ');
+                }
+            }
+        }
+        return text;
+    }
+
+    // The event is a registry bear promoter's own: its matched promoter (or
+    // that promoter's parent) carries a bearAffinity.
+    isRegistryBearPromoterEvent(event) {
+        const match = this.matchEventToPromoter(event);
+        const entry = (match && match.entry) || this.getEventPromoterEntry(event);
+        const parent = entry && typeof entry.parent === 'string' && entry.parent.trim() ? this.getPromoterEntryByName(entry.parent.trim()) : null;
+        const affinity = String((parent && parent.bearAffinity) || (entry && entry.bearAffinity) || '').trim().toLowerCase();
+        return affinity === 'always' || affinity === 'usually';
     }
 
     // The event's venue name as it may be repeated in a title: the whole
@@ -18457,11 +18861,7 @@ Rules:
         if (this.textNamesBearBrand(bar)) return true;
         const curated = this.getCuratedEventBar(event);
         if (curated && curated.scene === 'bear') return true;
-        const match = this.matchEventToPromoter(event);
-        const entry = (match && match.entry) || this.getEventPromoterEntry(event);
-        const parent = entry && typeof entry.parent === 'string' && entry.parent.trim() ? this.getPromoterEntryByName(entry.parent.trim()) : null;
-        const affinity = String((parent && parent.bearAffinity) || (entry && entry.bearAffinity) || '').trim().toLowerCase();
-        return affinity === 'always' || affinity === 'usually';
+        return this.isRegistryBearPromoterEvent(event);
     }
 
     // The bear words of `text`, split by where each sits: `standing` holds
@@ -22965,6 +23365,21 @@ Rules:
             }
         }
 
+        // THE HOUSE-CLOSING STAMP follows the end it describes
+        // (markHouseClosingEnds): kept only while the merged end is one a
+        // stamped side read, and no unstamped side states that same end on
+        // its own (another source giving the same hour is a stated end).
+        {
+            const mergedEndMs = this.toEpochMillis(mergedEvent.endDate);
+            const sides = [newEvent, existingEvent].filter(side => side && mergedEndMs !== null && this.toEpochMillis(side.endDate) === mergedEndMs);
+            const stampedSide = sides.find(side => side._houseClosingEnd && typeof side._houseClosingEnd === 'object');
+            if (stampedSide && sides.every(side => side._houseClosingEnd && typeof side._houseClosingEnd === 'object')) {
+                mergedEvent._houseClosingEnd = stampedSide._houseClosingEnd;
+            } else {
+                delete mergedEvent._houseClosingEnd;
+            }
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had
@@ -23027,6 +23442,8 @@ Rules:
         if (this.getRecordExtractionRank(scraperObject) !== 2) return null;
         if (this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent)) return null;
         if (scraperObject._timezoneUnresolved || scraperObject._endDateDefaulted === true || (newEvent && newEvent._endDateDefaulted === true)) return null;
+        // The house closing hour is not a stated end (markHouseClosingEnds).
+        if (fieldName === 'endDate' && (this.hasHouseClosingEnd(scraperObject) || this.hasHouseClosingEnd(newEvent))) return null;
         const scrapedStartMs = this.toEpochMillis(scraperObject.startDate);
         const scrapedEndMs = this.toEpochMillis(scraperObject.endDate);
         if (scrapedStartMs === null) return null;
@@ -23333,6 +23750,11 @@ Rules:
             && scrapedEndMs !== null && scrapedStartMs !== null && scrapedEndMs > scrapedStartMs
             && calendarEndMs !== null && scrapedEndMs !== calendarEndMs;
 
+        // The scraped end is the venue's closing hour, not this party's end.
+        const houseClosingStamp = this.hasHouseClosingEnd(scraperObject) ? scraperObject._houseClosingEnd
+            : this.hasHouseClosingEnd(newEvent) ? newEvent._houseClosingEnd : null;
+        const scrapedEndIsHouseClosing = Boolean(houseClosingStamp) && !keepCalendarEndOverDegenerateScrape;
+
         const scrapedIsAggregator = this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent);
         const aggregatorKeptFields = [];
         const aggregatorLinkBlanksKept = [];
@@ -23364,6 +23786,28 @@ Rules:
 
             if (fieldName === 'endDate' && keepCalendarEndOverDegenerateScrape) {
                 mergedObject[fieldName] = calendarValue;
+                continue;
+            }
+
+            // THE HOUSE CLOSING HOUR never replaces a saved end: it is when
+            // the venue shuts, not when this party stops (markHouseClosingEnds).
+            // Before every rung that lets a stated end win: the slot taker's,
+            // the 3h-default replacement, the stated clock and the arbiter.
+            if (fieldName === 'endDate' && scrapedEndIsHouseClosing
+                && !this.isEmptyArbitrationValue(calendarValue) && !this.isEmptyArbitrationValue(scraperValue)) {
+                mergedObject[fieldName] = calendarValue;
+                if (this.isGenuineFieldConflict(fieldName, calendarValue, scraperValue)) {
+                    const houseReason = `the scraped end is the house closing hour (${houseClosingStamp.clock} on all ${houseClosingStamp.rows} rows of the source, ${houseClosingStamp.titles} different parties) — not a stated end; the saved end stands`;
+                    console.log(`🛎️ MERGE: "${mergeTitle}" field=endDate kept the saved end — ${houseReason}`);
+                    aiDecisionRecords.push({
+                        field: fieldName,
+                        existingValue: calendarValue,
+                        newValue: scraperValue,
+                        chosenValue: calendarValue,
+                        reason: houseReason,
+                        source: 'deterministic'
+                    });
+                }
                 continue;
             }
 
@@ -23441,8 +23885,33 @@ Rules:
                 // (an empty or text scrape must not wipe them); when neither side is
                 // coordinates, fall through to the configured merge strategy
                 // (clobber semantics today).
+                // An aggregator never moves a saved pin, whatever the address
+                // says (see "Aggregators are for DISCOVERY"). The generic
+                // aggregator rule further down never saw this field: the
+                // both-coordinates case below defers to STEP 3c, where a
+                // saved event with no address on record let the scraped pin
+                // win — Gathr's copy moved the hand-set pin of the weekly
+                // "Bears Are Animals" on ten nights (run 20261211-054609).
+                if (scrapedIsAggregator && !this.isEmptyArbitrationValue(calendarValue)) {
+                    mergedObject[fieldName] = calendarValue;
+                    if (!this.isEmptyArbitrationValue(scraperValue) && scraperValue !== calendarValue
+                        && !this.isSamePin(scraperValue, calendarValue)) {
+                        aggregatorKeptFields.push(fieldName);
+                    }
+                    continue;
+                }
                 if (this.isCoordinatePair(scraperValue)) {
                     if (this.isCoordinatePair(calendarValue)) {
+                        // Two pins within SAME_PIN_KM are the same place: the
+                        // saved one stays to the last decimal, whoever the
+                        // source is and whatever the address did, so no card
+                        // and no write comes from geocoder jitter.
+                        if (scraperValue !== calendarValue && this.isSamePin(scraperValue, calendarValue)) {
+                            mergedObject[fieldName] = calendarValue;
+                            const jitterMeters = Math.round(this.coordinatePairDistanceKm(scraperValue, calendarValue) * 1000);
+                            console.log(`📍🤏 MERGE: "${mergeTitle}" scraped pin is ${jitterMeters} m from the saved one — the same place, saved pin kept`);
+                            continue;
+                        }
                         // Both sides are coordinates: whether the fresh geocode may
                         // replace the stored pin depends on whether this event's
                         // ADDRESS actually changed this run — and the address may
@@ -24058,7 +24527,15 @@ Rules:
                 ? calendarObject.gmaps
                 : (scraperHasGmaps ? scraperObject.gmaps : '');
             let regeneratedFromMergedFacts = false;
-            if ((calendarHasGmaps || scraperHasGmaps) && (finalBar || finalAddressForGmaps)) {
+            // An aggregator never rewrites a saved maps link either: the
+            // address blank it filled must not rebuild the link the saved
+            // event already carries (the same ten nights, same run).
+            const aggregatorKeepsSavedGmaps = scrapedIsAggregator && calendarHasGmaps;
+            if (aggregatorKeepsSavedGmaps && !aggregatorKeptFields.includes('gmaps')
+                && scraperHasGmaps && String(scraperObject.gmaps).trim() !== String(calendarObject.gmaps).trim()) {
+                console.log(`🧭 AGGREGATOR: "${mergeTitle}" — the saved event keeps gmaps; an aggregator only fills blanks`);
+            }
+            if (!aggregatorKeepsSavedGmaps && (calendarHasGmaps || scraperHasGmaps) && (finalBar || finalAddressForGmaps)) {
                 const regenerated = SharedCore.generateGoogleMapsUrl({
                     coordinates: null,
                     placeId: null,
@@ -24140,6 +24617,20 @@ Rules:
             console.log(`🔄 MERGE: "${mergedObject.title || 'event'}" clobbered ${clobberedFields.length} field${clobberedFields.length === 1 ? '' : 's'} (${previewText})`);
         }
         
+        // The saved end was kept over the house closing hour, and the start
+        // that won now sits at or after it (the night starts later than the
+        // saved one ends): no end is stated for this night, so it takes the
+        // one default (ONE END CONTRACT), stamped like every other.
+        if (scrapedEndIsHouseClosing) {
+            const keptStartMs = this.toEpochMillis(mergedObject.startDate);
+            const keptEndMs = this.toEpochMillis(mergedObject.endDate);
+            if (keptStartMs !== null && keptEndMs !== null && keptEndMs <= keptStartMs && keptEndMs === calendarEndMs) {
+                mergedObject.endDate = new Date(keptStartMs + DEFAULT_MISSING_END_DURATION_MS);
+                mergedObject._endDateDefaulted = true;
+                console.log(`🛎️ MERGE: "${mergeTitle}" starts at or after the saved end and the source's only end is the house closing hour — no end stated, the default ${DEFAULT_MISSING_END_DURATION_HOURS}h span is written`);
+            }
+        }
+
         // WHOLE-DAY follows the dates that won: the flag (`allDay` or
         // `timeUnknown`) is derived from the merged start and end
         // (applyAllDayConvention), never arbitrated on its own, so the note
@@ -24406,7 +24897,9 @@ Rules:
         // when its instants did not move. Not an owner-review field — it
         // rides with the dates or, alone, as housekeeping.
         if (SharedCore.isWholeDayEvent(finalEvent) !== (existingEvent.isAllDay === true)) changes.push('allDay');
-        if (finalEvent.location !== existingEvent.location) changes.push('location');
+        // Two pins within SAME_PIN_KM are one place (isSamePin): not a change.
+        if (finalEvent.location !== existingEvent.location
+            && !this.isSamePin(finalEvent.location, existingEvent.location)) changes.push('location');
         // url is an output view of website (one logical field): compare the
         // canonical merged website against the calendar's canonical website
         // (which already folds in a real native url when the notes had none).
@@ -28104,6 +28597,9 @@ Rules:
             // The same blank-fill on every night of a saved series is a
             // fact about the series (withholdSeriesLevelOverrideFills).
             !event?._seriesLevelFillWithheld &&
+            // …and so is the same stored change on every night: one series
+            // card, never a night's write (foldSeriesLevelOverrideChanges).
+            !event?._seriesLevelChange &&
             // One record, one destination: a record assembled from two
             // listings (stamp site: the ai-web parser's
             // applyOneDestinationGuard) is never written — and never
@@ -28218,6 +28714,7 @@ Rules:
             '_noCityCalendarWithheld',
             '_announcementOnlyWithheld',
             '_seriesLevelFillWithheld',
+            '_seriesLevelChange',
             '_ownerReviewWithheld',
             '_ownerReviewApproved',
             '_bigDriftWithheld',
@@ -28268,6 +28765,11 @@ Rules:
         if (event._seriesLevelFillWithheld) {
             const fields = Array.isArray(event._seriesLevelFillWithheld.fields) ? event._seriesLevelFillWithheld.fields.join(', ') : '';
             return `WITHHELD (series-level fact — the same ${fields || 'value'} on ${event._seriesLevelFillWithheld.nights} nights of the saved series; edit the series, not its nights)`;
+        }
+        if (event._seriesLevelChange) {
+            const fields = Array.isArray(event._seriesLevelChange.fields) ? event._seriesLevelChange.fields.join(', ') : '';
+            const nights = Array.isArray(event._seriesLevelChange.nights) ? event._seriesLevelChange.nights.length : 0;
+            return `WITHHELD (series-level change — the same ${fields || 'change'} on ${nights} nights of the saved series; one series card on the deck, nothing written)`;
         }
         if (event._chimeraWithheld) {
             const reason = String(event._chimeraWithheld.reason || '').trim();
@@ -30342,6 +30844,10 @@ Rules:
         // series is a fact about the SERIES, never a reason to detach its
         // nights one by one (see withholdSeriesLevelOverrideFills).
         this.withholdSeriesLevelOverrideFills(analyzedEvents);
+        // …and a stored change it proposes identically on every night is a
+        // correction to the series: one card, no per-night detaching (see
+        // foldSeriesLevelOverrideChanges).
+        this.foldSeriesLevelOverrideChanges(analyzedEvents);
 
         // Same-venue overlap surfacing (report-only, never throws): stamp
         // colliding cards + one ⚔️ OVERLAP line per pair. Actions, merges and
@@ -30442,6 +30948,185 @@ Rules:
             console.log(`🔁 SERIES FILL: "${seriesTitle}" — ${source} adds the same ${fields.join(', ')} to ${nights.length} nights of the saved series and changes nothing else; a fact about the series, not about a night — ${nights.length} override(s) withheld (the series itself is edited through the Event Builder / ICS)`);
         }
         return withheld;
+    }
+
+    // ONE CARD FOR THE SERIES, NOT ONE PER NIGHT.
+    //
+    // Run 20261211-054609 raised 86 single-night overrides against 12 saved
+    // series, and almost none said anything about its night: Eagle NYC's
+    // feed ends every Sunday "Beer Blast" at 22:00 where the saved weekly
+    // series ends 04:00, so each Sunday became a card of its own, and
+    // Rockbar's own clocks for its two monthly series (rows that state a
+    // rule, withheld "save via ICS export") never reached the deck at all.
+    // The owner, on one of those cards: "Should we just update the
+    // underlying recurring event?" Yes: what a source says identically
+    // about every night it lists is a correction to the SERIES.
+    //
+    // Judged on the finished plan, per saved series (its ICS uid):
+    //   - a stored change (title, start, end, pin, link, venue) is
+    //     series-level when ONE source proposes it on every night it lists
+    //     for that series, to the same new value (a start or an end compared
+    //     as a local clock, since every night's instant differs), on two or
+    //     more nights, replacing a value the series already carries. A blank
+    //     the series leaves open ("check instagram for this week's place")
+    //     is filled per night, which is what an override is for;
+    //   - two sources that give different new values for one field settle
+    //     nothing: that field stays a per-night matter;
+    //   - a night folds into the series card when every stored change it
+    //     proposes is series-level (its own link aside: links are decided by
+    //     the merge rules, never by a card). A night that changes anything
+    //     else (a guest's title, a later start that one night) keeps its own
+    //     override card, untouched.
+    // Two or more folded nights make the card; each is stamped
+    // `_seriesLevelChange` and withheld from every write. NOTHING here
+    // writes or edits a series, and approving the card writes nothing
+    // either: the scraper and the phone never touch a recurring event; the
+    // card states the change once for the owner to make through the Event
+    // Builder / ICS. Rejecting it is remembered against the same change.
+    foldSeriesLevelOverrideChanges(analyzedEvents) {
+        if (!Array.isArray(analyzedEvents) || analyzedEvents.length < 2) return [];
+        const bySeries = new Map();
+        for (const event of analyzedEvents) {
+            if (!event || typeof event !== 'object') continue;
+            delete event._seriesLevelChange;
+            if (event._mergeNoOp === true || event._seriesLevelFillWithheld || event._chimeraWithheld) continue;
+            if (!SharedCore.isOverrideCreate(event)) continue;
+            const seriesNight = event._original.calendar;
+            const seriesUid = this.normalizeOverrideUid(event.overrideUid
+                || (event._original.scraper && event._original.scraper.overrideUid) || seriesNight.uid);
+            if (!seriesUid) continue;
+            const changes = this.getSeriesNightChanges(event);
+            if (!changes) continue;
+            const local = this.getMergeLocalStartParts(event);
+            const source = String((event._parserConfig && event._parserConfig.name) || event.source || 'the source');
+            if (!bySeries.has(seriesUid)) bySeries.set(seriesUid, []);
+            bySeries.get(seriesUid).push({ event, changes, source, day: local ? local.localDay : String(event.startDate) });
+        }
+        const folded = [];
+        for (const [seriesUid, nights] of bySeries) {
+            // What each source says on every one of its nights.
+            const seriesLevel = new Map();
+            const contested = new Set();
+            const sources = [...new Set(nights.map(night => night.source))];
+            for (const source of sources) {
+                const own = nights.filter(night => night.source === source);
+                if (new Set(own.map(night => night.day)).size < 2) continue;
+                for (const field of Object.keys(own[0].changes)) {
+                    const first = own[0].changes[field];
+                    if (!first.fromKey) continue;
+                    if (!own.every(night => night.changes[field] && night.changes[field].toKey === first.toKey)) continue;
+                    const known = seriesLevel.get(field);
+                    if (known && known.toKey !== first.toKey) { contested.add(field); continue; }
+                    if (known) known.sources.push(source);
+                    else seriesLevel.set(field, { from: first.from, to: first.to, toKey: first.toKey, sources: [source] });
+                }
+            }
+            for (const field of contested) seriesLevel.delete(field);
+            if (seriesLevel.size === 0) continue;
+            const members = nights.filter(night => {
+                const fields = Object.keys(night.changes).filter(field => field !== 'url' || seriesLevel.has('url'));
+                return fields.some(field => seriesLevel.has(field))
+                    && fields.every(field => seriesLevel.has(field) && seriesLevel.get(field).toKey === night.changes[field].toKey);
+            });
+            if (new Set(members.map(night => night.day)).size < 2) continue;
+            // Only what the folded nights actually propose rides on the card.
+            const fields = [...seriesLevel.keys()].filter(field => members.some(night => night.changes[field])).sort();
+            const changes = {};
+            for (const field of fields) changes[field] = { from: seriesLevel.get(field).from, to: seriesLevel.get(field).to };
+            const seriesTitle = String(members[0].event._original.calendar.title || members[0].event.title || 'Unknown');
+            const memberSources = [...new Set(members.map(night => night.source))];
+            const stamp = {
+                uid: seriesUid,
+                title: seriesTitle,
+                fields,
+                changes,
+                sources: memberSources,
+                nights: members.map(night => night.day).sort()
+            };
+            for (const night of members) {
+                // A copy per night: the run file's writer flattens an object
+                // it meets twice, and every folded night must be able to
+                // carry the card.
+                night.event._seriesLevelChange = JSON.parse(JSON.stringify(stamp));
+                folded.push(night.event);
+            }
+            const kept = nights.length - members.length;
+            const said = fields.map(field => `${field} ${changes[field].from} → ${changes[field].to}`).join('; ');
+            console.log(`🪢 SERIES CHANGE: "${seriesTitle}" — ${memberSources.join(', ')} proposes the same change on ${members.length} night(s) of the saved series (${said}); a correction to the series, not to a night — ${members.length} per-night override(s) folded into one series card, nothing written${kept > 0 ? `; ${kept} night(s) with a change of their own keep their card` : ''}`);
+        }
+        return folded;
+    }
+
+    // The stored changes one override night proposes against the series
+    // night it would replace, in a form nights can be compared by:
+    // { field: { from, to, fromKey, toKey } }. A start or an end is its local
+    // clock ("22:00"), everything else its text. null when the night changes
+    // no stored field (its notes are another rule's:
+    // withholdSeriesLevelOverrideFills).
+    getSeriesNightChanges(event) {
+        const proposal = this.buildOwnerReviewProposal(event);
+        const raw = proposal && proposal.changes && typeof proposal.changes === 'object' ? proposal.changes : {};
+        const fields = Object.keys(raw);
+        if (fields.length === 0) return null;
+        const clock = (value) => {
+            if (!value) return '';
+            const parts = this.getMergeLocalStartParts({ timezone: event.timezone, city: event.city, startDate: value });
+            if (!parts) return String(value);
+            return `${String(Math.floor(parts.minutesOfDay / 60)).padStart(2, '0')}:${String(parts.minutesOfDay % 60).padStart(2, '0')}`;
+        };
+        const changes = {};
+        for (const field of fields) {
+            const isDate = field === 'startDate' || field === 'endDate';
+            const from = isDate ? clock(raw[field].from) : String(raw[field].from || '').trim();
+            const to = isDate ? clock(raw[field].to) : String(raw[field].to || '').trim();
+            changes[field] = { from, to, fromKey: SharedCore.normalizeOwnerReviewValue(from), toKey: SharedCore.normalizeOwnerReviewValue(to) };
+        }
+        return changes;
+    }
+
+    // The series card one folded night carries (foldSeriesLevelOverrideChanges):
+    // the saved series as it stands, and the change stated once. Scalars
+    // only, persisted in the decision snapshot. kind 'series-change' is an
+    // answer the phone never executes: there is no write behind it.
+    buildSeriesChangeProposal(event) {
+        const stamp = event && event._seriesLevelChange && typeof event._seriesLevelChange === 'object' ? event._seriesLevelChange : null;
+        const seriesNight = stamp && event._original && event._original.calendar && typeof event._original.calendar === 'object' ? event._original.calendar : null;
+        if (!seriesNight) return null;
+        const savedNotes = this.parseNotesIntoFields(seriesNight.notes || '');
+        const bar = String(seriesNight.bar || savedNotes.bar || event.bar || '');
+        const titleKey = this.getBearVerdictTitleKey(stamp.title, [bar]);
+        if (!titleKey) return null;
+        const iso = (value) => {
+            const ms = SharedCore.toEpochMillis(value);
+            return ms === null ? null : new Date(ms).toISOString();
+        };
+        const changes = {};
+        for (const field of Array.isArray(stamp.fields) ? stamp.fields : []) {
+            if (stamp.changes && stamp.changes[field]) changes[field] = { from: String(stamp.changes[field].from || ''), to: String(stamp.changes[field].to || '') };
+        }
+        return {
+            kind: 'series-change',
+            key: `series-change|${titleKey}|${this.getOwnerReviewPlaceKey({ bar, address: seriesNight.address || savedNotes.address, location: seriesNight.location, city: event.city })}|${stamp.uid}`,
+            title: String(stamp.title || ''),
+            existingTitle: String(stamp.title || ''),
+            // The saved series night this row was compared with.
+            startDate: iso(seriesNight.startDate),
+            endDate: iso(seriesNight.endDate),
+            timezone: event.timezone || this.getCityTimezone(event.city) || null,
+            bar,
+            address: String(seriesNight.address || savedNotes.address || ''),
+            city: String(event.city || ''),
+            location: typeof seriesNight.location === 'string' ? seriesNight.location : '',
+            source: (Array.isArray(stamp.sources) ? stamp.sources : []).join(', '),
+            url: String(seriesNight.website || savedNotes.website || seriesNight.url || ''),
+            ticketUrl: '',
+            image: String(savedNotes.image || ''),
+            cover: '',
+            description: '',
+            seriesUid: String(stamp.uid || ''),
+            seriesNights: (Array.isArray(stamp.nights) ? stamp.nights : []).slice(),
+            changes
+        };
     }
 
     // What an override would ADD to the series night it replaces, when

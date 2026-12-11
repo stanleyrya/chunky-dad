@@ -558,7 +558,7 @@ window.__startDeck = function () {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
   }
-  function tabOf(kind) { return kind === 'override' ? 'merge' : kind; } // 'series' is its own tab
+  function tabOf(kind) { return kind === 'override' ? 'merge' : kind === 'series-change' ? 'series' : kind; } // 'series' is its own tab; a series correction waits there too
   // Every word typed must appear somewhere on the card (title, source,
   // venue, address, city, links, description); a word led by "-" must
   // not. Case-insensitive, nothing clever.
@@ -1295,7 +1295,7 @@ window.__startDeck = function () {
       html += '<div class="lrow" data-i="' + i + '">'
         + (p.image ? '<img class="lthumb" data-act="flyer" src="' + escapeHtml(p.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<div class="lthumb none" data-act="go">' + (c.kind === 'bar' ? '🍺' : '🐻') + '</div>')
         + '<div class="lbody" data-act="go"><h4>' + escapeHtml(titleOf(c)) + '</h4>'
-        + '<div class="lmeta"><span class="lkind">' + escapeHtml(tabOf(c.kind) === 'merge' ? 'update' : c.kind === 'series' ? 'series' : c.kind) + '</span>' + escapeHtml([whenOf(c), placeOf(c)].filter(Boolean).join(' · ') + nights) + '</div>'
+        + '<div class="lmeta"><span class="lkind">' + escapeHtml(tabOf(c.kind) === 'merge' ? 'update' : tabOf(c.kind) === 'series' ? 'series' : c.kind) + '</span>' + escapeHtml([whenOf(c), placeOf(c)].filter(Boolean).join(' · ') + nights) + '</div>'
         + (p.source ? '<div class="lmeta">' + escapeHtml(p.source) + '</div>' : '') + '</div>'
         + (isRemoval(c)
           ? '<div class="lacts"><button type="button" class="no" data-act="takeoff">Take it off</button><button type="button" class="ok" data-act="reject">Keep it…</button></div>'

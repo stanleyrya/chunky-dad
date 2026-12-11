@@ -531,7 +531,7 @@ function buildDecision(input, options = {}) {
     if (!key) throw new Error('decision needs a key');
     const verdict = input.verdict === 'approve' || input.verdict === 'reject' ? input.verdict : null;
     if (!verdict) throw new Error('verdict must be approve or reject');
-    const kind = input.kind === 'merge' || input.kind === 'override' || input.kind === 'bar' || input.kind === 'series' || input.kind === 'gone' || input.kind === 'manual' ? input.kind : 'new';
+    const kind = input.kind === 'merge' || input.kind === 'override' || input.kind === 'bar' || input.kind === 'series' || input.kind === 'series-change' || input.kind === 'gone' || input.kind === 'manual' ? input.kind : 'new';
     const snapshot = input.snapshot && typeof input.snapshot === 'object' ? input.snapshot : null;
     const now = options.now instanceof Date ? options.now : new Date();
     return {
@@ -1962,7 +1962,7 @@ function buildDeck(runPayload, store, options = {}) {
     const runId = (payload.summary && payload.summary.runId) || options.runId || null;
     const cards = [];
     const decided = [];
-    const counts = { pending: 0, decided: 0, approved: 0, rejected: 0, waiting: 0, new: 0, merge: 0, override: 0, series: 0, bar: 0, gone: 0, manual: 0, dropped: 0, droppedDecided: 0, pastSkipped: 0, 'verdict-conflict': 0, verdictConflictsInStore: 0, maybe: 0, worth: 0, lowRisk: 0, shapeFlagged: 0, machineSettled: 0 };
+    const counts = { pending: 0, decided: 0, approved: 0, rejected: 0, waiting: 0, new: 0, merge: 0, override: 0, series: 0, 'series-change': 0, bar: 0, gone: 0, manual: 0, dropped: 0, droppedDecided: 0, pastSkipped: 0, 'verdict-conflict': 0, verdictConflictsInStore: 0, maybe: 0, worth: 0, lowRisk: 0, shapeFlagged: 0, machineSettled: 0 };
 
     // A row the phone re-analyzed and wrote carries _ownerReviewApproved and
     // its fresh action; the run file's executions[] dates it. Executions
@@ -2182,6 +2182,28 @@ function buildDeck(runPayload, store, options = {}) {
             if (!shape.ok) counts.shapeFlagged++;
         }
         file(entry, decision);
+    });
+    // ONE CARD FOR A SERIES CORRECTION (SharedCore.foldSeriesLevelOverrideChanges):
+    // the nights of a saved series whose overrides all propose the same
+    // stored change are withheld from the write plan and stand behind one
+    // card, carried by the first of those nights still to come. Approving
+    // it writes nothing (the phone never touches a recurring event; kind
+    // 'series-change' is not one it executes): it records that the owner
+    // will correct the series himself. Rejecting it is remembered against
+    // the same change, like a rejected override.
+    const seriesChangeKeysSeen = new Set();
+    analyzed.forEach((event, index) => {
+        if (!event || typeof event !== 'object' || !event._seriesLevelChange) return;
+        const proposal = core.buildSeriesChangeProposal(event);
+        if (!proposal || seriesChangeKeysSeen.has(proposal.key)) return;
+        const endMs = SharedCore.toEpochMillis(event.endDate);
+        const lastMs = endMs !== null ? endMs : SharedCore.toEpochMillis(event.startDate);
+        if (lastMs !== null && lastMs < now) return;
+        seriesChangeKeysSeen.add(proposal.key);
+        const decision = SharedCore.findOwnerDecision(proposal, decisions);
+        const prior = decision ? null : findPriorDecision(proposal, decisions, SharedCore);
+        file({ id: `s${index}`, kind: 'series-change', key: proposal.key, sourceIndex: index, proposal,
+            display: buildReviewDisplayContext(event, payload, core, extras), ...(prior ? { prior } : {}) }, decision);
     });
     // A low-risk card is never folded into a party's stack item: it waits
     // on its own tab, one tile each.

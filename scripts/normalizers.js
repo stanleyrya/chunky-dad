@@ -486,6 +486,15 @@ class BarDataNormalizer extends BaseNormalizer {
                     return normalizeStr(b.name.toLowerCase()).includes(normalizedEventBar);
                 });
             }
+            // Inside its city a bar answers without the city's own name:
+            // "The Eagle" is nyc's "Eagle NYC" (SharedCore.findCuratedBarByName's
+            // city rung — exactly one curated bar, or none). Without it the
+            // bare name went on to a name-only map lookup and was pinned on
+            // a building of the same name in another borough (run
+            // 20261211-054609).
+            if (!matchedBar && typeof this.core.findCuratedBarByName === 'function') {
+                matchedBar = this.core.findCuratedBarByName(cityBars, event.bar, event.city) || null;
+            }
             // The venue spelled as its own domain (see barNameIsWebsiteHost).
             if (!matchedBar) {
                 matchedBar = cityBars.find(b => BarDataNormalizer.barNameIsWebsiteHost(normalizedEventBar, b.website)) || null;
