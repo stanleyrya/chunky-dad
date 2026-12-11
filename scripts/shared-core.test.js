@@ -36668,3 +36668,194 @@ test('series change: a night with a change of its own keeps its card; one night,
   withNoOp[0]._mergeNoOp = true;
   assert.deepEqual(fold(withNoOp), []);
 });
+
+// ---------------------------------------------------------------------------
+// The owner already decided this night (2026-12-11): a removed night is
+// remembered, and a stored verdict covers every source's copy of its night.
+// ---------------------------------------------------------------------------
+
+function w1211cRemovalDecision(overrides = {}, snapshot = {}) {
+  return {
+    key: 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', kind: 'gone', verdict: 'approve', stampedAt: '2026-12-11T17:42:18.342Z', runId: '20261211-054609',
+    snapshot: {
+      key: 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', kind: 'gone', reason: 'date-moved', city: 'nyc', title: 'Underbear Party',
+      startDate: '2026-12-26T03:00:00.000Z', endDate: '2026-12-26T09:00:00.000Z', timezone: 'America/New_York', isAllDay: false,
+      bar: 'Rockbar NYC', address: '185 Christopher St, New York, NY 10014, USA', location: '40.7326534, -74.0096996', url: 'https://theurbanbear.com',
+      source: 'Furball', proof: { kind: 'venue-other-night', detail: 'Furball\'s own calendar lists "UNDERBEAR BAD SANTA" on 2026-12-18 and nothing by that name on 2026-12-25' },
+      ...snapshot
+    },
+    ...overrides
+  };
+}
+
+test('removed nights: an approved removal is read from the decision store and the ledger — only a source\'s own statement, only nights still to come', () => {
+  const now = Date.parse('2026-12-11T20:15:00.000Z');
+  const ledger = { 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE': { executedAt: '2026-12-11T17:42:39.961Z', action: 'deleted', title: 'Underbear Party' } };
+  const decisions = [
+    w1211cRemovalDecision(),
+    w1211cRemovalDecision({ key: 'gone|nyc|DUP' }, { reason: 'duplicate' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|TWIN' }, { reason: 'twin' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|KEPT', verdict: 'reject' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|PAST' }, { reason: 'gone', startDate: '2026-12-05T03:00:00.000Z' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|PENDING' }, { reason: 'gone', title: 'Bear Pub', startDate: '2027-01-09T03:00:00.000Z', proof: null }),
+    { key: 'event|x|y|2026-12-25', kind: 'new', verdict: 'approve', stampedAt: '2026-09-27T21:40:01.825Z', snapshot: { title: 'Underbear Party', startDate: '2026-12-26T03:00:00.000Z', city: 'nyc' } },
+    { key: 'manual|remove-x', kind: 'manual', verdict: 'approve', stampedAt: '2026-12-01T00:00:00.000Z', snapshot: { action: 'remove', title: 'Underbear Party', startDate: '2026-12-26T03:00:00.000Z', city: 'nyc' } }
+  ];
+  const removals = SharedCore.buildApprovedRemovals(decisions, ledger, { now });
+  assert.deepEqual(removals.map(removal => removal.key), ['gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', 'gone|nyc|PENDING']);
+  const [executed, pending] = removals;
+  assert.equal(executed.executed, true);
+  assert.equal(executed.removedAt, '2026-12-11T17:42:39.961Z', 'the phone\'s own stamp when it removed it');
+  assert.equal(executed.reason, 'date-moved');
+  assert.match(executed.proof, /UNDERBEAR BAD SANTA/);
+  assert.equal(executed.record.title, 'Underbear Party');
+  assert.ok(executed.record.startDate instanceof Date);
+  assert.equal(executed.record.location, '40.7326534, -74.0096996');
+  assert.match(executed.record.notes, /^bar: Rockbar NYC\naddress: 185 Christopher St/);
+  assert.equal(pending.executed, false);
+  assert.equal(pending.removedAt, '2026-12-11T17:42:18.342Z', 'approved, not carried out yet: the swipe\'s stamp');
+  assert.deepEqual(SharedCore.buildApprovedRemovals(null, null), []);
+});
+
+test('removed nights: a listing site\'s copy of a night the owner removed is not proposed again; the venue stating it again is, and says so; other parties and other nights are untouched', () => {
+  const core = w1210Core();
+  const now = Date.parse('2026-12-11T20:15:00.000Z');
+  const removals = SharedCore.buildApprovedRemovals([w1211cRemovalDecision()], { 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE': { executedAt: '2026-12-11T17:42:39.961Z', action: 'deleted' } }, { now });
+  const copy = (overrides = {}) => w1210Underbear({ bar: 'Rockbar', location: '40.7326534, -74.0096996', _action: 'new', ...overrides });
+  const run = (events) => w1210Quiet(() => core.withholdRemovedNights(events, removals, { now }));
+
+  // The 15:15 run: Thotyssey still lists Christmas night.
+  const listed = [copy(), copy({ title: 'PERV' }), copy({ startDate: new Date('2027-01-23T03:00:00.000Z'), endDate: new Date('2027-01-23T09:00:00.000Z') })];
+  const { result, logs } = run(listed);
+  assert.equal(result.removals, 1);
+  assert.equal(result.withheld.length, 1);
+  assert.deepEqual(listed.map(event => `${event.title} ${event.startDate.toISOString().slice(0, 10)}`), ['PERV 2026-12-26', 'Underbear Party 2027-01-23'], 'another party in the slot and another night of the party stay');
+  const entry = result.withheld[0];
+  assert.equal(entry.title, 'Underbear Party');
+  assert.equal(entry.venue, 'Rockbar');
+  assert.match(entry.reason, /^removed night: you removed "Underbear Party" on 2026-12-11 \(Furball's own calendar lists "UNDERBEAR BAD SANTA" on 2026-12-18.*only Thotyssey lists this night/);
+  assert.equal(entry.removedNight.key, 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE');
+  assert.equal(entry.removedNight.removedAt, '2026-12-11T17:42:39.961Z');
+  assert.equal(entry.removedNight.source, 'Thotyssey');
+  assert.equal(entry.event.title, 'Underbear Party');
+  assert.ok(logs.some(line => /^🕳️🚫 REMOVED NIGHT: "Underbear Party" \(nyc, 2026-12-25, Thotyssey\)/.test(line)), logs.join('\n'));
+
+  // The venue puts the night back: proposed, and the record says it was removed.
+  const back = [w1210RockbarNight('UNDERBEAR PARTY', '2026-12-26T03:00:00.000Z', { _action: 'new' })];
+  const stated = run(back);
+  assert.equal(stated.result.withheld.length, 0);
+  assert.equal(stated.result.stated, 1);
+  assert.equal(back.length, 1);
+  assert.equal(back[0]._removedNight.removedAt, '2026-12-11T17:42:39.961Z');
+  assert.equal(back[0]._removedNight.statedBy, 'Rockbar');
+  assert.ok(stated.logs.some(line => /^🕳️↩️ REMOVED NIGHT: .*Rockbar states it again, so it is proposed/.test(line)), stated.logs.join('\n'));
+
+  // Never touched: a row that matched a saved event, a card the deck already approved, another city, a night already over.
+  const untouched = [copy({ _action: 'merge' }), copy({ _ownerReviewApproved: { key: 'k' } }), copy({ city: 'boston' }), copy({ startDate: new Date('2026-12-10T03:00:00.000Z') })];
+  assert.equal(run(untouched).result.withheld.length, 0);
+  assert.equal(untouched.length, 4);
+  assert.ok(untouched.every(event => !event._removedNight));
+  assert.equal(run([copy()].concat([])).result.withheld.length, 1);
+  assert.deepEqual(core.withholdRemovedNights([copy()], [], { now }).withheld, []);
+
+  // Brought back: his bear on the party AFTER the removal lets the copy through, marked; an older verdict does not.
+  const verdict = (stampedAt) => [{ verdict: 'bear', stampedAt, title: 'Underbear Party', venue: 'Rockbar', address: '185 Christopher St, New York, NY 10014, USA', location: '', city: 'nyc' }];
+  core.bearVerdicts = verdict('2026-11-01T00:00:00.000Z');
+  assert.equal(run([copy()]).result.withheld.length, 1, 'a verdict from before the removal is not a rescue');
+  core.bearVerdicts = verdict('2026-12-12T09:00:00.000Z');
+  const rescued = [copy()];
+  const again = run(rescued);
+  assert.equal(again.result.withheld.length, 0);
+  assert.equal(again.result.broughtBack, 1);
+  assert.equal(rescued[0]._removedNight.broughtBackAt, '2026-12-12T09:00:00.000Z');
+  core.bearVerdicts = [];
+});
+
+const W1211C_RED_EYE = { name: 'Red Eye NY', siteRole: 'venue', urls: ['https://redeyeny.com/events/'] };
+function w1211cRedEyeNight(overrides = {}) {
+  return {
+    title: 'Bear It Zine – GO DEEPER Magazine Tour', bar: 'Red Eye NY', address: '355 W 41st St, New York, NY 10036', location: '40.7577763, -73.9925418', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-14T03:00:00.000Z'), endDate: new Date('2026-12-14T07:00:00.000Z'), ticketUrl: 'https://gaytherings.com/events/eve4954176', website: 'https://redeyeny.com',
+    description: 'Bear It Zine invites you to an after-dark experience celebrating the launch of the GO DEEPER Magazine Tour in New York City.',
+    _parserConfig: W1211C_RED_EYE,
+    ...overrides
+  };
+}
+function w1211cDropped(event, reason) {
+  return { title: event.title, startDate: event.startDate, venue: event.bar, reason, host: 'redeyeny.com', event };
+}
+
+test('one night, one verdict: a stored not-bear on one source\'s record drops every other source\'s copy of that night — never another party in the slot, never a copy the owner kept', () => {
+  const core = w1210Core();
+  const listed = (overrides = {}) => w1211cRedEyeNight({
+    title: 'Bear It: Go Deeper', address: '355 W 41st St, New York, NY 10036, USA', ticketUrl: 'https://redeyeny.com/events/', website: '',
+    description: 'Bear It Zine presents an event at Red Eye.', isBearEvent: true, bearSource: 'keyword', _parserConfig: W1210_THOTYSSEY, ...overrides
+  });
+  const judged = () => [w1211cDropped(w1211cRedEyeNight(), 'manual store: not_bear (verdict stamped 2026-12-11)')];
+  assert.deepEqual(SharedCore.parseStoredVerdictDropReason('manual store: not_bear (verdict stamped 2026-12-11) — same party as "X"'), { verdict: 'not_bear', stampedAt: '2026-12-11' });
+  assert.deepEqual(SharedCore.parseStoredVerdictDropReason('manual store: maybe (parked 2026-12-10)'), { verdict: 'maybe', stampedAt: '2026-12-10' });
+  assert.equal(SharedCore.parseStoredVerdictDropReason('ai: no bear wording'), null);
+  assert.equal(SharedCore.parseStoredVerdictDropReason('manual-not-bear (manual override on calendar record)'), null);
+
+  const otherParty = listed({ title: 'Latin Heat Saturdays', description: 'Reggaeton all night.', ticketUrl: '' });
+  const nextWeek = listed({ startDate: new Date('2026-12-21T03:00:00.000Z'), endDate: new Date('2026-12-21T07:00:00.000Z') });
+  const kept = [listed(), otherParty, nextWeek];
+  const { result, logs } = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, judged()));
+  assert.deepEqual(kept, [otherParty, nextWeek], 'two parties at one venue on one night do not share a verdict; nor do two nights of one party');
+  assert.equal(result.demoted.length, 1);
+  const entry = result.demoted[0];
+  assert.equal(entry.title, 'Bear It: Go Deeper');
+  assert.equal(entry.venue, 'Red Eye NY');
+  assert.equal(entry.reason, 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start');
+  assert.deepEqual(entry.ownerVerdictVia, { verdict: 'not_bear', stampedAt: '2026-12-11', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start' });
+  assert.equal(entry.demoted, true);
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: "Bear It: Go Deeper" \(Thotyssey\) → DROP — the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start; your stored not-bear of 2026-12-11/.test(line)), logs.join('\n'));
+
+  // A shared ticket page is the same night under any name.
+  const ticketed = [listed({ title: 'GO DEEPER Kick Off', ticketUrl: 'https://gaytherings.com/events/eve4954176', startDate: new Date('2026-12-14T02:00:00.000Z') })];
+  const byTicket = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(ticketed, judged())).result;
+  assert.equal(byTicket.demoted.length, 1);
+  assert.equal(byTicket.demoted[0].ownerVerdictVia.signal, 'ticket-url');
+
+  // He kept this copy himself: the store holds the night both ways, nothing changes.
+  const own = [listed({ bearSource: 'manual-bear (verdict store 2026-12-01)' })];
+  const bothWays = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(own, judged()));
+  assert.equal(own.length, 1);
+  assert.equal(bothWays.result.demoted.length, 0);
+  assert.equal(bothWays.result.bothWays, 1);
+  assert.ok(bothWays.logs.some(line => /the store holds the night both ways, nothing changed/.test(line)));
+
+  // A parked maybe holds the other copy too.
+  const parked = [listed()];
+  const maybe = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(parked, [w1211cDropped(w1211cRedEyeNight(), 'manual store: maybe (parked 2026-12-10)')])).result;
+  assert.equal(parked.length, 0);
+  assert.equal(maybe.demoted[0].ownerVerdictVia.verdict, 'maybe');
+  assert.match(maybe.demoted[0].reason, /^manual store: maybe \(parked 2026-12-10\) — the same night as/);
+
+  // A machine drop decides nothing about the other copy, and an entry already carried is not carried again.
+  const machine = [listed()];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machine, [w1211cDropped(w1211cRedEyeNight(), 'ai: nothing bear in the text')])).result.demoted.length, 0);
+  assert.equal(machine.length, 1);
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies([listed({ title: 'Bear It: Go Deeper (late)' })], result.demoted)).result.demoted.length, 0);
+});
+
+test('one night, one verdict: a machine-dropped copy of a night the owner kept is settled on the entry — the night is on the plan through his record', () => {
+  const core = w1210Core();
+  const keptByHim = w1211cRedEyeNight({ isBearEvent: true, bearSource: 'manual-bear (verdict store 2026-11-30)' });
+  const copy = w1211cRedEyeNight({ title: 'Bear It: Go Deeper', ticketUrl: 'https://redeyeny.com/events/', website: '', description: '', _parserConfig: W1210_THOTYSSEY });
+  const droppedCopy = w1211cDropped(copy, 'ai: nothing bear in the text [listing site, no bear evidence]');
+  const elsewhere = w1211cDropped(w1211cRedEyeNight({ title: 'Latin Heat Saturdays', description: '', ticketUrl: '' }), 'ai: a latin night');
+  const kept = [keptByHim];
+  const { result, logs } = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, [droppedCopy, elsewhere]));
+  assert.equal(kept.length, 1);
+  assert.equal(result.settled, 1);
+  assert.deepEqual(droppedCopy.ownerVerdictVia, { verdict: 'bear', stampedAt: '2026-11-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start' });
+  assert.equal(elsewhere.ownerVerdictVia, undefined);
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: dropped "Bear It: Go Deeper" is the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start — you kept that record/.test(line)), logs.join('\n'));
+
+  // The machine keeping a record says nothing about a dropped copy.
+  const machineKept = [w1211cRedEyeNight({ isBearEvent: true, bearSource: 'keyword' })];
+  const fresh = w1211cDropped({ ...copy }, 'ai: nothing bear in the text');
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machineKept, [fresh])).result.settled, 0);
+  assert.equal(fresh.ownerVerdictVia, undefined);
+});

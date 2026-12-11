@@ -902,6 +902,7 @@ function renderReviewBadges(display = {}) {
     const badges = [];
     if (display.bigDrift) badges.push(`<span class="badge warn drift">🧭 big drift — ${escapeHtmlText(display.bigDrift.reason || 'identity changed')} · withheld until you decide</span>`);
     if (display.aggregatorUnbacked) badges.push(`<span class="badge warn drift">🧭 ${escapeHtmlText(display.aggregatorUnbacked.aggregator || 'aggregator')}'s copy — ${escapeHtmlText(display.aggregatorUnbacked.site || 'the site it points at')} lists no such night · withheld until you decide</span>`);
+    if (display.removedNight) badges.push(`<span class="badge warn">🕳️ you removed this night on ${escapeHtmlText(String(display.removedNight.removedAt || '').slice(0, 10) || 'an earlier day')}${display.removedNight.broughtBackAt ? ` and brought it back on ${escapeHtmlText(String(display.removedNight.broughtBackAt).slice(0, 10))}` : ` — ${escapeHtmlText(display.removedNight.statedBy || 'its own source')} states it again`}</span>`);
     if (display.loneCrawl) badges.push(`<span class="badge warn drift">🧭 the only event read off a crawled page — no date beside its name · withheld until you decide</span>`);
     if (display.imageReusedFrom) badges.push(`<span class="badge warn">🖼️ picture cleared — it is the flyer of “${escapeHtmlText(display.imageReusedFrom.title || 'another event')}” (${escapeHtmlText(display.imageReusedFrom.day || 'another night')})</span>`);
     if (display.recurring) badges.push(display.seriesWrite ? '<span class="badge">🔁 recurring — the phone writes it once approved</span>' : '<span class="badge">🔁 recurring — ICS only</span>');
@@ -1089,7 +1090,11 @@ function renderReviewBearRow(display = {}, proposal = {}) {
     if (proposal.kind === 'dropped') {
         const raw = String(proposal.dropReason || '');
         const reason = raw.replace(/^ai:\s*/i, 'AI: ');
-        state = !/^manual store: maybe\b/.test(raw) ? `🚫 dropped as not bear${reason ? ` — ${reason}` : ''}`
+        // A removed night is not a bear verdict (shared-core
+        // withholdRemovedNights): the row says what happened and how to
+        // bring the night back.
+        state = proposal.removedNight ? `🕳️ ${reason.replace(/^removed night:\s*/i, '')}. Swipe 🐻 to bring it back`
+            : !/^manual store: maybe\b/.test(raw) ? `🚫 dropped as not bear${reason ? ` — ${reason}` : ''}`
             : maybe ? '🤔 held out of the calendar — your maybe'
             : '🤔 held as a maybe when this run read it — the next run judges it afresh';
     } else if (display.bearReview) {
@@ -1103,7 +1108,7 @@ function renderReviewBearRow(display = {}, proposal = {}) {
     const readsBear = proposal.kind !== 'dropped' && !display.bearReview && !/^(?:manual-)?tagged\b|^manual-not-bear\b/.test(String(display.bearSource || '').trim());
     const tagText = describeEventTags(eventTags, proposal.kind === 'dropped', readsBear);
     const storedText = stored
-        ? `<span class="bear-stored">you said: ${storedLabel}${display.bearVerdictStampedAt ? ` (${escapeHtmlText(String(display.bearVerdictStampedAt).slice(0, 10))})` : ''}${display.bearVerdictOn ? ` — on the same party, listed as “${escapeHtmlText(display.bearVerdictOn)}”` : ''}</span>`
+        ? `<span class="bear-stored">you said: ${storedLabel}${display.bearVerdictStampedAt ? ` (${escapeHtmlText(String(display.bearVerdictStampedAt).slice(0, 10))})` : ''}${display.bearVerdictOn ? ` — on the same party, listed as “${escapeHtmlText(display.bearVerdictOn)}”` : ''}${display.bearVerdictVia ? ` — on the same night, listed${display.bearVerdictVia.source ? ` by ${escapeHtmlText(display.bearVerdictVia.source)}` : ''} as “${escapeHtmlText(display.bearVerdictVia.title || '')}”` : ''}</span>`
         : '';
     const maybeText = maybe
         ? `<span class="bear-stored">🤔 you parked this as a maybe${maybe.stampedAt ? ` (${escapeHtmlText(String(maybe.stampedAt).slice(0, 10))})` : ''}${maybe.on ? ` — on the same party, listed as “${escapeHtmlText(maybe.on)}”` : ''} — nothing is written until you answer</span>`

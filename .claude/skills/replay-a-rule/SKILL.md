@@ -25,6 +25,8 @@ A bear-check rule (keyword tier, poster rule: anything that changes a keep or a 
 
 `scripts/replay-series-rules.js <repo> [--runs N]` replays the two series rules: per run, the per-night override cards before and after the series fold (`foldSeriesLevelOverrideChanges`), every series it folds with its fields, and every night that keeps its own card (a real one-off has to be in that list); then the sources whose rows all end at one clock (`markHouseClosingEnds`) and the saved ends earlier runs replaced with that clock.
 
+`scripts/replay-owner-memory.js <repo> [--runs N] [--what-if-manual]` replays the two rules that carry a decision the owner already made onto another source's copy of the same night: per run, with the decision store as it stood when that run started, the NEW proposals that are a night an approved removal card took off the calendar (held back when only a listing site states it, proposed and marked when a first-party source does), and every kept record that is the same night as one his stored verdict dropped, with the record it met and the identity rung. Read every pairing it prints: two parties in one slot must never be in the list.
+
 For a rule that is none of those, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after

@@ -1045,10 +1045,22 @@ function buildReviewDisplayContext(event, payload, core, extras = {}) {
         source: String(reused.source || ''),
         url: String(reused.url || '')
     } : null;
+    // The night an approved removal card took off the calendar, stated
+    // again by a first-party source (shared-core withholdRemovedNights).
+    const removed = event._removedNight && typeof event._removedNight === 'object' ? event._removedNight : null;
+    const removedNight = removed ? {
+        removedAt: String(removed.removedAt || ''),
+        title: String(removed.title || ''),
+        reason: String(removed.reason || ''),
+        proof: String(removed.proof || ''),
+        statedBy: String(removed.statedBy || ''),
+        broughtBackAt: String(removed.broughtBackAt || '')
+    } : null;
     return {
         bigDrift,
         aggregatorUnbacked,
         loneCrawl,
+        removedNight,
         imageReusedFrom,
         bearVerdict: storedVerdict ? storedVerdict.verdict : null,
         bearVerdictTags: storedVerdict ? normalizeVerdictTags(storedVerdict.tags) : [],
@@ -2319,7 +2331,8 @@ function buildDeck(runPayload, store, options = {}) {
     };
     analyzed.forEach((event) => { if (event && event.isBearEvent === true) tallyBar(event, 'kept'); });
     // A party the owner parked is neither kept nor turned away.
-    dropped.forEach((entry) => { if (entry && entry.event && !/^manual store: maybe\b/.test(String(entry.reason || ''))) tallyBar(entry.event, 'dropped'); });
+    // …and a night he removed was not turned away by the bear check.
+    dropped.forEach((entry) => { if (entry && entry.event && !entry.removedNight && !/^manual store: maybe\b/.test(String(entry.reason || ''))) tallyBar(entry.event, 'dropped'); });
     const buildBarNotice = (event, host) => {
         const bar = curatedBarOf(event);
         if (!bar) return null;
@@ -2393,6 +2406,29 @@ function buildDeck(runPayload, store, options = {}) {
         // without the notes table — 160 of them per run add up.
         const display = buildReviewDisplayContext(event, payload, core, extras);
         display.notes = '';
+        // ONE NIGHT, ONE VERDICT (shared-core carryOwnerVerdictsAcrossCopies):
+        // this row is another source's copy of a night the owner already
+        // judged. His verdict is the row's answer, and the card says which
+        // record it was given on; nothing is asked twice.
+        const via = entry.ownerVerdictVia && typeof entry.ownerVerdictVia === 'object' ? entry.ownerVerdictVia : null;
+        if (via && !display.bearVerdict && SharedCore.isBearVerdictValue(via.verdict)) {
+            display.bearVerdict = via.verdict;
+            display.bearVerdictStampedAt = via.stampedAt || null;
+            display.bearVerdictVia = { title: String(via.title || ''), source: String(via.source || ''), signal: String(via.signal || '') };
+        } else if (via && via.verdict === 'maybe' && !display.maybe) {
+            display.maybe = { stampedAt: via.stampedAt || null, on: String(via.title || '') };
+        }
+        // A REMOVED NIGHT (shared-core withholdRemovedNights) is not a bear
+        // question the store already answered: the card waits in the pile
+        // with the removal as its reason, and his 🐻 swipe (a verdict given
+        // after the removal) is what brings the night back.
+        const removedNight = entry.removedNight && typeof entry.removedNight === 'object' ? entry.removedNight : null;
+        if (removedNight) {
+            proposal.removedNight = { removedAt: String(removedNight.removedAt || ''), title: String(removedNight.title || ''), reason: String(removedNight.reason || ''), source: String(removedNight.source || '') };
+            display.bearVerdict = null;
+            display.bearVerdictStampedAt = null;
+            display.bearVerdictOn = '';
+        }
         // "It IS bear, but the card is wrong" is a bear verdict PLUS a
         // needs-a-fix note — and the note has to sit where the next run's
         // kept card will look for it: under the event's own review key, with
