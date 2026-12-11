@@ -2171,3 +2171,35 @@ test('never requested: a social network address is refused before memo, cache, r
     assert.equal(makeAdapter().getNeverRequestReason('https://blackeagletoronto.com/?next=https://www.instagram.com/x'), '');
   });
 });
+
+test('loadApprovedRemovals: the removed nights come from the deck\'s decision store joined with the phone\'s ledger, read-only; no store, no memory', async () => {
+  const shared = withSharedRoot();
+  try {
+    const adapter = new WebAdapter({ cities: CITIES });
+    assert.deepEqual(await adapter.loadApprovedRemovals(), [], 'no decision store yet');
+    const start = new Date(Date.now() + 14 * 86400000).toISOString();
+    const key = 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE';
+    const decision = (overrides = {}, snapshot = {}) => ({ key, kind: 'gone', verdict: 'approve', stampedAt: '2026-12-11T17:42:18.342Z', snapshot: { key, kind: 'gone', reason: 'date-moved', city: 'nyc', title: 'Underbear Party', startDate: start, endDate: start, bar: 'Rockbar NYC', location: '40.7326534, -74.0096996', source: 'Furball', proof: { detail: 'Furball lists it on another night' }, ...snapshot }, ...overrides });
+    const decisionsPath = path.join(shared.dir, 'owner-decisions.json');
+    fs.writeFileSync(decisionsPath, JSON.stringify({ version: 1, decisions: [decision(), decision({ key: 'gone|nyc|DUP' }, { reason: 'duplicate' }), decision({ key: 'gone|nyc|KEPT', verdict: 'reject' })] }));
+    const before = fs.readFileSync(decisionsPath, 'utf8');
+    const pending = await adapter.loadApprovedRemovals();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].executed, false);
+    assert.equal(pending[0].removedAt, '2026-12-11T17:42:18.342Z');
+    fs.writeFileSync(path.join(shared.dir, 'written-ledger.json'), JSON.stringify({ version: 1, entries: { [key]: { executedAt: '2026-12-11T17:42:39.961Z', action: 'deleted', title: 'Underbear Party' } } }));
+    const [removal] = await adapter.loadApprovedRemovals();
+    assert.equal(removal.executed, true);
+    assert.equal(removal.removedAt, '2026-12-11T17:42:39.961Z');
+    assert.equal(removal.record.title, 'Underbear Party');
+    assert.equal(removal.proof, 'Furball lists it on another night');
+    assert.equal(fs.readFileSync(decisionsPath, 'utf8'), before, 'the store is read, never written');
+    fs.writeFileSync(decisionsPath, '{ not json');
+    assert.deepEqual(await adapter.loadApprovedRemovals(), [], 'an unreadable store remembers nothing and never fails the run');
+  } finally {
+    shared.restore();
+  }
+  const noRoot = new WebAdapter({ cities: CITIES });
+  noRoot.sharedStorageRoot = null;
+  assert.deepEqual(await noRoot.loadApprovedRemovals(), []);
+});

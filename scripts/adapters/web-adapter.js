@@ -1358,6 +1358,32 @@ class WebAdapter {
         }
     }
 
+    // The nights the owner removed with a removal card, for the removed-
+    // night rule (SharedCore.withholdRemovedNights): the deck's decision
+    // store (owner-decisions.json) joined with the phone's written ledger
+    // (written-ledger.json), both read-only here. No file of its own — the
+    // two stores already are the durable record. [] when there is no shared
+    // root or a store cannot be read (nothing is then held back).
+    async loadApprovedRemovals() {
+        if (!this.isNode || !this.sharedStorageRoot || !this.fs || !this.path) return [];
+        const SharedCoreClass = this.getSharedCoreRef();
+        if (!SharedCoreClass || typeof SharedCoreClass.buildApprovedRemovals !== 'function') return [];
+        const read = (name) => {
+            const filePath = this.path.join(this.sharedStorageRoot, name);
+            return this.fs.existsSync(filePath) ? JSON.parse(this.fs.readFileSync(filePath, 'utf8')) : null;
+        };
+        try {
+            const decisions = read('owner-decisions.json');
+            if (!decisions || !Array.isArray(decisions.decisions)) return [];
+            let ledger = null;
+            try { ledger = read('written-ledger.json'); } catch (_) { ledger = null; }
+            return SharedCoreClass.buildApprovedRemovals(decisions.decisions, ledger && ledger.entries);
+        } catch (error) {
+            console.log(`🖥️ WebAdapter: approved removals unreadable (${error.message}) — no removed night is remembered this run`);
+            return [];
+        }
+    }
+
     // Every saved upcoming event per city, for the gone-from-source check:
     // the phone's snapshot when it is fresh and covers the window, else the
     // published ICS expanded over today-1 → +400 days. Each record carries

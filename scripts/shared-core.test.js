@@ -36668,3 +36668,450 @@ test('series change: a night with a change of its own keeps its card; one night,
   withNoOp[0]._mergeNoOp = true;
   assert.deepEqual(fold(withNoOp), []);
 });
+
+// ---------------------------------------------------------------------------
+// 2026-12-11c (run 20261211-151519): one curated bar spelled twice is one
+// value, and an override says something about its night or is not one.
+// ---------------------------------------------------------------------------
+const W1211C_CITIES = {
+  nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] },
+  'fort-lauderdale': { timezone: 'America/New_York', patterns: ['fort lauderdale', 'wilton manors'] },
+  la: { timezone: 'America/Los_Angeles', patterns: ['los angeles', 'dtla'] },
+  seattle: { timezone: 'America/Los_Angeles', patterns: ['seattle', 'lynnwood'] }
+};
+const W1211C_BARS = {
+  nyc: [
+    { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306' },
+    { name: 'Rockbar', city: 'nyc', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7327, -74.0098' }
+  ],
+  'fort-lauderdale': [
+    { name: 'Eagle', city: 'fort-lauderdale', address: '1951 Powerline Rd, Fort Lauderdale, FL', coordinates: '26.1512, -80.1530' },
+    { name: 'Ramrod', city: 'fort-lauderdale', address: '1508 NE 4th Ave, Fort Lauderdale, FL', coordinates: '26.1465, -80.1390' }
+  ],
+  la: [
+    { name: 'Precinct LA', city: 'la', address: '357 S Broadway, Los Angeles, CA', coordinates: '34.0500, -118.2490' },
+    { name: 'Eagle LA', city: 'la', address: '4219 Santa Monica Blvd, Los Angeles, CA', coordinates: '34.0912, -118.2840' }
+  ],
+  seattle: [
+    { name: 'The Lumber Yard Bar', city: 'seattle', address: '9619 16th Ave SW, Seattle, WA', coordinates: '47.5170, -122.3550' },
+    { name: 'Seattle Eagle', city: 'seattle', address: '314 E Pike St, Seattle, WA', coordinates: '47.6141, -122.3274' },
+    { name: 'Eagle Lynnwood', city: 'seattle', address: '1 Main St, Lynnwood, WA', coordinates: '47.8209, -122.3151' }
+  ]
+};
+function w1211cCore() {
+  return new SharedCore(W1211C_CITIES, { eventSchema: EventSchema, bars: W1211C_BARS });
+}
+
+test('same bar: two names that answer to ONE curated bar of the city are one value; another bar, a placeholder and an unknown city are not', () => {
+  const core = w1211cCore();
+  const { result, logs } = w1210Quiet(() => ({
+    eagle: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale'),
+    eagleAgain: core.areBarValuesOneBar('Eagle', 'Eagle Wilton Manors', 'fort-lauderdale'),
+    precinct: core.areBarValuesOneBar('Precinct DTLA', 'Precinct LA', 'la'),
+    precinctBare: core.areBarValuesOneBar('Precinct DTLA', 'Precinct', 'la'),
+    lumber: core.areBarValuesOneBar('Lumberyard', 'The Lumber Yard Bar', 'seattle'),
+    nyc: core.areBarValuesOneBar('The Eagle', 'Eagle NYC', 'nyc'),
+    spelling: core.areBarValuesOneBar('Jacques\' Cabaret', 'Jacques Cabaret', 'nyc'),
+    otherBar: core.areBarValuesOneBar('Eagle', 'Ramrod', 'fort-lauderdale'),
+    twoCurated: core.areBarValuesOneBar('Eagle NYC', 'Rockbar', 'nyc'),
+    placeholder: core.areBarValuesOneBar('Check instagram for this week\'s location.', 'Eagle LA', 'la'),
+    blank: core.areBarValuesOneBar('', 'Eagle LA', 'la'),
+    uncurated: core.areBarValuesOneBar('Some Loft', 'Some Loft Brooklyn', 'nyc'),
+    noCity: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', ''),
+    wrongCity: core.areBarValuesOneBar('Eagle Wilton Manors', 'Eagle', 'nyc'),
+    // A bare name two curated bars of the city share answers to neither.
+    shared: core.areBarValuesOneBar('The Eagle', 'Seattle Eagle', 'seattle')
+  }));
+  assert.deepEqual(result, {
+    eagle: true, eagleAgain: true, precinct: true, precinctBare: true, lumber: true, nyc: true, spelling: true,
+    otherBar: false, twoCurated: false, placeholder: false, blank: false, uncurated: false, noCity: false, wrongCity: false, shared: false
+  });
+  assert.equal(core.resolveCuratedBarOfName('Lumberyard', 'seattle').name, 'The Lumber Yard Bar');
+  assert.equal(core.resolveCuratedBarOfName('Venue TBA', 'seattle'), null);
+  const said = logs.filter(line => line.startsWith('🍻 SAME BAR:'));
+  assert.equal(said.filter(line => line.includes('"Eagle Wilton Manors"')).length, 1, 'one line per pair, whichever way round it is asked');
+  assert.ok(said.includes('🍻 SAME BAR: "Eagle Wilton Manors" and "Eagle" are both fort-lauderdale\'s curated "Eagle" — one bar spelled twice, not a change; a saved spelling stands'), JSON.stringify(said));
+  assert.equal(said.length, 5);
+});
+
+test('same bar: the calendar merge keeps the saved spelling under every strategy, and still takes another bar', async () => {
+  const core = w1211cCore();
+  const saved = (bar) => buildSavedTysNight({ name: 'DADDY POP', notes: [`bar: ${bar}`, 'address: 1951 Powerline Rd, Fort Lauderdale, FL', 'timezone: America/New_York'].join('\n'), coordinates: { lat: 26.1512, lng: -80.1530 } });
+  const row = (bar, merge) => buildTysNight({ title: 'DADDY POP', bar, city: 'fort-lauderdale', address: '1951 Powerline Rd, Fort Lauderdale, FL', location: '26.1512, -80.1530', _fieldPriorities: { bar: { merge } } });
+  for (const strategy of ['clobber', 'upsert', 'ai']) {
+    const { result: merged, logs } = await w1210Quiet(() => core.createFinalEventObject(saved('Eagle Wilton Manors'), row('Eagle', strategy), {}));
+    assert.equal(merged.bar, 'Eagle Wilton Manors', `saved spelling stands (${strategy})`);
+    assert.ok(/^bar: Eagle Wilton Manors$/m.test(merged.notes), merged.notes);
+    assert.ok(!logs.some(line => /clobbered .*\bbar\b/.test(line)), JSON.stringify(logs.filter(line => line.includes('clobbered'))));
+  }
+  const moved = (await w1210Quiet(() => core.createFinalEventObject(saved('Eagle Wilton Manors'), row('Ramrod', 'clobber'), {}))).result;
+  assert.equal(moved.bar, 'Ramrod', 'another curated bar is a real change');
+  const placed = (await w1210Quiet(() => core.createFinalEventObject(saved('Check instagram for this week\'s location.'), row('Eagle', 'clobber'), {}))).result;
+  assert.equal(placed.bar, 'Eagle', 'a placeholder gives way to a bar');
+});
+
+test('same bar: the card\'s bar row, the deterministic rung and the drift guard all ask the one question', () => {
+  const core = w1211cCore();
+  const merge = (from, to, city) => ({ _action: 'merge', city, _mergeDiff: { updated: [{ key: 'bar', from, to }], added: [], removed: [] } });
+  w1210Quiet(() => {
+    assert.equal(core.getOwnerReviewBarChange(merge('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale')), null);
+    assert.equal(core.getOwnerReviewBarChange(merge('Lumberyard', 'The Lumber Yard Bar', 'seattle')), null);
+    assert.deepEqual(core.getOwnerReviewBarChange(merge('Eagle', 'Ramrod', 'fort-lauderdale')), { from: 'Eagle', to: 'Ramrod' });
+    assert.deepEqual(core.getOwnerReviewBarChange(merge('Check instagram for this week\'s location.', 'Eagle LA', 'la')),
+      { from: 'Check instagram for this week\'s location.', to: 'Eagle LA' });
+    // A merge whose only difference is the respelled bar is not a card.
+    assert.equal(core.hasOwnerVisibleChange(merge('Eagle Wilton Manors', 'Eagle', 'fort-lauderdale')), false);
+    assert.equal(core.hasOwnerVisibleChange(merge('Eagle', 'Ramrod', 'fort-lauderdale')), true);
+    // Neither side is the curated spelling: the first (saved) side stands, no arbiter.
+    assert.deepEqual(core.resolveConflictDeterministically('bar', 'Precinct DTLA', 'Precinct', { cityKey: 'la' }),
+      { winner: 'a', reason: 'one curated bar spelled twice (Precinct LA)' });
+    assert.deepEqual(core.resolveConflictDeterministically('bar', 'Precinct', 'Precinct DTLA', { cityKey: 'la' }),
+      { winner: 'a', reason: 'one curated bar spelled twice (Precinct LA)' });
+    // The identity gate: two names of one curated bar never contradict.
+    const shape = (bar) => ({ bar, address: '', locationText: '', names: ['Bear Night'] });
+    assert.equal(core.haveContradictingPlaceEvidence(shape('Eagle Wilton Manors'), shape('Eagle'), { city: 'fort-lauderdale' }, { city: 'fort-lauderdale' }), false);
+    assert.equal(core.haveContradictingPlaceEvidence(shape('Ramrod'), shape('Eagle'), { city: 'fort-lauderdale' }, { city: 'fort-lauderdale' }), true);
+  });
+});
+
+test('override: a night with no title, time, pin or venue of its own is withheld unless it carries the night\'s own flyer, blurb or verdict', async () => {
+  const core = w1211cCore();
+  const savedEnd = (i) => new Date(Date.parse('2027-02-14T22:00:00.000Z') + i * 7 * 86400000 + 11 * 3600000);
+  const priorities = { title: { merge: 'clobber' }, startDate: { merge: 'clobber' }, endDate: { merge: 'clobber' }, website: { merge: 'clobber' }, description: { merge: 'clobber' } };
+  const same = (i, extra = {}) => ({ website: 'https://eagle-ny.com', _fieldPriorities: priorities, endDate: savedEnd(i), ...extra });
+  const og = 'https://eagle-ny.com/og-image.png';
+  // Animal's "Bears Are Animals" (run 20261211-151519): the site's picture and one standing blurb on every night.
+  const standing = await w1211SeriesNights(core, [
+    same(0, { description: 'Weekly beer blast at the Eagle', cover: 'Free', image: og }),
+    same(1, { description: 'Weekly beer blast at the Eagle', image: og }),
+    same(2, { endDate: new Date(savedEnd(2).getTime() - 6 * 3600000) }),
+    same(3, { bar: 'The Eagle' }),
+    same(4, { bar: 'Rockbar', _fieldPriorities: { ...priorities, bar: { merge: 'clobber' } } })
+  ]);
+  assert.equal(standing[0]._mergeNoOp, false, 'precondition: its notes differ, so the no-op gate lets it through');
+  assert.equal(standing[3].bar, 'Eagle NYC', 'the series night keeps its spelling');
+  assert.equal(standing[3]._mergeNoOp, true, 'a respelled bar alone is a no-op');
+  const { result: withheld, logs } = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(standing));
+  assert.deepEqual(withheld, [standing[0], standing[1]]);
+  assert.deepEqual(standing[0]._overrideNothingOwnWithheld.fields, [
+    'cover (added)',
+    'description (the same blurb as another night of the series)',
+    'image (the source\'s standing picture: on 2 nights this run)'
+  ]);
+  assert.ok(logs.includes('🌙 OVERRIDE: "Beer Blast" (2027-02-14) — Eagle NYC differs from the saved series night only by cover (added), description (the same blurb as another night of the series), image (the source\'s standing picture: on 2 nights this run): no title, time, pin or venue of its own — the night stays with its series; no card, nothing written'), JSON.stringify(logs));
+  assert.equal(core.isOwnerReviewCandidate(standing[0]), false);
+  assert.deepEqual(SharedCore.filterEventsForExecution([standing[0]]), []);
+  assert.deepEqual(SharedCore.filterEventsForExecution([standing[0]], { offeringToOwner: true }), []);
+  assert.match(SharedCore.describeExecutionDisposition(standing[0]), /^WITHHELD \(override with nothing of its own — differs from its series night only by cover \(added\)/);
+  assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_overrideNothingOwnWithheld'));
+  // Its own end, another bar: still cards, still written.
+  for (const night of [standing[2], standing[4]]) {
+    assert.equal(night._overrideNothingOwnWithheld, undefined);
+    assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(night)).result, true);
+    assert.equal(SharedCore.filterEventsForExecution([night]).length, 1);
+  }
+  assert.deepEqual(Object.keys(w1210Quiet(() => core.buildOwnerReviewProposal(standing[2])).result.changes), ['endDate']);
+  assert.deepEqual(w1210Quiet(() => core.buildOwnerReviewProposal(standing[4])).result.changes.bar, { from: 'Eagle NYC', to: 'Rockbar' });
+
+  // A lone night with the site's picture: the batch stamp (deduplicateEvents) knows what the plan cannot.
+  const lone = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle', image: og, _pictureFanIn: { [og]: { parties: 18, nights: 9 } } })]);
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(lone)).result, lone);
+  assert.deepEqual(lone[0]._overrideNothingOwnWithheld.fields, [
+    'description (no other night of the series to compare — the standing blurb)',
+    'image (the source\'s standing picture: on 18 parties this run)'
+  ]);
+
+  // THE NIGHT'S OWN: a flyer per night, a themed blurb — each keeps its card and its write.
+  const flyers = await w1211SeriesNights(core, [
+    same(0, { image: 'https://eagle-ny.com/flyers/feb-14.jpg' }),
+    same(1, { image: 'https://eagle-ny.com/flyers/feb-21.jpg' }),
+    same(2, { description: 'Weekly beer blast at the Eagle' }),
+    same(3, { description: 'Mardi Gras beer blast: beads, a brass band and a king cake' }),
+    same(4, { description: 'Weekly beer blast at the Eagle' })
+  ]);
+  const second = w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flyers));
+  assert.deepEqual(second.result, [flyers[2], flyers[4]], 'the standing blurb on two nights is withheld; the flyers and the themed night are not');
+  for (const night of [flyers[0], flyers[1], flyers[3]]) {
+    assert.equal(night._overrideNothingOwnWithheld, undefined);
+    assert.equal(w1210Quiet(() => core.isOwnerReviewCandidate(night)).result, true);
+    assert.equal(SharedCore.filterEventsForExecution([night]).length, 1);
+  }
+  assert.ok(second.logs.includes('🌙 OVERRIDE: "Beer Blast" (2027-02-14) — Eagle NYC changes no title, time, pin or venue but carries the night\'s own image (on no other party or night of the source) — it keeps its card'), JSON.stringify(second.logs));
+  assert.ok(second.logs.some(line => line.includes('(2027-03-07) — Eagle NYC changes no title, time, pin or venue but carries the night\'s own description (unlike the source\'s 2 other night(s) of the series)')), JSON.stringify(second.logs));
+  // The same picture on another PARTY of the source is the source's, not the night's.
+  const otherParty = { title: 'Leather Night', startDate: new Date('2027-02-14T22:00:00.000Z'), city: 'nyc', timezone: 'America/New_York', image: 'https://eagle-ny.com/flyers/feb-14.jpg', _parserConfig: W1210_EAGLE, _action: 'new' };
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flyers.concat([otherParty]))).result, [flyers[0], flyers[2], flyers[4]]);
+  assert.deepEqual(flyers[0]._overrideNothingOwnWithheld.fields, ['image (the source\'s standing picture: on 2 parties this run)']);
+
+  // The owner's own verdict on a night always lands on that night.
+  const verdict = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle', image: og, _pictureFanIn: { [og]: { parties: 18, nights: 9 } } })]);
+  verdict[0].notes = `${verdict[0].notes}\nbearSource: manual-not-bear`;
+  assert.equal(core.isManualBearSource('manual-not-bear'), true, 'precondition: the fixture is a manual verdict');
+  assert.equal(core.overrideCarriesOwnVerdict(verdict[0]), true);
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(verdict)).result, []);
+  assert.equal(verdict[0]._overrideNothingOwnWithheld, undefined);
+  assert.equal(SharedCore.filterEventsForExecution([verdict[0]]).length, 1);
+  const flagged = await w1211SeriesNights(core, [same(0, { description: 'Weekly beer blast at the Eagle' })]);
+  flagged[0].notes = `${flagged[0].notes}\nbearReview: unsure — keyword`;
+  assert.deepEqual(w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(flagged)).result, []);
+  // A rerun starts clean.
+  standing[0].endDate = new Date(savedEnd(0).getTime() - 3600000);
+  w1210Quiet(() => core.withholdOverridesWithNothingOfTheirOwn(standing));
+  assert.equal(standing[0]._overrideNothingOwnWithheld, undefined);
+});
+
+test('dedup: a picture carried by more than one party or night of a batch is stamped as the source\'s standing picture', async () => {
+  const core = w1211cCore();
+  const row = (title, day, image) => buildTysNight({ title, startDate: new Date(`${day}T00:00:00.000Z`), endDate: new Date(`${day}T04:00:00.000Z`), image, website: `https://animal.example/${encodeURIComponent(title)}/${day}` });
+  const og = 'https://animal.example/og-image.png';
+  const rows = [row('Bears Are Animals', '2026-12-18', og), row('Drag Bingo', '2026-12-19', og), row('Trivia', '2026-12-20', og),
+    row('Weekly Tea', '2026-12-21', 'https://animal.example/tea.jpg'), row('Weekly Tea', '2026-12-28', 'https://animal.example/tea.jpg'),
+    row('Onesie Party', '2026-12-22', 'https://animal.example/onesie.jpg')];
+  const { result: kept, logs } = await w1210Quiet(() => core.deduplicateEvents(rows, null, null));
+  const stampOf = (title) => (kept.find(event => event.title === title) || {})._pictureFanIn;
+  assert.deepEqual(stampOf('Bears Are Animals'), { [og]: { parties: 3, nights: 3 } });
+  assert.deepEqual(stampOf('Weekly Tea'), { 'https://animal.example/tea.jpg': { parties: 1, nights: 2 } });
+  assert.equal(stampOf('Onesie Party'), undefined, 'one party, one night: its own flyer');
+  assert.ok(logs.some(line => line.startsWith('🖼️ DEDUP: 2 picture(s) in this batch are carried by more than one party or night')), JSON.stringify(logs.filter(line => line.includes('DEDUP'))));
+});
+
+// ---------------------------------------------------------------------------
+// The owner already decided this night (2026-12-11): a removed night is
+// remembered, and a stored verdict covers every source's copy of its night.
+// ---------------------------------------------------------------------------
+
+function w1211cRemovalDecision(overrides = {}, snapshot = {}) {
+  return {
+    key: 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', kind: 'gone', verdict: 'approve', stampedAt: '2026-12-11T17:42:18.342Z', runId: '20261211-054609',
+    snapshot: {
+      key: 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', kind: 'gone', reason: 'date-moved', city: 'nyc', title: 'Underbear Party',
+      startDate: '2026-12-26T03:00:00.000Z', endDate: '2026-12-26T09:00:00.000Z', timezone: 'America/New_York', isAllDay: false,
+      bar: 'Rockbar NYC', address: '185 Christopher St, New York, NY 10014, USA', location: '40.7326534, -74.0096996', url: 'https://theurbanbear.com',
+      source: 'Furball', proof: { kind: 'venue-other-night', detail: 'Furball\'s own calendar lists "UNDERBEAR BAD SANTA" on 2026-12-18 and nothing by that name on 2026-12-25' },
+      ...snapshot
+    },
+    ...overrides
+  };
+}
+
+test('removed nights: an approved removal is read from the decision store and the ledger — only a source\'s own statement, only nights still to come', () => {
+  const now = Date.parse('2026-12-11T20:15:00.000Z');
+  const ledger = { 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE': { executedAt: '2026-12-11T17:42:39.961Z', action: 'deleted', title: 'Underbear Party' } };
+  const decisions = [
+    w1211cRemovalDecision(),
+    w1211cRemovalDecision({ key: 'gone|nyc|DUP' }, { reason: 'duplicate' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|TWIN' }, { reason: 'twin' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|KEPT', verdict: 'reject' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|PAST' }, { reason: 'gone', startDate: '2026-12-05T03:00:00.000Z' }),
+    w1211cRemovalDecision({ key: 'gone|nyc|PENDING' }, { reason: 'gone', title: 'Bear Pub', startDate: '2027-01-09T03:00:00.000Z', proof: null }),
+    { key: 'event|x|y|2026-12-25', kind: 'new', verdict: 'approve', stampedAt: '2026-09-27T21:40:01.825Z', snapshot: { title: 'Underbear Party', startDate: '2026-12-26T03:00:00.000Z', city: 'nyc' } },
+    { key: 'manual|remove-x', kind: 'manual', verdict: 'approve', stampedAt: '2026-12-01T00:00:00.000Z', snapshot: { action: 'remove', title: 'Underbear Party', startDate: '2026-12-26T03:00:00.000Z', city: 'nyc' } }
+  ];
+  const removals = SharedCore.buildApprovedRemovals(decisions, ledger, { now });
+  assert.deepEqual(removals.map(removal => removal.key), ['gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE', 'gone|nyc|PENDING']);
+  const [executed, pending] = removals;
+  assert.equal(executed.executed, true);
+  assert.equal(executed.removedAt, '2026-12-11T17:42:39.961Z', 'the phone\'s own stamp when it removed it');
+  assert.equal(executed.reason, 'date-moved');
+  assert.match(executed.proof, /UNDERBEAR BAD SANTA/);
+  assert.equal(executed.record.title, 'Underbear Party');
+  assert.ok(executed.record.startDate instanceof Date);
+  assert.equal(executed.record.location, '40.7326534, -74.0096996');
+  assert.match(executed.record.notes, /^bar: Rockbar NYC\naddress: 185 Christopher St/);
+  assert.equal(pending.executed, false);
+  assert.equal(pending.removedAt, '2026-12-11T17:42:18.342Z', 'approved, not carried out yet: the swipe\'s stamp');
+  assert.deepEqual(SharedCore.buildApprovedRemovals(null, null), []);
+});
+
+test('removed nights: a listing site\'s copy of a night the owner removed is not proposed again; the venue stating it again is, and says so; other parties and other nights are untouched', () => {
+  const core = w1210Core();
+  const now = Date.parse('2026-12-11T20:15:00.000Z');
+  const removals = SharedCore.buildApprovedRemovals([w1211cRemovalDecision()], { 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE': { executedAt: '2026-12-11T17:42:39.961Z', action: 'deleted' } }, { now });
+  const copy = (overrides = {}) => w1210Underbear({ bar: 'Rockbar', location: '40.7326534, -74.0096996', _action: 'new', ...overrides });
+  const run = (events) => w1210Quiet(() => core.withholdRemovedNights(events, removals, { now }));
+
+  // The 15:15 run: Thotyssey still lists Christmas night.
+  const listed = [copy(), copy({ title: 'PERV' }), copy({ startDate: new Date('2027-01-23T03:00:00.000Z'), endDate: new Date('2027-01-23T09:00:00.000Z') })];
+  const { result, logs } = run(listed);
+  assert.equal(result.removals, 1);
+  assert.equal(result.withheld.length, 1);
+  assert.deepEqual(listed.map(event => `${event.title} ${event.startDate.toISOString().slice(0, 10)}`), ['PERV 2026-12-26', 'Underbear Party 2027-01-23'], 'another party in the slot and another night of the party stay');
+  const entry = result.withheld[0];
+  assert.equal(entry.title, 'Underbear Party');
+  assert.equal(entry.venue, 'Rockbar');
+  assert.match(entry.reason, /^removed night: you removed "Underbear Party" on 2026-12-11 \(Furball's own calendar lists "UNDERBEAR BAD SANTA" on 2026-12-18.*only Thotyssey lists this night/);
+  assert.equal(entry.removedNight.key, 'gone|nyc|5EFD6516-6021-4ABF-BCF4-9351357E86BE');
+  assert.equal(entry.removedNight.removedAt, '2026-12-11T17:42:39.961Z');
+  assert.equal(entry.removedNight.source, 'Thotyssey');
+  assert.equal(entry.event.title, 'Underbear Party');
+  assert.ok(logs.some(line => /^🕳️🚫 REMOVED NIGHT: "Underbear Party" \(nyc, 2026-12-25, Thotyssey\)/.test(line)), logs.join('\n'));
+
+  // The venue puts the night back: proposed, and the record says it was removed.
+  const back = [w1210RockbarNight('UNDERBEAR PARTY', '2026-12-26T03:00:00.000Z', { _action: 'new' })];
+  const stated = run(back);
+  assert.equal(stated.result.withheld.length, 0);
+  assert.equal(stated.result.stated, 1);
+  assert.equal(back.length, 1);
+  assert.equal(back[0]._removedNight.removedAt, '2026-12-11T17:42:39.961Z');
+  assert.equal(back[0]._removedNight.statedBy, 'Rockbar');
+  assert.ok(stated.logs.some(line => /^🕳️↩️ REMOVED NIGHT: .*Rockbar states it again, so it is proposed/.test(line)), stated.logs.join('\n'));
+
+  // Never touched: a row that matched a saved event, a card the deck already approved, another city, a night already over.
+  const untouched = [copy({ _action: 'merge' }), copy({ _ownerReviewApproved: { key: 'k' } }), copy({ city: 'boston' }), copy({ startDate: new Date('2026-12-10T03:00:00.000Z') })];
+  assert.equal(run(untouched).result.withheld.length, 0);
+  assert.equal(untouched.length, 4);
+  assert.ok(untouched.every(event => !event._removedNight));
+  assert.equal(run([copy()].concat([])).result.withheld.length, 1);
+  assert.deepEqual(core.withholdRemovedNights([copy()], [], { now }).withheld, []);
+
+  // Brought back: his bear on the party AFTER the removal lets the copy through, marked; an older verdict does not.
+  const verdict = (stampedAt) => [{ verdict: 'bear', stampedAt, title: 'Underbear Party', venue: 'Rockbar', address: '185 Christopher St, New York, NY 10014, USA', location: '', city: 'nyc' }];
+  core.bearVerdicts = verdict('2026-11-01T00:00:00.000Z');
+  assert.equal(run([copy()]).result.withheld.length, 1, 'a verdict from before the removal is not a rescue');
+  core.bearVerdicts = verdict('2026-12-12T09:00:00.000Z');
+  const rescued = [copy()];
+  const again = run(rescued);
+  assert.equal(again.result.withheld.length, 0);
+  assert.equal(again.result.broughtBack, 1);
+  assert.equal(rescued[0]._removedNight.broughtBackAt, '2026-12-12T09:00:00.000Z');
+  core.bearVerdicts = [];
+});
+
+const W1211C_RED_EYE = { name: 'Red Eye NY', siteRole: 'venue', urls: ['https://redeyeny.com/events/'] };
+function w1211cRedEyeNight(overrides = {}) {
+  return {
+    title: 'Bear It Zine – GO DEEPER Magazine Tour', bar: 'Red Eye NY', address: '355 W 41st St, New York, NY 10036', location: '40.7577763, -73.9925418', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-14T03:00:00.000Z'), endDate: new Date('2026-12-14T07:00:00.000Z'), ticketUrl: 'https://gaytherings.com/events/eve4954176', website: 'https://redeyeny.com',
+    description: 'Bear It Zine invites you to an after-dark experience celebrating the launch of the GO DEEPER Magazine Tour in New York City.',
+    _parserConfig: W1211C_RED_EYE,
+    ...overrides
+  };
+}
+// The verdict carry needs curated doors: a shared slot is no hard fact.
+const W1211C_BARS_MEM = { nyc: [
+  { name: 'Red Eye NY', city: 'nyc', address: '355 West 41st Street, New York NY 10036', coordinates: '40.7577763, -73.9925418', website: 'https://redeyeny.com' },
+  { name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.751694, -74.004306', website: 'https://eagle-ny.com' }
+] };
+function w1211cMemCore() {
+  return new SharedCore(W1210_CITIES, { eventSchema: EventSchema, bars: W1211C_BARS_MEM });
+}
+function w1211cDropped(event, reason) {
+  return { title: event.title, startDate: event.startDate, venue: event.bar, reason, host: 'redeyeny.com', event };
+}
+
+test('one night, one verdict: a stored not-bear on one source\'s record drops every other source\'s copy of that night — never another party in the slot, never a copy the owner kept', () => {
+  const core = w1211cMemCore();
+  const listed = (overrides = {}) => w1211cRedEyeNight({
+    title: 'Bear It: Go Deeper', address: '355 W 41st St, New York, NY 10036, USA', ticketUrl: 'https://redeyeny.com/events/', website: '',
+    description: 'Bear It Zine presents an event at Red Eye.', isBearEvent: true, bearSource: 'keyword', _parserConfig: W1210_THOTYSSEY, ...overrides
+  });
+  const judged = () => [w1211cDropped(w1211cRedEyeNight(), 'manual store: not_bear (verdict stamped 2026-12-11)')];
+  assert.deepEqual(SharedCore.parseStoredVerdictDropReason('manual store: not_bear (verdict stamped 2026-12-11) — same party as "X"'), { verdict: 'not_bear', stampedAt: '2026-12-11' });
+  assert.deepEqual(SharedCore.parseStoredVerdictDropReason('manual store: maybe (parked 2026-12-10)'), { verdict: 'maybe', stampedAt: '2026-12-10' });
+  assert.equal(SharedCore.parseStoredVerdictDropReason('ai: no bear wording'), null);
+  assert.equal(SharedCore.parseStoredVerdictDropReason('manual-not-bear (manual override on calendar record)'), null);
+
+  const otherParty = listed({ title: 'Latin Heat Saturdays', description: 'Reggaeton all night.', ticketUrl: '' });
+  const nextWeek = listed({ startDate: new Date('2026-12-21T03:00:00.000Z'), endDate: new Date('2026-12-21T07:00:00.000Z') });
+  const kept = [listed(), otherParty, nextWeek];
+  const { result, logs } = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, judged()));
+  assert.deepEqual(kept, [otherParty, nextWeek], 'two parties at one venue on one night do not share a verdict; nor do two nights of one party');
+  assert.equal(result.demoted.length, 1);
+  const entry = result.demoted[0];
+  assert.equal(entry.title, 'Bear It: Go Deeper');
+  assert.equal(entry.venue, 'Red Eye NY');
+  assert.equal(entry.reason, 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start (one curated door (Red Eye NY), the identical start and end)');
+  assert.deepEqual(entry.ownerVerdictVia, { verdict: 'not_bear', stampedAt: '2026-12-11', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
+  assert.equal(entry.demoted, true);
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: "Bear It: Go Deeper" \(Thotyssey\) → DROP — the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start \(one curated door \(Red Eye NY\), the identical start and end\); your stored not-bear of 2026-12-11/.test(line)), logs.join('\n'));
+
+  // A shared ticket page is the same night under any name.
+  const ticketed = [listed({ title: 'GO DEEPER Kick Off', ticketUrl: 'https://gaytherings.com/events/eve4954176', startDate: new Date('2026-12-14T02:00:00.000Z') })];
+  const byTicket = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(ticketed, judged())).result;
+  assert.equal(byTicket.demoted.length, 1);
+  assert.equal(byTicket.demoted[0].ownerVerdictVia.signal, 'ticket-url');
+
+  assert.equal(byTicket.demoted[0].ownerVerdictVia.fact, 'the same ticket page');
+
+  // No identical end, but the copy's own link goes into the judged record's site: the pointer is the fact.
+  const pointer = [listed({ endDate: new Date('2026-12-14T09:00:00.000Z') })];
+  const byPointer = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(pointer, judged())).result;
+  assert.equal(byPointer.demoted.length, 1);
+  assert.equal(byPointer.demoted[0].ownerVerdictVia.fact, 'one curated door (Red Eye NY), the identical start and a link into redeyeny.com');
+
+  // A SHARED SLOT IS NOT IDENTITY. Same door, same start, names the fold relates — and nothing else:
+  // another end, no link into the site. The fold may call them one night; the verdict does not travel.
+  const slotOnly = [listed({ endDate: new Date('2026-12-14T09:00:00.000Z'), ticketUrl: '' })];
+  const slot = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(slotOnly, judged()));
+  assert.equal(core.getSameEventIdentitySignal(w1211cRedEyeNight(), slotOnly[0]), 'place-exact-start', 'precondition: the fold itself joins the pair');
+  assert.equal(slotOnly.length, 1);
+  assert.equal(slot.result.demoted.length, 0);
+  assert.equal(slot.result.slotOnly, 1);
+  assert.ok(slot.logs.some(line => /fold as one night by place-exact-start only — a shared slot or name is no hard fact/.test(line)), slot.logs.join('\n'));
+  // The same pair fifteen minutes apart, or at a door nobody curated: no hard fact either.
+  const offClock = [listed({ startDate: new Date('2026-12-14T03:10:00.000Z') })];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(offClock, judged())).result.demoted.length, 0);
+  const uncurated = [listed()];
+  assert.equal(w1210Quiet(() => w1210Core().carryOwnerVerdictsAcrossCopies(uncurated, judged())).result.demoted.length, 0, 'no curated door, no carry on a place rung');
+  // An end nobody stated is not an agreeing fact.
+  const defaulted = [listed({ ticketUrl: '', endUnknown: true })];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(defaulted, judged())).result.demoted.length, 0);
+  assert.equal(core.getOwnerVerdictCarryFact(w1211cRedEyeNight(), listed(), 'place-day-name'), '', 'a rung outside the list never carries');
+
+  // He kept this copy himself: the store holds the night both ways, nothing changes.
+  const own = [listed({ bearSource: 'manual-bear (verdict store 2026-12-01)' })];
+  const bothWays = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(own, judged()));
+  assert.equal(own.length, 1);
+  assert.equal(bothWays.result.demoted.length, 0);
+  assert.equal(bothWays.result.bothWays, 1);
+  assert.ok(bothWays.logs.some(line => /the store holds the night both ways, nothing changed/.test(line)));
+
+  // A parked maybe holds the other copy too.
+  const parked = [listed()];
+  const maybe = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(parked, [w1211cDropped(w1211cRedEyeNight(), 'manual store: maybe (parked 2026-12-10)')])).result;
+  assert.equal(parked.length, 0);
+  assert.equal(maybe.demoted[0].ownerVerdictVia.verdict, 'maybe');
+  assert.match(maybe.demoted[0].reason, /^manual store: maybe \(parked 2026-12-10\) — the same night as/);
+
+  // A machine drop decides nothing about the other copy, and an entry already carried is not carried again.
+  const machine = [listed()];
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machine, [w1211cDropped(w1211cRedEyeNight(), 'ai: nothing bear in the text')])).result.demoted.length, 0);
+  assert.equal(machine.length, 1);
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies([listed({ title: 'Bear It: Go Deeper (late)' })], result.demoted)).result.demoted.length, 0);
+});
+
+test('one night, one verdict: a machine-dropped copy of a night the owner kept is settled on the entry — the night is on the plan through his record', () => {
+  const core = w1211cMemCore();
+  const keptByHim = w1211cRedEyeNight({ isBearEvent: true, bearSource: 'manual-bear (verdict store 2026-11-30)' });
+  const copy = w1211cRedEyeNight({ title: 'Bear It: Go Deeper', ticketUrl: 'https://redeyeny.com/events/', website: '', description: '', _parserConfig: W1210_THOTYSSEY });
+  const droppedCopy = w1211cDropped(copy, 'ai: nothing bear in the text [listing site, no bear evidence]');
+  const elsewhere = w1211cDropped(w1211cRedEyeNight({ title: 'Latin Heat Saturdays', description: '', ticketUrl: '' }), 'ai: a latin night');
+  const kept = [keptByHim];
+  const { result, logs } = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, [droppedCopy, elsewhere]));
+  assert.equal(kept.length, 1);
+  assert.equal(result.settled, 1);
+  assert.deepEqual(droppedCopy.ownerVerdictVia, { verdict: 'bear', stampedAt: '2026-11-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
+  assert.equal(elsewhere.ownerVerdictVia, undefined);
+  assert.ok(logs.some(line => /^🧷 ONE NIGHT: dropped "Bear It: Go Deeper" is the same night as "Bear It Zine – GO DEEPER Magazine Tour" \(Red Eye NY\), by place-exact-start \(one curated door \(Red Eye NY\), the identical start and end\) — you kept that record/.test(line)), logs.join('\n'));
+
+  // "Into" and the Beer Blast (Eagle NYC, Sunday 5 pm, 2026-12-13): one door, one start, a DJ's name in
+  // common — another end, no link. His "tagged" on the Beer Blast says nothing about the gear night.
+  const eagle = (overrides = {}) => ({
+    title: '🍺 BEER BLAST 🎧 DJ CUNNINGHAM', bar: 'Eagle NYC', location: '40.751694, -74.004306', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: new Date('2026-12-13T22:00:00.000Z'), endDate: new Date('2026-12-14T03:00:00.000Z'), url: 'https://eagle-ny.com/calendarofevents/beer-blast-8/',
+    isBearEvent: true, bearSource: 'manual-tagged (verdict store 2026-11-11)', _parserConfig: W1210_EAGLE, ...overrides
+  });
+  const into = w1211cDropped(eagle({ title: 'Into at The Eagle NYC', description: 'A gear night at The Eagle NYC hosted by Cadet Kelley, with DJ Steven Cunningham.', endDate: new Date('2026-12-14T01:00:00.000Z'), url: '', isBearEvent: false, bearSource: '', _parserConfig: W1210_THOTYSSEY }), 'ai: a gear night, nothing bear');
+  const blast = [eagle()];
+  const lookalike = w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(blast, [into]));
+  assert.equal(lookalike.result.settled, 0);
+  assert.equal(into.ownerVerdictVia, undefined, 'the gear night keeps its own question');
+  assert.equal(core.getOwnerVerdictCarryFact(into.event, blast[0], 'place-exact-start'), '');
+  assert.equal(core.getOwnerVerdictCarryFact(into.event, blast[0], 'place-time-name'), '');
+
+  // The machine keeping a record says nothing about a dropped copy.
+  const machineKept = [w1211cRedEyeNight({ isBearEvent: true, bearSource: 'keyword' })];
+  const fresh = w1211cDropped({ ...copy }, 'ai: nothing bear in the text');
+  assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machineKept, [fresh])).result.settled, 0);
+  assert.equal(fresh.ownerVerdictVia, undefined);
+});
