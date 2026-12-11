@@ -8,7 +8,13 @@
     "instagram": "https://www.instagram.com/animal.nyc",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJdaGX6E9ZwokRrcrhq8cMM-8",
     "gayCities": "https://newyork.gaycities.com/bars/312406-animal",
-    "gayCitiesLastScrapedAt": "2026-06-14T16:38:14.085Z"
+    "gayCitiesLastScrapedAt": "2026-06-14T16:38:14.085Z",
+    "faviconBg": "#e51a1a",
+    "faviconFg": "#f31c1c",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:61:0 #e51a1a:36:23 #f8bdbd:2:7 #f39393:1:12 #ef7272:1:15",
+    "accent": "#e51a1a"
   },
   {
     "name": "Rockbar",
@@ -235,6 +241,12 @@
     "city": "nyc",
     "address": "53 Christopher St, New York, NY 10014",
     "coordinates": "40.7338379, -74.0021637",
-    "website": "https://thestonewallinnnyc.com"
+    "website": "https://thestonewallinnnyc.com",
+    "faviconBg": "#0b0a09",
+    "faviconFg": "#ccbc86",
+    "faviconPlate": "#030303",
+    "paletteSource": "favicon",
+    "palette": "#040404:58:0 #fffefe:13:0 #f99f2d:7:16 #2db44a:5:19 #d72225:4:21",
+    "accent": "#d72225"
   }
 ]

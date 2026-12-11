@@ -167,6 +167,16 @@
     "accent": "#2a2342"
   },
   {
+    "slug": "beer-bust-1637a549",
+    "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2-10025323/",
+    "faviconBg": "#5f6477",
+    "faviconFg": "#e1e1e1",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#998181:16:3 #736461:15:2 #2a2342:15:6",
+    "accent": "#2a2342"
+  },
+  {
     "slug": "beer-bust-1b2664fc",
     "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2-10025312/",
     "faviconBg": "#5f6477",
@@ -247,6 +257,16 @@
     "accent": "#2a2342"
   },
   {
+    "slug": "beer-bust-46625eb4",
+    "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2-10025322/",
+    "faviconBg": "#5f6477",
+    "faviconFg": "#e1e1e1",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#998181:16:3 #736461:15:2 #2a2342:15:6",
+    "accent": "#2a2342"
+  },
+  {
     "slug": "beer-bust-4ea10926",
     "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2-10025315/",
     "faviconBg": "#5f6477",
@@ -269,6 +289,16 @@
   {
     "slug": "beer-bust-5c4b4673",
     "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2/",
+    "faviconBg": "#5f6477",
+    "faviconFg": "#e1e1e1",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#998181:16:3 #736461:15:2 #2a2342:15:6",
+    "accent": "#2a2342"
+  },
+  {
+    "slug": "beer-bust-5e11c1a9",
+    "url": "https://www.sf-eagle.com/events/beer-bust-3-34-2-10025324/",
     "faviconBg": "#5f6477",
     "faviconFg": "#e1e1e1",
     "faviconPlate": "#ffffff",
@@ -349,6 +379,16 @@
   {
     "slug": "bluf-sf-hard-642d3634",
     "url": "https://www.sf-eagle.com",
+    "faviconBg": "#5f6477",
+    "faviconFg": "#e1e1e1",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#0a0403:42:2 #3f2119:19:5 #8b2d1c:11:13 #b14d2b:6:14",
+    "accent": "#8b2d1c"
+  },
+  {
+    "slug": "blufsfhard-03e14381",
+    "url": "https://www.sf-eagle.com/events/blufsfhard-10002690/",
     "faviconBg": "#5f6477",
     "faviconFg": "#e1e1e1",
     "faviconPlate": "#ffffff",

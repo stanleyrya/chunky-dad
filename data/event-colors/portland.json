@@ -297,6 +297,16 @@
     "accent": "#cca49b"
   },
   {
+    "slug": "leather-scotch-and-cigar-social-459d9008",
+    "url": "https://www.eagleportland.com",
+    "faviconBg": "#020202",
+    "faviconFg": "#ededed",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#0b0b0c:22:0 #3b3334:19:1 #5c514f:16:1 #cca49b:8:5",
+    "accent": "#cca49b"
+  },
+  {
     "slug": "leather-scotch-and-cigar-social-5075337a",
     "url": "https://www.eagleportland.com",
     "faviconBg": "#020202",
@@ -401,6 +411,16 @@
     "paletteSource": "flyer",
     "palette": "#151512:31:1 #963019:17:14 #010101:16:0 #e4c27e:11:9 #5c140c:11:11",
     "accent": "#963019"
+  },
+  {
+    "slug": "treasure-trail-portland-4e99d562",
+    "url": "https://bearracuda.com/events/treasure-trail-pdxxxx/",
+    "faviconBg": "#ff1901",
+    "faviconFg": "#ff5000",
+    "faviconPlate": "#fffefe",
+    "paletteSource": "flyer",
+    "palette": "#de2825:31:22 #2b1c1c:16:2 #5a211d:15:9 #9b1b1b:9:16",
+    "accent": "#de2825"
   },
   {
     "slug": "treasure-trail-portland-backcountry-33f45281",

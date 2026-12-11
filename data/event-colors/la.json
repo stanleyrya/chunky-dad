@@ -60,6 +60,16 @@
     "accent": "#dcac8b"
   },
   {
+    "slug": "b-bar-0e96b145",
+    "url": "https://eaglela.com/events/b-bar/?occurrence=2027-03-18",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#323c34:19:2 #525044:18:2 #23221d:14:1 #dcac8b:13:7 #b58671:12:7",
+    "accent": "#dcac8b"
+  },
+  {
     "slug": "b-bar-0f79c822",
     "url": "https://eaglela.com/events/b-bar/?occurrence=2026-12-24",
     "faviconBg": "#040404",
@@ -102,6 +112,16 @@
   {
     "slug": "b-bar-2552c719",
     "url": "https://eaglela.com/events/b-bar/?occurrence=2026-09-17",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#323c34:19:2 #525044:18:2 #23221d:14:1 #dcac8b:13:7 #b58671:12:7",
+    "accent": "#dcac8b"
+  },
+  {
+    "slug": "b-bar-26e121e7",
+    "url": "https://eaglela.com/events/b-bar/?occurrence=2027-03-11",
     "faviconBg": "#040404",
     "faviconFg": "#74706a",
     "faviconPlate": "#000000",
@@ -172,6 +192,16 @@
   {
     "slug": "b-bar-4a6153c1",
     "url": "https://eaglela.com/events/b-bar/?occurrence=2027-01-21",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#323c34:19:2 #525044:18:2 #23221d:14:1 #dcac8b:13:7 #b58671:12:7",
+    "accent": "#dcac8b"
+  },
+  {
+    "slug": "b-bar-4e2d14a1",
+    "url": "https://eaglela.com/events/b-bar/?occurrence=2027-04-01",
     "faviconBg": "#040404",
     "faviconFg": "#74706a",
     "faviconPlate": "#000000",
@@ -272,6 +302,16 @@
   {
     "slug": "b-bar-7a061f2e",
     "url": "https://eaglela.com/events/b-bar/?occurrence=2026-10-01",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#323c34:19:2 #525044:18:2 #23221d:14:1 #dcac8b:13:7 #b58671:12:7",
+    "accent": "#dcac8b"
+  },
+  {
+    "slug": "b-bar-7e5c4a71",
+    "url": "https://eaglela.com/events/b-bar/?occurrence=2027-03-25",
     "faviconBg": "#040404",
     "faviconFg": "#74706a",
     "faviconPlate": "#000000",
@@ -406,6 +446,16 @@
     "faviconPlate": "#000000",
     "paletteSource": "flyer",
     "palette": "#acb1ac:15:1 #6a6e72:14:1 #f9faf5:14:1"
+  },
+  {
+    "slug": "bluf-la-07aa47ca",
+    "url": "https://eaglela.com/events/bluf/?occurrence=2027-03-19",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#2c3235:41:1 #121619:24:1 #535a5d:13:1 #3d6eab:3:11",
+    "accent": "#3d6eab"
   },
   {
     "slug": "bluf-la-187b22db",
@@ -646,6 +696,16 @@
     "accent": "#3db2c3"
   },
   {
+    "slug": "cubscout-1ef5da42",
+    "url": "https://eaglela.com/events/cub-scout-3/?occurrence=2027-04-02",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#3db2c3:52:10 #b3bb23:12:16 #334c2b:11:6 #a3dae4:5:6 #74602e:5:7",
+    "accent": "#3db2c3"
+  },
+  {
     "slug": "cubscout-23f066df",
     "url": "https://eaglela.com/events/cub-scout-3/?occurrence=2026-11-06",
     "faviconBg": "#040404",
@@ -782,6 +842,15 @@
     "palette": "#acb1ac:15:1 #6a6e72:14:1 #f9faf5:14:1"
   },
   {
+    "slug": "happy-holidays-from-the-men-of-eagle-la-bar-opens-at-6pm-3d04ed56",
+    "url": "https://eaglela.com/events/happy-holidays-from-the-men-of-eagle-la-bar-opens-at-6pm/?occurrence=2026-12-25",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#acb1ac:15:1 #6a6e72:14:1 #f9faf5:14:1"
+  },
+  {
     "slug": "happy-holidays-from-the-men-of-eagle-la-bar-opens-at-6pm-4489e51b",
     "url": "https://eaglela.com/events/happy-holidays-from-the-men-of-eagle-la-bar-opens-at-6pm/?occurrence=2026-12-25",
     "faviconBg": "#040404",
@@ -813,6 +882,16 @@
     "paletteSource": "flyer",
     "palette": "#040203:60:1 #faf9f6:7:0 #191516:7:1 #50292a:6:6 #b32325:4:18",
     "accent": "#b32325"
+  },
+  {
+    "slug": "meat-rack-043feeea",
+    "url": "https://eaglela.com/events/meat-rack-8/?occurrence=2027-03-27",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#c38475:21:8 #a44345:16:13 #7b2a2c:15:11 #3b1c22:12:5",
+    "accent": "#a44345"
   },
   {
     "slug": "meat-rack-046994c6",
@@ -853,6 +932,16 @@
     "paletteSource": "flyer",
     "palette": "#9c332c:20:14 #0b0304:15:2 #6f2824:15:10 #ab6354:14:10 #ec3d3c:4:21",
     "accent": "#9c332c"
+  },
+  {
+    "slug": "meat-rack-2ad5a7c3",
+    "url": "https://eaglela.com/events/meat-rack-8/?occurrence=2027-03-13",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#c38475:21:8 #a44345:16:13 #7b2a2c:15:11 #3b1c22:12:5",
+    "accent": "#a44345"
   },
   {
     "slug": "meat-rack-2d7531df",
@@ -1144,6 +1233,16 @@
     "paletteSource": "flyer",
     "palette": "#0a050b:24:2 #14154c:15:10 #342c9a:14:17 #6265cc:13:16 #9a6456:8:7",
     "accent": "#342c9a"
+  },
+  {
+    "slug": "onyx-6186a5af",
+    "url": "https://eaglela.com/events/onyx-2/?occurrence=2027-03-14",
+    "faviconBg": "#040404",
+    "faviconFg": "#74706a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#1c130b:27:2 #332a1e:19:3 #fefefe:11:0 #ddb296:9:6 #c62a27:7:19",
+    "accent": "#c62a27"
   },
   {
     "slug": "onyx-62985693",

@@ -79,5 +79,15 @@
     "paletteSource": "flyer",
     "palette": "#0a0e11:55:1 #362a31:11:2 #ccb9b2:9:2 #ca332c:4:19",
     "accent": "#ca332c"
+  },
+  {
+    "slug": "twisted-bear-denver-merry-thickmas-34e76527",
+    "url": "https://twisted-bear.com",
+    "faviconBg": "#f7f7f7",
+    "faviconFg": "#101010",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#0b0b0b:46:0 #332b26:12:2 #5c4a3d:10:3 #8c685d:9:5",
+    "accent": "#8c685d"
   }
 ]

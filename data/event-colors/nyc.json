@@ -1,5 +1,15 @@
 [
   {
+    "slug": "-bear-happy-hour-1a3750a0",
+    "url": "https://linktr.ee/bearhappyhour",
+    "faviconBg": "#fbfbf9",
+    "faviconFg": "#6a6661",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:78:0 #010101:5:0 #cdcecf:5:0 #f6e529:1:18 #f2592a:1:20",
+    "accent": "#f2592a"
+  },
+  {
     "slug": "-bear-happy-hour-3d0d8647",
     "url": "https://eagle-ny.com/calendarofevents/%f0%9f%90%bb-bear-happy-hour-no-cover-3/",
     "faviconBg": "#fbfbf9",
@@ -18,6 +28,61 @@
     "paletteSource": "favicon",
     "palette": "#ffffff:78:0 #010101:5:0 #cdcecf:5:0 #f6e529:1:18 #f2592a:1:20",
     "accent": "#f2592a"
+  },
+  {
+    "slug": "-bear-happy-hour-6285887b",
+    "url": "https://linktr.ee/bearhappyhour",
+    "faviconBg": "#fbfbf9",
+    "faviconFg": "#6a6661",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:78:0 #010101:5:0 #cdcecf:5:0 #f6e529:1:18 #f2592a:1:20",
+    "accent": "#f2592a"
+  },
+  {
+    "slug": "-beer-blast-10be38ec",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm/2027-01-03/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
+    "slug": "-beer-blast-4b847a70",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm/2027-01-10/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
+    "slug": "-beer-blast-6a7d7b79",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm/2027-01-24/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
+    "slug": "-beer-blast-dj-cunningham-1d3e2a3d",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm-8/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
+    "slug": "-beer-blast-dj-cunningham-6b8f02ae",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm-10/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
   },
   {
     "slug": "-beer-blast-dj-cunningham-no-cover-till-9pm-53997136",
@@ -173,6 +238,15 @@
     "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
   },
   {
+    "slug": "-bluf-new-york-32b6e6f9",
+    "url": "https://eagle-ny.com/calendarofevents/bluf-new-york-19/2027-02-21/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
     "slug": "-bluf-new-york-65389820",
     "url": "https://eagle-ny.com/calendarofevents/bluf-new-york-19/2027-01-17/",
     "faviconBg": "#f0f0f0",
@@ -222,6 +296,12 @@
   },
   {
     "slug": "bear-belly-57a8cf68",
+    "paletteSource": "flyer",
+    "palette": "#131a13:20:2 #99633d:19:9 #5c3c25:19:6 #e3b15c:14:12 #63ccec:9:11",
+    "accent": "#e3b15c"
+  },
+  {
+    "slug": "bear-belly-68c3b939",
     "paletteSource": "flyer",
     "palette": "#131a13:20:2 #99633d:19:9 #5c3c25:19:6 #e3b15c:14:12 #63ccec:9:11",
     "accent": "#e3b15c"
@@ -302,6 +382,11 @@
     "paletteSource": "flyer",
     "palette": "#1b1b1c:18:0 #3b3b3c:17:0 #040409:14:2 #944e3b:12:10 #b3836c:11:7",
     "accent": "#944e3b"
+  },
+  {
+    "slug": "bear-milk-the-naughty-list-64c786de",
+    "paletteSource": "flyer",
+    "palette": "#010101:49:0 #0a0b0c:13:0 #1a2225:10:1"
   },
   {
     "slug": "bear-tea-72b6f194",
@@ -594,6 +679,16 @@
     "accent": "#e51a1a"
   },
   {
+    "slug": "bears-in-onesies-5f493e40",
+    "url": "https://www.theurbanbear.com",
+    "faviconBg": "#141414",
+    "faviconFg": "#dcdcdc",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#211e1c:49:1 #e9e3d2:23:2 #d0b6a7:7:4 #a62d3c:3:16",
+    "accent": "#a62d3c"
+  },
+  {
     "slug": "bears-night-out-3d00f897",
     "url": "https://www.theurbanbear.com/",
     "faviconBg": "#141414",
@@ -633,6 +728,11 @@
     "accent": "#83694c"
   },
   {
+    "slug": "beast-6e32a6de",
+    "paletteSource": "flyer",
+    "palette": "#1b1b1b:57:0 #b3b3b3:11:0 #949494:11:0"
+  },
+  {
     "slug": "beer-blast-15963ca2",
     "url": "https://eagle-ny.com",
     "faviconBg": "#f0f0f0",
@@ -640,6 +740,24 @@
     "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:74:0 #656565:5:0 #8a8a8a:5:0"
+  },
+  {
+    "slug": "beer-blast-22da71a7",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm/2027-02-07/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
+  },
+  {
+    "slug": "beer-blast-64b6ed70",
+    "url": "https://eagle-ny.com/calendarofevents/%f0%9f%8d%ba-beer-blast-no-cover-till-9pm-20-cover-at-9pm/2027-01-31/",
+    "faviconBg": "#f0f0f0",
+    "faviconFg": "#565656",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:74:0 #888888:5:0 #bcbcbc:5:0"
   },
   {
     "slug": "big-boy-lounge-41fa4cfd",
@@ -676,6 +794,12 @@
   },
   {
     "slug": "cake-sunday-tea-68a1e9e7",
+    "paletteSource": "flyer",
+    "palette": "#432a2e:22:4 #834b3e:18:8 #ddc2be:17:3 #c05742:17:14 #fbd781:3:11",
+    "accent": "#c05742"
+  },
+  {
+    "slug": "cake-sunday-tea-68d20edf",
     "paletteSource": "flyer",
     "palette": "#432a2e:22:4 #834b3e:18:8 #ddc2be:17:3 #c05742:17:14 #fbd781:3:11",
     "accent": "#c05742"
@@ -773,6 +897,12 @@
     "accent": "#ca815e"
   },
   {
+    "slug": "diva-thicc-064301f8",
+    "paletteSource": "flyer",
+    "palette": "#9c4c2b:23:12 #64331c:21:8 #cd6d41:20:14 #f6b961:9:13 #7b982c:4:14",
+    "accent": "#cd6d41"
+  },
+  {
     "slug": "diva-thicc-32de6298",
     "paletteSource": "flyer",
     "palette": "#643c2c:24:6 #935d4b:17:8 #341d1b:15:4 #ecc57d:13:10 #dd3336:8:21",
@@ -795,6 +925,12 @@
     "paletteSource": "flyer",
     "palette": "#15168a:18:18 #13154c:18:10 #121cbb:17:23 #132dea:16:27 #8462cb:12:16",
     "accent": "#132dea"
+  },
+  {
+    "slug": "fat-fuc-5f8847de",
+    "paletteSource": "flyer",
+    "palette": "#2b2b2b:19:0 #c3b5b4:19:2 #5b6ab5:15:12 #729ed3:11:9",
+    "accent": "#5b6ab5"
   },
   {
     "slug": "fat-fuc-6288d7fb",
@@ -938,6 +1074,18 @@
     "accent": "#cd937b"
   },
   {
+    "slug": "fursdays-73cd54b5",
+    "paletteSource": "flyer",
+    "palette": "#cd937b:25:8 #e5baa3:24:6 #ab6b53:16:9 #7d431b:12:10 #2c864a:4:13",
+    "accent": "#cd937b"
+  },
+  {
+    "slug": "fursdays-7bf04c22",
+    "paletteSource": "flyer",
+    "palette": "#cd937b:25:8 #e5baa3:24:6 #ab6b53:16:9 #7d431b:12:10 #2c864a:4:13",
+    "accent": "#cd937b"
+  },
+  {
     "slug": "fursdays-7e1f908f",
     "paletteSource": "flyer",
     "palette": "#cd937b:25:8 #e5baa3:24:6 #ab6b53:16:9 #7d431b:12:10 #2c864a:4:13",
@@ -958,6 +1106,16 @@
     "url": "https://fuzzy.nyc/",
     "faviconBg": "#e69dc7",
     "faviconFg": "#140b10"
+  },
+  {
+    "slug": "goldiloxx-48e26938",
+    "url": "https://linktr.ee/goldiloxx",
+    "faviconBg": "#4a3f2e",
+    "faviconFg": "#d9b844",
+    "faviconPlate": "#3c3225",
+    "paletteSource": "flyer",
+    "palette": "#0c0c46:20:10 #dc5f63:17:16 #0d2474:13:14 #a43555:13:15 #424bab:11:15",
+    "accent": "#dc5f63"
   },
   {
     "slug": "goldiloxx-bear-tea-31dcc897",
@@ -998,6 +1156,16 @@
     "paletteSource": "flyer",
     "palette": "#231c19:24:1 #b48051:18:9 #74432a:16:8 #f91c0b:14:25 #fbd534:5:17",
     "accent": "#f91c0b"
+  },
+  {
+    "slug": "goldiloxx-holiday-29dac050",
+    "url": "https://redeyeny.com",
+    "faviconBg": "#4a3f2e",
+    "faviconFg": "#d9b844",
+    "faviconPlate": "#3c3225",
+    "paletteSource": "flyer",
+    "palette": "#1e1915:31:1 #43150c:17:7 #fbfad6:11:5 #964a2b:11:11 #ee2b0f:6:23",
+    "accent": "#ee2b0f"
   },
   {
     "slug": "goldiloxx-mdw-43e392ec",
@@ -1047,6 +1215,26 @@
   },
   {
     "slug": "gorditos-2dd5a849",
+    "url": "https://www.rockbarnyc.com",
+    "faviconBg": "#030303",
+    "faviconFg": "#7a7a7a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#1a1514:24:1 #ebe2bb:14:5 #ac8a7a:13:5 #d5ad8c:12:7 #82644a:10:5",
+    "accent": "#d5ad8c"
+  },
+  {
+    "slug": "gorditos-38515a28",
+    "url": "https://www.rockbarnyc.com",
+    "faviconBg": "#030303",
+    "faviconFg": "#7a7a7a",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#1a1514:24:1 #ebe2bb:14:5 #ac8a7a:13:5 #d5ad8c:12:7 #82644a:10:5",
+    "accent": "#d5ad8c"
+  },
+  {
+    "slug": "gorditos-3d5eae57",
     "url": "https://www.rockbarnyc.com",
     "faviconBg": "#030303",
     "faviconFg": "#7a7a7a",
@@ -1157,6 +1345,12 @@
     "accent": "#e31292"
   },
   {
+    "slug": "hibearnation-body-at-phoenix-262ad695",
+    "paletteSource": "flyer",
+    "palette": "#090c0c:70:0 #dc39b2:11:23 #b2b5b3:6:0",
+    "accent": "#dc39b2"
+  },
+  {
     "slug": "hibearnation-body-at-phoenix-290a22b6",
     "paletteSource": "flyer",
     "palette": "#090c0c:70:0 #dc39b2:11:23 #b2b5b3:6:0",
@@ -1200,6 +1394,11 @@
     "palette": "#131313:56:0 #ab948b:12:3 #856b65:12:3"
   },
   {
+    "slug": "leather-daddy-7b0b2cdc",
+    "paletteSource": "flyer",
+    "palette": "#131313:56:0 #ab948b:12:3 #856b65:12:3"
+  },
+  {
     "slug": "leather-daddy-at-tys-19eaa976",
     "paletteSource": "flyer",
     "palette": "#131313:56:0 #ab948b:12:3 #856b65:12:3"
@@ -1208,6 +1407,36 @@
     "slug": "leather-daddy-at-tys-3568f504",
     "paletteSource": "flyer",
     "palette": "#131313:56:0 #ab948b:12:3 #856b65:12:3"
+  },
+  {
+    "slug": "lodge-ny-chub-chaser-party-3c00cae1",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-chub-chaser-party-3fe600be",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-chub-chaser-party-673dcc62",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
   },
   {
     "slug": "lodge-ny-dads-n-lads-00a1e316",
@@ -1250,6 +1479,16 @@
     "accent": "#141489"
   },
   {
+    "slug": "lodge-ny-dads-n-lads-07a055ec",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-dads-n-lads-08c9ea2d",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1281,6 +1520,26 @@
   },
   {
     "slug": "lodge-ny-dads-n-lads-18c74e05",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-dads-n-lads-1de6db56",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-dads-n-lads-1f0ed0c6",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
     "faviconFg": "#372a8e",
@@ -1410,6 +1669,16 @@
     "accent": "#141489"
   },
   {
+    "slug": "lodge-ny-dads-n-lads-41ebd029",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-dads-n-lads-43531dc9",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1471,6 +1740,16 @@
   },
   {
     "slug": "lodge-ny-dads-n-lads-500c6a5c",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-dads-n-lads-502c4bd4",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
     "faviconFg": "#372a8e",
@@ -1580,6 +1859,16 @@
     "accent": "#141489"
   },
   {
+    "slug": "lodge-ny-dads-n-lads-6aa109e7",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-dads-n-lads-6cc6dc86",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1620,6 +1909,16 @@
     "accent": "#141489"
   },
   {
+    "slug": "lodge-ny-dads-n-lads-7967a1ee",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-dads-n-lads-7a70debd",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1651,6 +1950,16 @@
   },
   {
     "slug": "lodge-ny-the-bear-party-08b9d4f4",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-the-bear-party-0a28ae09",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
     "faviconFg": "#372a8e",
@@ -1880,6 +2189,16 @@
     "accent": "#141489"
   },
   {
+    "slug": "lodge-ny-the-bear-party-3627e55f",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-the-bear-party-395abf4d",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1960,6 +2279,16 @@
     "accent": "#d05007"
   },
   {
+    "slug": "lodge-ny-the-bear-party-4787912f",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-the-bear-party-4a20749c",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -1978,6 +2307,16 @@
     "paletteSource": "flyer",
     "palette": "#010001:43:0 #bd8a7b:12:7 #6c483e:11:5 #d05007:9:18 #f6b55b:7:13",
     "accent": "#d05007"
+  },
+  {
+    "slug": "lodge-ny-the-bear-party-4c9a5a99",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
   },
   {
     "slug": "lodge-ny-the-bear-party-4e283e43",
@@ -2060,6 +2399,16 @@
     "accent": "#d05007"
   },
   {
+    "slug": "lodge-ny-the-bear-party-5810a3d9",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
     "slug": "lodge-ny-the-bear-party-59af411f",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
@@ -2091,6 +2440,16 @@
   },
   {
     "slug": "lodge-ny-the-bear-party-5b87a8e2",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
+  },
+  {
+    "slug": "lodge-ny-the-bear-party-5f460e59",
     "url": "https://lodgeny.com",
     "faviconBg": "#f0eff6",
     "faviconFg": "#372a8e",
@@ -2208,6 +2567,16 @@
     "paletteSource": "flyer",
     "palette": "#010001:43:0 #bd8a7b:12:7 #6c483e:11:5 #d05007:9:18 #f6b55b:7:13",
     "accent": "#d05007"
+  },
+  {
+    "slug": "lodge-ny-the-bear-party-75290236",
+    "url": "https://lodgeny.com",
+    "faviconBg": "#f0eff6",
+    "faviconFg": "#372a8e",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:54:0 #141489:14:18 #9587bd:9:8 #6255a4:6:12 #4f308a:4:14",
+    "accent": "#141489"
   },
   {
     "slug": "lodge-ny-the-bear-party-7a78f896",
@@ -2353,6 +2722,16 @@
     "palette": "#545454:33:0 #3a3a3a:30:0 #787878:17:0"
   },
   {
+    "slug": "underbear-bad-santa-0da62994",
+    "url": "https://furball.nyc",
+    "faviconBg": "#f6f6f6",
+    "faviconFg": "#393a3f",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "flyer",
+    "palette": "#000000:23:0 #083c05:19:10 #13120d:16:1 #cc8d74:11:9 #be331d:9:18",
+    "accent": "#be331d"
+  },
+  {
     "slug": "underbear-heatwave-30508312",
     "url": "https://furball.nyc",
     "faviconBg": "#f6f6f6",
@@ -2381,6 +2760,16 @@
     "paletteSource": "flyer",
     "palette": "#040509:54:1 #1a1c1b:12:0 #4c3c2d:9:3 #c4d9a6:7:7 #ac5935:5:12",
     "accent": "#ac5935"
+  },
+  {
+    "slug": "underbear-party-0e25791d",
+    "url": "https://theurbanbear.com",
+    "faviconBg": "#141414",
+    "faviconFg": "#dcdcdc",
+    "faviconPlate": "#000000",
+    "paletteSource": "flyer",
+    "palette": "#020202:45:0 #13120d:35:1 #7b3d1b:7:10 #522a0d:4:7 #b56029:2:13",
+    "accent": "#7b3d1b"
   },
   {
     "slug": "underbear-party-49848b02",
