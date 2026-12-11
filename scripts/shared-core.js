@@ -2453,6 +2453,194 @@ class SharedCore {
     }
 
     // ---------------------------------------------------------------------
+    // ONE NIGHT, ONE VERDICT (2026-12-11). The store keys a verdict on the
+    // title and the place the owner saw on the card, so it reaches the
+    // record he judged and no other wording of it. He said not bear to
+    // "Bear It Zine – GO DEEPER Magazine Tour" at Red Eye NY (the venue's
+    // own row); the next run dropped that row and still proposed "Bear It:
+    // Go Deeper", a listing site's copy of the very same night, kept on the
+    // word in its name (run 20261211-151519). The run already knew the two
+    // were one night ("one event scraped twice", place-exact-start) and
+    // folded the judged row out of the dropped list instead.
+    //
+    // A stored verdict that reaches one record of a night reaches every
+    // record of that night, whatever source or spelling it arrives with:
+    //   not bear / maybe → a kept copy leaves the plan for the dropped
+    //                      pile, with the verdict and the record it was
+    //                      given on as its reason;
+    //   bear / tagged    → a machine-dropped copy asks nothing more: the
+    //                      night is on the plan through the record he kept.
+    // "The same night" is the fold's own identity (getSameEventIdentitySignal
+    // with its close-start rule, every rung behind the contradiction gate)
+    // AND a hard fact under it (getOwnerVerdictCarryFact). The fold may
+    // join two records on a shared slot and a word their names share; a
+    // verdict may not travel that way — two parties can share a room and
+    // an hour ("Into", a monthly gear night, and the weekly Beer Blast,
+    // both Sunday 5 pm at Eagle NYC, 55 run-rows in the replay of
+    // 2026-12-11). The hard facts:
+    //   - a shared ticket or event page, a vendor's event id, the page a
+    //     row's own ticket link opens (rungs ticket-url, event-page-url,
+    //     event-url-id, ticket-link-page);
+    //   - under any place rung (place-exact-start, promoter-exact-start,
+    //     place-time-name): both records at ONE curated door, starting at
+    //     the identical instant (stated clocks), plus one more agreeing
+    //     fact — the identical stated end, or one record's own link going
+    //     into the other's site (an aggregator's pointer into the venue
+    //     whose row was judged).
+    // A slot, a similar name or a cadence alone never carries. A copy the
+    // owner himself kept (a
+    // manual stamp, or his stored bear on its own title) is the store
+    // holding the night both ways: logged, nothing changed.
+    //
+    // `kept` loses the demoted records in place; the entries made for them
+    // are returned (the caller adds them to its dropped list) and carry
+    // `ownerVerdictVia` on the ENTRY, where a saved run keeps it.
+    // ---------------------------------------------------------------------
+    static parseStoredVerdictDropReason(reason) {
+        const match = /^manual store: (not_bear|maybe)\b(?: \((?:verdict stamped|parked) (\d{4}-\d{2}-\d{2})\))?/.exec(String(reason || ''));
+        return match ? { verdict: match[1], stampedAt: match[2] || '' } : null;
+    }
+
+    // The hard fact that makes two records one night for a verdict, in
+    // words for the log, or '' (see ONE NIGHT, ONE VERDICT above).
+    // `signal` is the rung getSameEventIdentitySignal answered with.
+    getOwnerVerdictCarryFact(recordA, recordB, signal) {
+        const pageFacts = {
+            'ticket-url': 'the same ticket page',
+            'event-page-url': 'the same event page',
+            'event-url-id': 'the same vendor event id',
+            'ticket-link-page': 'the page its own ticket link opens'
+        };
+        if (pageFacts[signal]) return pageFacts[signal];
+        if (!['place-exact-start', 'promoter-exact-start', 'place-time-name'].includes(signal)) return '';
+        const doorOf = (record) => {
+            const cityBars = this.getCuratedCityBars(String(record.city || '').trim().toLowerCase());
+            if (!cityBars) return null;
+            return this.findCuratedBarByName(cityBars, record.bar || record.venue || '')
+                || this.findCuratedBarByPlace(cityBars, typeof record.location === 'string' ? record.location : '', typeof record.address === 'string' ? record.address : '');
+        };
+        const doorA = doorOf(recordA);
+        const doorB = doorA ? doorOf(recordB) : null;
+        if (!doorA || !doorB || doorA.name !== doorB.name) return '';
+        const startA = SharedCore.toEpochMillis(recordA.startDate);
+        const startB = SharedCore.toEpochMillis(recordB.startDate);
+        if (!Number.isFinite(startA) || startA !== startB || this.hasMissingTimeStartPlaceholder(recordA, recordB)) return '';
+        const endA = recordA.endUnknown === true ? null : SharedCore.toEpochMillis(recordA.endDate);
+        const endB = recordB.endUnknown === true ? null : SharedCore.toEpochMillis(recordB.endDate);
+        if (Number.isFinite(endA) && endA === endB && endA > startA) return `one curated door (${doorA.name}), the identical start and end`;
+        // One record's own link goes into the other's site: the site its
+        // first-party source reads, or the site it names as its own.
+        const domainsOf = (values) => new Set(values.map(value => (typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? this.getRegistrableDomainFromUrl(value.trim()) : '')).filter(Boolean));
+        const linksOf = (record) => domainsOf([record.ticketUrl, record.url, record.website]);
+        const siteOf = (record) => (this.isAggregatorRecord(record) ? new Set()
+            : domainsOf([record.website].concat(record._parserConfig && Array.isArray(record._parserConfig.urls) ? record._parserConfig.urls : [])));
+        const pointsInto = (from, to) => [...linksOf(from)].find(domain => siteOf(to).has(domain)) || '';
+        const site = pointsInto(recordA, recordB) || pointsInto(recordB, recordA);
+        return site ? `one curated door (${doorA.name}), the identical start and a link into ${site}` : '';
+    }
+
+    carryOwnerVerdictsAcrossCopies(kept, droppedEntries, options = {}) {
+        const summary = { demoted: [], settled: 0, bothWays: 0, slotOnly: 0 };
+        if (!Array.isArray(kept) || !Array.isArray(droppedEntries) || kept.length === 0 || droppedEntries.length === 0) return summary;
+        const tag = typeof options.tag === 'string' ? options.tag : '';
+        const windowMs = 36 * 60 * 60 * 1000;
+        const startOf = (record) => {
+            const ms = SharedCore.toEpochMillis(record && record.startDate);
+            return Number.isFinite(ms) ? ms : null;
+        };
+        const sourceOf = (record) => String((record && record._parserConfig && record._parserConfig.name) || '').trim();
+        const near = (a, b) => a !== null && b !== null && Math.abs(a - b) <= windowMs;
+        // { signal, fact } when the fold's identity holds AND a hard fact
+        // stands under it; a fold-only pairing is logged once and left.
+        const refused = new Set();
+        const sameNight = (droppedEvent, candidate) => {
+            const signal = this.getSameEventIdentitySignal(droppedEvent, candidate);
+            if (!signal) return null;
+            const fact = this.getOwnerVerdictCarryFact(droppedEvent, candidate, signal);
+            if (fact) return { signal, fact };
+            const pair = `${droppedEvent.title || ''}\u0001${candidate.title || ''}`;
+            if (!refused.has(pair)) {
+                refused.add(pair);
+                summary.slotOnly++;
+                console.log(`🧷 ONE NIGHT${tag}: "${droppedEvent.title || 'Unknown'}" and "${candidate.title || 'Unknown'}" fold as one night by ${signal} only — a shared slot or name is no hard fact (no shared page, no identical end, no link into the other's site); no verdict carried`);
+            }
+            return null;
+        };
+        const ownerKept = (record) => this.isManualBearSource(record.bearSource);
+
+        // Not bear / maybe: every kept copy of the judged night leaves the plan.
+        for (const dropped of droppedEntries) {
+            const droppedEvent = dropped && dropped.event && typeof dropped.event === 'object' ? dropped.event : null;
+            const stored = droppedEvent && !dropped.ownerVerdictVia ? SharedCore.parseStoredVerdictDropReason(dropped.reason) : null;
+            if (!stored) continue;
+            const droppedStart = startOf(droppedEvent);
+            for (let index = kept.length - 1; index >= 0; index--) {
+                const candidate = kept[index];
+                if (!candidate || typeof candidate !== 'object' || !near(droppedStart, startOf(candidate))) continue;
+                const same = sameNight(droppedEvent, candidate);
+                if (!same) continue;
+                const { signal, fact } = same;
+                const from = sourceOf(droppedEvent);
+                if (ownerKept(candidate)) {
+                    summary.bothWays++;
+                    console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}" is the same night as "${droppedEvent.title || 'Unknown'}" (${signal}: ${fact}), which your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'} dropped — but you kept this copy yourself (${candidate.bearSource}); the store holds the night both ways, nothing changed`);
+                    continue;
+                }
+                kept.splice(index, 1);
+                const via = {
+                    verdict: stored.verdict,
+                    stampedAt: stored.stampedAt,
+                    title: String(droppedEvent.title || dropped.title || ''),
+                    venue: String(droppedEvent.bar || dropped.venue || ''),
+                    source: from,
+                    signal,
+                    fact
+                };
+                summary.demoted.push({
+                    title: candidate.title || 'Unknown',
+                    startDate: candidate.startDate || null,
+                    venue: candidate.bar || candidate.venue || '',
+                    reason: `${String(dropped.reason || '').trim()} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal} (${fact})`,
+                    host: this.getHostFromUrl(candidate._sourcePageUrl || candidate.url || candidate.website || '') || '',
+                    event: { ...candidate },
+                    demoted: true,
+                    ownerVerdictVia: via
+                });
+                console.log(`🧷 ONE NIGHT${tag}: "${candidate.title || 'Unknown'}"${sourceOf(candidate) ? ` (${sourceOf(candidate)})` : ''} → ${stored.verdict === 'maybe' ? 'HOLD' : 'DROP'} — the same night as "${via.title}"${from ? ` (${from})` : ''}, by ${signal} (${fact}); your stored ${stored.verdict === 'maybe' ? 'maybe' : 'not-bear'}${stored.stampedAt ? ` of ${stored.stampedAt}` : ''} on that record covers every copy of the night`);
+            }
+        }
+
+        // Bear / tagged: a machine-dropped copy of a night he kept is settled.
+        const ownerKeptRecords = kept.filter(record => record && typeof record === 'object' && ownerKept(record)
+            && !String(record.bearSource || '').trim().toLowerCase().startsWith('manual-not-bear'));
+        if (ownerKeptRecords.length > 0) {
+            for (const dropped of droppedEntries) {
+                const droppedEvent = dropped && dropped.event && typeof dropped.event === 'object' ? dropped.event : null;
+                if (!droppedEvent || dropped.ownerVerdictVia || dropped.rescued || dropped.removedNight) continue;
+                if (String(dropped.reason || '').startsWith('manual store:')) continue;
+                const droppedStart = startOf(droppedEvent);
+                let same = null;
+                const keeper = ownerKeptRecords.find(record => near(droppedStart, startOf(record)) && Boolean(same = sameNight(droppedEvent, record))) || null;
+                if (!keeper) continue;
+                const { signal, fact } = same;
+                const tagged = String(keeper.bearSource || '').trim().toLowerCase().startsWith('manual-tagged');
+                dropped.ownerVerdictVia = {
+                    verdict: tagged ? 'tagged' : 'bear',
+                    stampedAt: (String(keeper.bearSource || '').match(/\d{4}-\d{2}-\d{2}/) || [''])[0],
+                    title: String(keeper.title || ''),
+                    venue: String(keeper.bar || keeper.venue || ''),
+                    source: sourceOf(keeper),
+                    signal,
+                    fact
+                };
+                summary.settled++;
+                console.log(`🧷 ONE NIGHT${tag}: dropped "${droppedEvent.title || 'Unknown'}" is the same night as "${keeper.title || 'Unknown'}"${sourceOf(keeper) ? ` (${sourceOf(keeper)})` : ''}, by ${signal} (${fact}) — you kept that record (${keeper.bearSource}); the night is on the plan through it and this copy asks nothing more`);
+            }
+        }
+        return summary;
+    }
+
+    // ---------------------------------------------------------------------
     // OWNER REVIEW QUEUE — platform-pure identity + coverage for the swipe
     // deck (tools/serve-results.js /review → owner-decisions.json in the
     // shared iCloud dir → ScriptableAdapter.executeReviewedSavedRun on the
@@ -17377,6 +17565,18 @@ Rules:
             kept.push(rescued);
         }
 
+        // One night, one verdict (carryOwnerVerdictsAcrossCopies): a record
+        // kept here that is the same night as one the owner's stored verdict
+        // just dropped goes with it. The orchestrator asks again across
+        // sources, after the cross-parser fold.
+        if (dropCollector && mode === 'enforce') {
+            const carried = this.carryOwnerVerdictsAcrossCopies(kept, dropCollector, { tag });
+            if (carried.demoted.length > 0) {
+                dropCollector.push(...carried.demoted);
+                counts.dropped += carried.demoted.length;
+            }
+        }
+
         const flagLabel = mode === 'report' ? 'would-flag' : 'flagged';
         const dropLabel = mode === 'report' ? 'would-drop' : 'dropped';
         const maybeNote = counts.maybe > 0 ? `, ${counts.maybe} held as the owner's maybe` : '';
@@ -22387,6 +22587,157 @@ Rules:
             if (made) summary.otherNights += 1;
         }
         return { candidates, summary };
+    }
+
+    // ── A night the owner removed is remembered ─────────────────────────
+    // He approved a removal card for "Underbear Party" at Rockbar on
+    // Christmas night (the venue's own calendar had moved the party to the
+    // 18th); the phone removed it at 17:43Z and the next run proposed the
+    // same night as a NEW event, from a listing site still showing the old
+    // date (run 20261211-151519). With the saved record gone, nothing in
+    // the run could know the night had been judged.
+    //
+    // The record of an approved removal already exists: the decision the
+    // deck stored (owner-decisions.json: kind 'gone', verdict 'approve',
+    // the removed record as its snapshot) and the phone's ledger row for
+    // it (written-ledger.json: action 'deleted'). buildApprovedRemovals
+    // reads the two into one list. Only removals whose reason is the
+    // source's own statement count (getRemovedNightReasons): an extra copy
+    // of a night that still stands (duplicate, twin) removed nothing.
+    static getRemovedNightReasons() {
+        return ['gone', 'moved', 'date-moved'];
+    }
+
+    // [{ key, city, removedAt, executed, reason, proof, source, record }] —
+    // `record` is the removed night in the shape a calendar read returns
+    // (title, dates, pin, notes), so the calendar analysis can be asked
+    // about it exactly as if it were still saved. Nights already over are
+    // left out. options.now: epoch ms.
+    static buildApprovedRemovals(decisions, ledgerEntries, options = {}) {
+        const list = Array.isArray(decisions) ? decisions : [];
+        const ledger = ledgerEntries && typeof ledgerEntries === 'object' ? ledgerEntries : {};
+        const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+        const reasons = SharedCore.getRemovedNightReasons();
+        const removals = [];
+        for (const decision of list) {
+            if (!decision || typeof decision !== 'object' || decision.kind !== 'gone' || decision.verdict !== 'approve') continue;
+            const snapshot = decision.snapshot && typeof decision.snapshot === 'object' ? decision.snapshot : null;
+            if (!snapshot || snapshot.twinMirror || !reasons.includes(String(snapshot.reason || ''))) continue;
+            const startMs = SharedCore.toEpochMillis(snapshot.startDate);
+            const city = String(snapshot.city || '').trim().toLowerCase();
+            const title = String(snapshot.title || '').trim();
+            if (!Number.isFinite(startMs) || startMs < now - 24 * 60 * 60 * 1000 || !city || !title) continue;
+            const endMs = SharedCore.toEpochMillis(snapshot.endDate);
+            const row = ledger[decision.key] && typeof ledger[decision.key] === 'object' ? ledger[decision.key] : null;
+            const executed = Boolean(row && row.action === 'deleted');
+            const noteLines = [['bar', snapshot.bar], ['address', snapshot.address], ['website', snapshot.url], ['ticketUrl', snapshot.ticketUrl], ['image', snapshot.image]]
+                .filter(([, value]) => typeof value === 'string' && value.trim())
+                .map(([field, value]) => `${field}: ${value.trim()}`);
+            removals.push({
+                key: String(decision.key || ''),
+                city,
+                removedAt: String((executed && row.executedAt) || decision.stampedAt || ''),
+                executed,
+                reason: String(snapshot.reason || ''),
+                proof: String((snapshot.proof && snapshot.proof.detail) || ''),
+                source: String(snapshot.source || ''),
+                record: {
+                    title,
+                    startDate: new Date(startMs),
+                    endDate: new Date(Number.isFinite(endMs) ? endMs : startMs),
+                    isAllDay: snapshot.isAllDay === true,
+                    location: String(snapshot.location || ''),
+                    notes: noteLines.join('\n'),
+                    url: ''
+                }
+            });
+        }
+        return removals;
+    }
+
+    // What the removed-night rule does with this run's NEW proposals
+    // (`analyzedEvents`, changed in place):
+    //   • a copy resting only on a listing site (isAggregatorRecord — the
+    //     cross-parser fold leaves a record first-party when any first-party
+    //     source stated it) is not proposed again: it leaves the plan and
+    //     comes back as a dropped-pile entry, with the removal's date and
+    //     reason, where the owner can still bring it back;
+    //   • a first-party record is proposed (the venue put the night back)
+    //     and carries `_removedNight`, so its card says when it was removed.
+    // "The same night" is the calendar analysis's own answer: the record is
+    // analysed against the removed record as if it were still saved
+    // (analyzeEventAction), and only a merge counts — a slot takeover is
+    // another party. So a copy is held back exactly when, an hour before
+    // the removal, it would have merged into the event that was removed.
+    // Brought back: the owner's stored bear verdict on this party given
+    // AFTER the removal (his swipe on the dropped-pile card) lets the copy
+    // through, with the same line on its card. Proposals the deck already
+    // approved, series and non-new rows are never touched; nothing here
+    // removes or writes a calendar event.
+    withholdRemovedNights(analyzedEvents, removals, options = {}) {
+        const summary = { removals: Array.isArray(removals) ? removals.length : 0, withheld: [], stated: 0, broughtBack: 0 };
+        if (!Array.isArray(analyzedEvents) || !Array.isArray(removals) || removals.length === 0) return summary;
+        const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+        const windowMs = 36 * 60 * 60 * 1000;
+        for (let index = analyzedEvents.length - 1; index >= 0; index--) {
+            const event = analyzedEvents[index];
+            if (!event || typeof event !== 'object' || event._action !== 'new' || event._ownerReviewApproved) continue;
+            if (SharedCore.isRecurringSeriesEvent(event) || event.overrideUid || event.identifier) continue;
+            const startMs = SharedCore.toEpochMillis(event.startDate);
+            const city = String(event.city || '').trim().toLowerCase();
+            if (!Number.isFinite(startMs) || startMs < now || !city) continue;
+            let removal = null;
+            let matchedBy = '';
+            for (const candidate of removals) {
+                if (!candidate || candidate.city !== city || !candidate.record) continue;
+                if (Math.abs(SharedCore.toEpochMillis(candidate.record.startDate) - startMs) > windowMs) continue;
+                const analysis = this.analyzeEventAction(event, [candidate.record]);
+                if (!analysis || analysis.action !== 'merge' || analysis.slotTakeover || analysis.existingEvent !== candidate.record) continue;
+                removal = candidate;
+                matchedBy = String(analysis.reason || '');
+                break;
+            }
+            if (!removal) continue;
+            const removedDay = String(removal.removedAt || '').slice(0, 10);
+            const night = this.normalizeEventDateLocal(event.startDate, event.timezone || this.getCityTimezone(city) || null) || new Date(startMs).toISOString().slice(0, 10);
+            const why = removal.proof || (removal.reason === 'gone' ? `${removal.source || 'its own source'} no longer lists it` : `${removal.source || 'its own source'} moved it`);
+            const stamp = {
+                key: removal.key,
+                removedAt: removal.removedAt,
+                reason: removal.reason,
+                proof: removal.proof,
+                title: removal.record.title,
+                matchedBy
+            };
+            const source = String((event._parserConfig && event._parserConfig.name) || '').trim();
+            if (!this.isAggregatorRecord(event)) {
+                event._removedNight = { ...stamp, statedBy: source };
+                summary.stated++;
+                console.log(`🕳️↩️ REMOVED NIGHT: "${event.title || 'Unknown'}" (${city}, ${night}) is the night you removed on ${removedDay} ("${removal.record.title}" — ${why}) — ${source || 'a first-party source'} states it again, so it is proposed; its card says it was removed (${matchedBy})`);
+                continue;
+            }
+            const verdict = this.findStoredBearVerdictMatch(event);
+            const again = verdict && verdict.entry && (verdict.entry.verdict === 'bear' || verdict.entry.verdict === 'tagged')
+                && String(verdict.entry.stampedAt || '') > String(removal.removedAt || '') ? verdict.entry : null;
+            if (again) {
+                event._removedNight = { ...stamp, statedBy: source, broughtBackAt: String(again.stampedAt || '') };
+                summary.broughtBack++;
+                console.log(`🕳️↩️ REMOVED NIGHT: "${event.title || 'Unknown'}" (${city}, ${night}) is the night you removed on ${removedDay}, and only ${source || 'a listing site'} lists it — you brought it back on ${String(again.stampedAt || '').slice(0, 10)}, so it is proposed`);
+                continue;
+            }
+            analyzedEvents.splice(index, 1);
+            summary.withheld.push({
+                title: event.title || 'Unknown',
+                startDate: event.startDate || null,
+                venue: event.bar || event.venue || '',
+                reason: `removed night: you removed "${removal.record.title}" on ${removedDay} (${why}); only ${source || 'a listing site'} lists this night, so it is not proposed again`,
+                host: this.getHostFromUrl(event._sourcePageUrl || event.url || event.website || '') || '',
+                event: { ...event },
+                removedNight: { ...stamp, source }
+            });
+            console.log(`🕳️🚫 REMOVED NIGHT: "${event.title || 'Unknown'}" (${city}, ${night}${source ? `, ${source}` : ''}) is the night you removed on ${removedDay} ("${removal.record.title}" — ${why}); only a listing site lists it — not proposed again, kept in the dropped pile where you can bring it back (${matchedBy})`);
+        }
+        return summary;
     }
 
     reconcileAggregatorPointers(events, results = {}) {

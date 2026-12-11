@@ -461,6 +461,21 @@ class BearEventScraperOrchestrator {
                 // read this run is withheld to the deck with both sides'
                 // facts; a picture it borrowed from another night's event
                 // on that source is cleared.
+                // One night, one verdict (shared-core
+                // carryOwnerVerdictsAcrossCopies): the owner's stored verdict
+                // on one source's record of a night covers every other
+                // source's copy of it — a kept copy of a night he called not
+                // bear goes to the dropped pile with that verdict as its
+                // reason. Asked after the cross-parser fold, with the fold's
+                // own identity.
+                if (typeof sharedCore.carryOwnerVerdictsAcrossCopies === 'function' && Array.isArray(results.bearDroppedEvents)) {
+                    const carried = sharedCore.carryOwnerVerdictsAcrossCopies(deduplicatedEvents, results.bearDroppedEvents);
+                    if (carried.demoted.length > 0) results.bearDroppedEvents.push(...carried.demoted);
+                    if (carried.demoted.length > 0 || carried.settled > 0 || carried.bothWays > 0 || carried.slotOnly > 0) {
+                        console.log(`🧷 Orchestrator: one night, one verdict — ${carried.demoted.length} kept cop${carried.demoted.length === 1 ? 'y' : 'ies'} of a night you judged on another source moved to the dropped pile, ${carried.settled} dropped cop${carried.settled === 1 ? 'y' : 'ies'} of a night you kept settled${carried.bothWays > 0 ? `, ${carried.bothWays} night(s) the store holds both ways left alone` : ''}${carried.slotOnly > 0 ? `, ${carried.slotOnly} pairing(s) sharing only a slot or a name left alone (no hard fact)` : ''}`);
+                    }
+                }
+
                 const pointerSummary = sharedCore.reconcileAggregatorPointers(deduplicatedEvents, results);
                 if (pointerSummary.venueOtherNight > 0) {
                     console.log(`🧭📆 Orchestrator: ${pointerSummary.venueOtherNight} aggregator cop${pointerSummary.venueOtherNight === 1 ? 'y' : 'ies'} withheld — the venue's own calendar lists the party on another night`);
@@ -488,6 +503,31 @@ class BearEventScraperOrchestrator {
                         results.bearDroppedEvents = [];
                     }
                     results.bearDroppedEvents.push(...bearOverrideContext.demoted);
+                }
+
+                // A night the owner removed is remembered (shared-core
+                // withholdRemovedNights): a NEW proposal that is the night
+                // an approved removal card took off the calendar, resting
+                // only on a listing site, is not proposed again — it goes to
+                // the dropped pile with the removal's date and reason; a
+                // first-party source stating the night again is proposed,
+                // and its card says so. Adapters without the decision store
+                // (the phone's own run) skip it. Nothing is deleted here.
+                try {
+                    if (typeof finalAdapter.loadApprovedRemovals === 'function'
+                        && typeof sharedCore.withholdRemovedNights === 'function') {
+                        const removals = await finalAdapter.loadApprovedRemovals();
+                        const removed = sharedCore.withholdRemovedNights(analyzedEvents, removals);
+                        if (removed.withheld.length > 0) {
+                            if (!Array.isArray(results.bearDroppedEvents)) results.bearDroppedEvents = [];
+                            results.bearDroppedEvents.push(...removed.withheld);
+                        }
+                        if (removed.removals > 0) {
+                            console.log(`🕳️ Orchestrator: removed nights — ${removed.removals} approved removal(s) still to come remembered: ${removed.withheld.length} listing-site cop${removed.withheld.length === 1 ? 'y' : 'ies'} not proposed again (dropped pile), ${removed.stated} stated again by a first-party source (proposed, marked)${removed.broughtBack > 0 ? `, ${removed.broughtBack} brought back by you (proposed, marked)` : ''}`);
+                        }
+                    }
+                } catch (error) {
+                    console.log(`🕳️ Orchestrator: removed-night check skipped — ${error && error.message ? error.message : error}`);
                 }
 
                 // Store analyzed events back into results for display

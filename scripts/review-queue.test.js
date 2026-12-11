@@ -2318,3 +2318,49 @@ test('buildDeck: the folded nights of a saved series are ONE series-change card,
   assert.equal(done.decided[0].pendingExecute, false);
   assert.equal(done.decided[0].executed, null);
 });
+
+// ---------------------------------------------------------------------------
+// The owner already decided this night (2026-12-11)
+// ---------------------------------------------------------------------------
+
+test('buildDeck: another source\'s copy of a night the owner judged is a decided not-bear row that names the record he judged — never a card to swipe again', () => {
+  const event = { title: 'Bear It: Go Deeper', startDate: iso(FUTURE), endDate: iso(FUTURE + 4 * 3600 * 1000), bar: 'Red Eye NY', address: '355 W 41st St, New York, NY 10036, USA', city: 'nyc', timezone: 'America/New_York', source: 'ai-web' };
+  const via = { verdict: 'not_bear', stampedAt: '2029-12-30', title: 'Bear It Zine – GO DEEPER Magazine Tour', venue: 'Red Eye NY', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' };
+  const entry = { title: event.title, startDate: event.startDate, venue: event.bar, reason: 'manual store: not_bear (verdict stamped 2029-12-30) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start', host: 'tockify.com', event, demoted: true, ownerVerdictVia: via };
+  const deck = deckOf(runPayload({ bearDroppedEvents: [entry] }));
+  assert.equal(deck.cards.filter((card) => card.kind === 'dropped').length, 0);
+  const decided = deck.decided.find((card) => card.kind === 'dropped');
+  assert.equal(decided.decision.verdict, 'reject');
+  assert.equal(decided.decision.bearVerdict, 'not_bear');
+  assert.equal(decided.display.bearVerdictStampedAt, '2029-12-30');
+  assert.deepEqual(decided.display.bearVerdictVia, { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start', fact: 'one curated door (Red Eye NY), the identical start and end' });
+  assert.match(decided.proposal.dropReason, /the same night as/);
+  assert.equal(deck.counts.dropped, 0);
+  assert.equal(deck.counts.droppedDecided, 1);
+
+  // The kept side: a machine-dropped copy of a night he kept asks nothing either.
+  const settled = deckOf(runPayload({ bearDroppedEvents: [{ ...entry, reason: 'ai: nothing bear in the text', demoted: undefined, ownerVerdictVia: { ...via, verdict: 'bear' } }] }));
+  assert.equal(settled.cards.filter((card) => card.kind === 'dropped').length, 0);
+  assert.equal(settled.decided.find((card) => card.kind === 'dropped').decision.verdict, 'approve');
+  // Without the stamp the row is a card, as before.
+  assert.equal(deckOf(runPayload({ bearDroppedEvents: [{ ...entry, ownerVerdictVia: undefined }] })).cards.filter((card) => card.kind === 'dropped').length, 1);
+});
+
+test('buildDeck: a removed night waits in the dropped pile with the removal as its reason, whatever an older verdict says; the venue stating it again is a card that says it was removed', () => {
+  const event = newEvent({ title: 'Underbear Party', _parserConfig: { name: 'Thotyssey', parser: 'ai-web', siteRole: 'aggregator' } });
+  const removedNight = { key: 'gone|nyc|UID', removedAt: '2029-12-30T17:42:39.961Z', reason: 'date-moved', proof: 'Furball\'s own calendar lists it on another night', title: 'Underbear Party', source: 'Thotyssey', matchedBy: 'Similar event found' };
+  const entry = { title: event.title, startDate: event.startDate, venue: event.bar, reason: 'removed night: you removed "Underbear Party" on 2029-12-30 (Furball\'s own calendar lists it on another night); only Thotyssey lists this night, so it is not proposed again', host: 'tockify.com', event, removedNight };
+  const verdicts = [{ verdict: 'bear', stampedAt: '2029-11-01T00:00:00.000Z', title: event.title, venue: event.bar, address: event.address, location: '', city: 'nyc' }];
+  const deck = deckOf(runPayload({ bearDroppedEvents: [entry] }), rq.emptyDecisionStore(), { bearVerdicts: verdicts });
+  const card = deck.cards.find((candidate) => candidate.kind === 'dropped');
+  assert.ok(card, 'an older bear verdict does not file the row as already answered: his swipe is what brings the night back');
+  assert.deepEqual(card.proposal.removedNight, { removedAt: '2029-12-30T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', source: 'Thotyssey' });
+  assert.match(card.proposal.dropReason, /^removed night: you removed "Underbear Party" on 2029-12-30/);
+  assert.equal(card.display.bearVerdict, null);
+  assert.equal(deck.cards.filter((candidate) => candidate.kind === 'new').length, 0, 'not a proposal');
+
+  const stated = deckOf(runPayload({ analyzedEvents: [newEvent({ title: 'UNDERBEAR PARTY', _removedNight: { ...removedNight, statedBy: 'Furball' } })] }));
+  const proposed = stated.cards.find((candidate) => candidate.kind === 'new');
+  assert.deepEqual(proposed.display.removedNight, { removedAt: '2029-12-30T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', proof: 'Furball\'s own calendar lists it on another night', statedBy: 'Furball', broughtBackAt: '' });
+  assert.equal(deckOf(runPayload({ analyzedEvents: [newEvent()] })).cards[0].display.removedNight, null);
+});

@@ -3031,3 +3031,20 @@ test('stale runs: when no run has completed for 48 hours the deck and the metric
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('review cards: a removed night says so — the dropped row names the removal and the way back, a proposed card wears the badge; another source\'s copy of a judged night names the record judged', () => {
+  const removedRow = renderReviewBearRow({}, { kind: 'dropped', dropReason: 'removed night: you removed "Underbear Party" on 2026-12-11 (Furball moved it); only Thotyssey lists this night, so it is not proposed again', removedNight: { removedAt: '2026-12-11T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', source: 'Thotyssey' } });
+  assert.match(removedRow, /🕳️ you removed &quot;Underbear Party&quot; on 2026-12-11 \(Furball moved it\); only Thotyssey lists this night, so it is not proposed again\./);
+  assert.match(removedRow, /Swipe 🐻 to bring it back/);
+  assert.doesNotMatch(removedRow, /dropped as not bear/);
+
+  const card = renderReviewCard({ kind: 'new', key: 'k', proposal: { kind: 'new', key: 'k', title: 'UNDERBEAR PARTY', startDate: '2030-10-04T02:00:00.000Z', endDate: '2030-10-04T06:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', changes: {} },
+    display: { removedNight: { removedAt: '2026-12-11T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', proof: '', statedBy: 'Furball', broughtBackAt: '' } } }, buildReviewCtx());
+  assert.match(card, /🕳️ you removed this night on 2026-12-11 — Furball states it again/);
+  const back = renderReviewCard({ kind: 'new', key: 'k', proposal: { kind: 'new', key: 'k', title: 'Underbear Party', startDate: '2030-10-04T02:00:00.000Z', endDate: '2030-10-04T06:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', changes: {} },
+    display: { removedNight: { removedAt: '2026-12-11T17:42:39.961Z', statedBy: 'Thotyssey', broughtBackAt: '2026-12-12T09:00:00.000Z' } } }, buildReviewCtx());
+  assert.match(back, /🕳️ you removed this night on 2026-12-11 and brought it back on 2026-12-12/);
+
+  const viaRow = renderReviewBearRow({ bearVerdict: 'not_bear', bearVerdictStampedAt: '2026-12-11', bearVerdictVia: { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start' } }, { kind: 'dropped', dropReason: 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start' });
+  assert.match(viaRow, /you said: 🚫 not bear \(2026-12-11\) — on the same night, listed by Red Eye NY as “Bear It Zine – GO DEEPER Magazine Tour”/);
+});
