@@ -26313,17 +26313,39 @@ function buildSavedTysNight(overrides = {}, notesLines = []) {
   };
 }
 
+// The venue's own listing, and the weekly night it lists on two other
+// Thursdays (the evidence getSlotReplacementEvidence asks for).
+const W1211D_SLOTS_VENUE = { name: 'Ty\'s', siteRole: 'venue', urls: ['https://tys.example/'] };
+function w1211dSlotsOtherNights(title = 'Fursdays at Ty\'s', config = W1211D_SLOTS_VENUE) {
+  return ['2026-11-20', '2026-12-04'].map((day) => buildTysNight({
+    title,
+    cadence: 'FREQ=WEEKLY;BYDAY=TH',
+    startDate: new Date(`${day}T00:00:00.000Z`),
+    endDate: new Date(`${day}T04:00:00.000Z`),
+    _parserConfig: config
+  }));
+}
+
 test('slot rule: an incoming monthly/one-off party takes the slot of the saved weekly night (merge); an incoming weekly night yields to a saved rarer party (withheld)', () => {
   const core = createCore();
-  const takeover = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight({}, ['cadence: FREQ=WEEKLY;BYDAY=TH'])]);
+  // The venue's own listing has the weekly night on its other Thursdays
+  // and, on this one, only the party: the evidence the slot rule needs.
+  const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [party].concat(w1211dSlotsOtherNights());
+  const takeover = core.analyzeEventAction(party, [buildSavedTysNight({}, ['cadence: FREQ=WEEKLY;BYDAY=TH'])]);
   assert.equal(takeover.action, 'merge');
   assert.match(takeover.reason, /takes the slot of the saved weekly night/);
   assert.equal(takeover.existingEvent.name, 'Fursdays at Ty\'s');
-  assert.deepEqual(takeover.slotTakeover, { from: 'Fursdays at Ty\'s', fromCadence: 'weekly', cadence: 'one-off' });
+  assert.deepEqual(takeover.slotTakeover, { from: 'Fursdays at Ty\'s', fromCadence: 'weekly', cadence: 'one-off', evidence: { source: 'Ty\'s', otherNights: 2 } });
 
-  const yielding = core.analyzeEventAction(buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH' }), [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
+  // An aggregator's cadence copy of the weekly night, on a night the
+  // venue's own listing gives to the party alone, yields.
+  const copy = buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH', _parserConfig: GATHR });
+  core._preparingBatch = [party, copy].concat(w1211dSlotsOtherNights());
+  const yielding = core.analyzeEventAction(copy, [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
   assert.equal(yielding.action, 'new');
-  assert.deepEqual(yielding.slotYield, { to: 'Leather Daddy at Ty\'s', toCadence: 'one-off', cadence: 'weekly', source: 'calendar' });
+  assert.deepEqual(yielding.slotYield, { to: 'Leather Daddy at Ty\'s', toCadence: 'one-off', cadence: 'weekly', source: 'calendar', evidence: { source: 'Ty\'s', otherNights: 2 } });
+  core._preparingBatch = [];
 
   const equal = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight()]);
   assert.equal(equal.action, 'new');
@@ -26341,13 +26363,19 @@ test('slot rule: an incoming monthly/one-off party takes the slot of the saved w
 
 test('slot rule on one run: the weekly night yields to the one-off at the same bar and start; the winner records whom it displaced', () => {
   const core = createCore();
-  const beerBust = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new' });
-  const onyx = buildOnyxEvent({ _action: 'new' });
+  // The weekly row is an aggregator's cadence copy; the venue's own listing
+  // has the beer bust on another Sunday and only ONYX on this one.
+  const beerBust = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new', _parserConfig: GATHR });
+  const onyx = buildOnyxEvent({ _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const otherSunday = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-20T23:00:00.000Z'), endDate: new Date('2026-09-21T03:00:00.000Z'), _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
   core.applyVenueOverlapFlags([
     { event: beerBust, existingEvents: [] },
-    { event: onyx, existingEvents: [] }
+    { event: onyx, existingEvents: [] },
+    { event: otherSunday, existingEvents: [] }
   ]);
   assert.equal(beerBust._slotYield.to, 'ONYX');
+  assert.deepEqual(beerBust._slotYield.evidence, { source: 'Eagle LA', otherNights: 1 });
+  assert.equal(otherSunday._slotYield, undefined);
   assert.equal(beerBust._slotYield.source, 'run');
   assert.equal(beerBust._slotYield.cadence, 'weekly');
   assert.equal(onyx._slotWins.length, 1);
@@ -34400,7 +34428,10 @@ test('slot rule: a slot is a place and a clock — a date-only row on either sid
   try {
     dateOnlyIncoming = core.analyzeEventAction(buildTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }), [buildSavedTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }, weekly)]);
     dateOnlySaved = core.analyzeEventAction(buildTysNight({ startDate: dayStart, endDate: new Date('2026-11-26T09:00:00.000Z') }), [buildSavedTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }, weekly)]);
-    timed = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight({}, weekly)]);
+    const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+    core._preparingBatch = [party].concat(w1211dSlotsOtherNights());
+    timed = core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]);
+    core._preparingBatch = [];
   } finally {
     console.log = originalLog;
   }
@@ -35916,8 +35947,11 @@ test('slot rule: an aggregator\'s record never takes a saved night\'s slot — i
   assert.ok(logs.some((line) => /🪑🧭 SLOT: "Tonight at Animal" \(Gathr, one-off\).*never takes a saved night's slot/.test(line)));
   assert.equal(SharedCore.filterEventsForExecution([{ ...copy, _action: 'new', _slotYield: yielded.slotYield }]).length, 0, 'withheld from every write');
 
-  const own = w1210Quiet(() => core.analyzeEventAction(buildTysNight({ title: 'Tonight at Animal' }), saved)).result;
-  assert.equal(own.action, 'merge', 'a first-party one-off still takes the weekly slot');
+  const ownParty = buildTysNight({ title: 'Tonight at Animal', _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [ownParty].concat(w1211dSlotsOtherNights('Fuzzy Thursdays'));
+  const own = w1210Quiet(() => core.analyzeEventAction(ownParty, saved)).result;
+  core._preparingBatch = [];
+  assert.equal(own.action, 'merge', 'a first-party one-off still takes the weekly slot its own listing leaves empty');
   assert.ok(own.slotTakeover);
 });
 
@@ -37114,4 +37148,328 @@ test('one night, one verdict: a machine-dropped copy of a night the owner kept i
   const fresh = w1211cDropped({ ...copy }, 'ai: nothing bear in the text');
   assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machineKept, [fresh])).result.settled, 0);
   assert.equal(fresh.ownerVerdictVia, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// Wave 2026-12-11d (lodge): a listed door names its bar; meeting text is not event text
+// ---------------------------------------------------------------------------
+
+const W1211D_LODGE_BAR = { name: 'Lodge NY', city: 'nyc', address: '232 W 37th St, 2nd Fl, New York, NY 10018', coordinates: '40.753245138561, -73.990228725596', website: 'https://lodgeny.com' };
+const W1211D_LODGE_FENCE = '-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-';
+
+function w1211dLodgeCore(extraBars = []) {
+  return new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] } },
+    { eventSchema: EventSchema, bars: { nyc: [{ name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.7517, -74.0046' }, W1211D_LODGE_BAR, ...extraBars] } });
+}
+
+test('curated door: the same numbered street line is the bar\'s door however floor, city tail and ZIP are typed; a pin alone, another floor and another number are not', () => {
+  const core = w1211dLodgeCore();
+  const pin = '40.753245138561, -73.990228725596';
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St 2nd fl, New York, NY 10018, USA'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY, USA'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl between 7th and 8th Avenues'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 West 37th Street'), true);
+  // Two ZIPs that disagree: one door only when the pin lies on the curated pin.
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA', pin), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA', '40.7675, -73.9884'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 5th Fl, New York, NY 10018'), false, 'another floor of the building');
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '230 W 37th St, New York, NY 10018', pin), false, 'a pin never outranks another house number');
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '457 W 56th St 2nd fl, New York, NY 10019, USA'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, 'Garment District, New York, NY, USA', pin), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '', pin), false);
+  assert.equal(core.isCuratedBarDoor({ name: 'No Address' }, '232 W 37th St'), false);
+  assert.deepEqual(core.findCuratedBarsAtDoor(core.bars.nyc, '232 W 37th St 2nd fl, New York, NY 10018, USA').map(bar => bar.name), ['Lodge NY']);
+  assert.deepEqual(core.findCuratedBarsAtDoor(core.bars.nyc, '1 Nowhere Pl'), []);
+});
+
+test('curated door: a saved night with no venue that gains the name of the bar at its own saved door is no card; any other bar fill still is', () => {
+  const core = w1211dLodgeCore();
+  const merge = (to, savedNotes, extra = {}) => ({
+    _action: 'merge', city: 'nyc', title: 'Lodge NY: The Bear Party', bar: to,
+    _existingEvent: { title: 'Lodge NY: The Bear Party', notes: savedNotes, location: '40.753245138561, -73.990228725596' },
+    _mergeDiff: { added: [{ key: 'bar', value: to }], updated: [], removed: [] }, ...extra
+  });
+  const { result, logs } = w1210Quiet(() => ({
+    atDoor: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA\ntimezone: America/New_York')),
+    again: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St, 2nd Fl, New York, NY 10019, USA')),
+    visible: core.hasOwnerVisibleChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    otherDoor: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 457 W 56th St 2nd fl, New York, NY 10019, USA')),
+    noAddress: core.getOwnerReviewBarChange(merge('Lodge NY', 'timezone: America/New_York')),
+    uncurated: core.getOwnerReviewBarChange(merge('The Loft', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    otherBar: core.getOwnerReviewBarChange(merge('Eagle NYC', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    renamed: core.getOwnerReviewBarChange({ _action: 'merge', city: 'nyc', _existingEvent: { notes: 'bar: The Loft\naddress: 232 W 37th St 2nd fl, New York, NY 10018, USA' },
+      _mergeDiff: { added: [], updated: [{ key: 'bar', from: 'The Loft', to: 'Lodge NY' }], removed: [] } })
+  }));
+  assert.equal(result.atDoor, null);
+  assert.equal(result.again, null, 'the saved pin settles a mistyped ZIP');
+  assert.equal(result.visible, false);
+  assert.deepEqual(result.otherDoor, { from: '', to: 'Lodge NY' });
+  assert.deepEqual(result.noAddress, { from: '', to: 'Lodge NY' });
+  assert.deepEqual(result.uncurated, { from: '', to: 'The Loft' });
+  assert.deepEqual(result.otherBar, { from: '', to: 'Eagle NYC' });
+  assert.deepEqual(result.renamed, { from: 'The Loft', to: 'Lodge NY' }, 'a saved name replaced is a change, never a fill');
+  assert.equal(logs.filter(line => line.startsWith('🚪 DOOR NAMED:')).length, 1, 'said once per bar per run');
+  // Two curated bars behind the saved door: the fill is a card.
+  const shared = w1211dLodgeCore([{ name: 'The Loft Upstairs', city: 'nyc', address: '232 W 37th St, New York, NY 10018' }]);
+  assert.deepEqual(w1210Quiet(() => shared.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA'))).result, { from: '', to: 'Lodge NY' });
+});
+
+test('meeting block: an iCalendar door reads the party\'s words without the calendar service\'s join text, and says so once', () => {
+  const core = createCore();
+  const future = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const day = `${future.getUTCFullYear()}${String(future.getUTCMonth() + 1).padStart(2, '0')}${String(future.getUTCDate()).padStart(2, '0')}`;
+  const vevent = (uid, summary, description) => ['BEGIN:VEVENT', `DTSTART;TZID=America/New_York:${day}T180000`, `DTEND;TZID=America/New_York:${day}T210000`, `UID:${uid}`,
+    `DESCRIPTION:${description}`, 'LOCATION:232 W 37th St 2nd fl\\, New York\\, NY 10018\\, USA', `SUMMARY:${summary}`, 'END:VEVENT'];
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...vevent('a@google.com', 'Dads \'n\' Lads', 'For daddies and younger guys. More info at dadsnladsnyc.com.\\n\\nJoin with Google Meet: https://meet.google.com/myz-kxus-jag\\n\\nLearn more about Meet at: https://support.google.com/a/users/answer/9282720'),
+    ...vevent('b@google.com', 'The Bear Party', 'For bears\\, cubs and friends.'),
+    ...vevent('c@google.com', 'BearBustOnline', 'We will connect with ZOOM\\, using this link:\\nhttps://zoom.us/j/332432165'),
+    'END:VCALENDAR'].join('\r\n');
+  const { result: door, logs } = w1210Quiet(() => core.readMachineDoorBody(ics, 'https://calendar.example/public/basic.ics'));
+  const rows = JSON.parse(door.body).events;
+  assert.equal(rows.find(row => row.uid === 'a@google.com').description, 'For daddies and younger guys. More info at dadsnladsnyc.com.');
+  assert.equal(rows.find(row => row.uid === 'b@google.com').description, 'For bears, cubs and friends.');
+  assert.equal(rows.find(row => row.uid === 'c@google.com').description, 'We will connect with ZOOM, using this link:\nhttps://zoom.us/j/332432165', 'a link the organiser typed is the organiser\'s');
+  const said = logs.filter(line => line.startsWith('📵 MEETING BLOCK:'));
+  assert.equal(said.length, 1);
+  assert.ok(said[0].includes('1 of 3 record(s)'), said[0]);
+});
+
+test('meeting block: a whole fenced block on the saved side is never a notes difference; loose meeting lines stored as fields are', () => {
+  const core = createCore();
+  const clean = 'description: For daddies and younger guys.\naddress: 232 W 37th St 2nd fl, New York, NY 10018, USA\nbearSource: keyword\nkey: lodge-ny-dads-n-lads|2026-12-13|';
+  const block = [W1211D_LODGE_FENCE, 'Join with Google Meet: https://meet.google.com/fhz-eetn-vno', 'Learn more about Meet at: https://support.google.com/a/users/answer/9282720', '', 'Please do not edit this section.', W1211D_LODGE_FENCE].join('\n');
+  assert.equal(core.notesProjectionsMatch(`${clean}\n\n${block}`, clean), true, 'the service puts its block back on every save');
+  const torn = `${clean}\nJoin with Google Meet: https://meet.google.com/fhz-eetn-vno\nhttps: //support.google.com/calendar?p=meeting_code_reuse\nPlease do not edit this section.`;
+  assert.equal(core.notesProjectionsMatch(torn, clean), false, 'stored as fields by an earlier run: one notes rewrite takes them out');
+  assert.equal(core.notesProjectionsMatch(`${clean}\n\n${block}`, `${clean}\ncover: $20`), false, 'a real difference beside the block is still a difference');
+});
+
+test('slot rule needs evidence: two parties each stated for the night both stand — nothing yields, nothing is taken, and it says so', () => {
+  const core = createCore();
+  const weekly = ['cadence: FREQ=WEEKLY;BYDAY=TH'];
+  // One listing, two rows for the night (Thotyssey: Fursdays and Leather
+  // Daddy at Ty's, 2027-01-28; the Eagle: Beer Blast and BLUF New York).
+  const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+  const regular = buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH', _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [party, regular].concat(w1211dSlotsOtherNights());
+  const incomingParty = core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]);
+  assert.equal(incomingParty.action, 'new', 'the party is a night of its own beside the saved weekly night');
+  assert.equal(incomingParty.slotTakeover, undefined);
+  assert.deepEqual(incomingParty.slotStands, { with: 'Fursdays at Ty\'s', withCadence: 'weekly', cadence: 'one-off' });
+  const incomingRegular = core.analyzeEventAction(regular, [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
+  assert.equal(incomingRegular.action, 'new');
+  assert.equal(incomingRegular.slotYield, undefined, 'the weekly night is stated for this night too: it is not withheld');
+  assert.deepEqual(incomingRegular.slotStands, { with: 'Leather Daddy at Ty\'s', withCadence: 'one-off', cadence: 'weekly' });
+  assert.equal(SharedCore.filterEventsForExecution([{ ...regular, _action: 'new', _parserConfig: { dryRun: false } }]).length, 1);
+
+  // No listing read this run knows the weekly night at all (an aggregator's
+  // one-off against a saved night nobody else states): no evidence either.
+  core._preparingBatch = [party];
+  assert.equal(core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]).action, 'new');
+  // The weekly night stated for this night by ANOTHER first-party source.
+  core._preparingBatch = [party, { ...regular, _parserConfig: { name: 'Fursdays', siteRole: 'promoter' } }].concat(w1211dSlotsOtherNights());
+  assert.equal(core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]).action, 'new');
+  // The special known only through an aggregator is no listing of the room.
+  const listed = buildTysNight({ _parserConfig: GATHR });
+  core._preparingBatch = [listed].concat(w1211dSlotsOtherNights('Fursdays at Ty\'s', GATHR));
+  assert.equal(core.getSlotReplacementEvidence(listed, buildSavedTysNight({}, weekly), core._preparingBatch), null);
+  core._preparingBatch = [];
+  assert.equal(core.getSlotReplacementEvidence(party, buildSavedTysNight({}, weekly), []), null);
+  assert.equal(core.getSlotReplacementEvidence(null, null, [party]), null);
+
+  // The same on one run, with the line that names the decision.
+  const beerBlast = buildBeerBustEvent({ title: 'BEER BLAST', cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const club = buildOnyxEvent({ cadence: 'FREQ=MONTHLY;BYDAY=2SU', _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    core.applyVenueOverlapFlags([{ event: beerBlast, existingEvents: [] }, { event: club, existingEvents: [] }]);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(beerBlast._slotYield, undefined);
+  assert.equal(club._slotWins, undefined);
+  assert.ok(logs.some((line) => /🪑⚖️ SLOT: "BEER BLAST" \(weekly\) and "ONYX" \(monthly\) share a bar and a start on this run, and nothing says either is off that night — both stand/.test(line)));
+});
+
+test('slot rule: a night already on the calendar is never frozen by a yield — its own corrections are still proposed', () => {
+  const core = createCore();
+  const venue = { name: 'Eagle LA', siteRole: 'venue' };
+  const saved = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'merge', _existingEvent: { title: 'SUNDAY BEER BUST | NO COVER TILL 9PM' }, _parserConfig: GATHR });
+  const onyx = buildOnyxEvent({ _action: 'new', _parserConfig: venue });
+  const otherSunday = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-20T23:00:00.000Z'), endDate: new Date('2026-09-21T03:00:00.000Z'), _action: 'new', _parserConfig: venue });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    core.applyVenueOverlapFlags([{ event: saved, existingEvents: [] }, { event: onyx, existingEvents: [] }, { event: otherSunday, existingEvents: [] }]);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(saved._slotYield, undefined, 'the saved night keeps receiving its own corrections');
+  assert.equal(onyx._slotWins, undefined);
+  assert.ok(logs.some((line) => /🪑⚖️ SLOT: "SUNDAY BEER BUST" \(weekly\) shares its slot with "ONYX" \(one-off\) and is already saved — nothing is withheld/.test(line)));
+});
+
+test('stripCoverPartsFromTitle: a title with no price is returned as typed; emoji-typed and unseparated door prices go', () => {
+  const core = createCore();
+  // The separator trim is for the gap a removed part leaves: a name that
+  // ends in its own dash keeps it (whereto.party, 17 titles in 34 runs).
+  for (const kept of ['Gift -14th anniversary-', 'CLUB80\'s -look back on the 90\'s-', '日本語ラップナイト – J-RAP NITE –', 'Early Bird: $150', 'Studio 54', 'FREE POOL 🎱 BILLIARD BOYS', 'SUNDAY FUNDAY - FREE HOT DOGS', 'DADDY NEXT DOOR', 'NO COVER : SHIRTLESS PARTY', 'Bears 🐻 FREE']) {
+    assert.deepEqual(core.stripCoverPartsFromTitle(kept), { title: kept, cover: '' }, kept);
+  }
+  assert.deepEqual(core.stripCoverPartsFromTitle('🍺 BEER BLAST 🎧 MATTHEW J. 😊 NO COVER TILL 9PM 💰20 COVER AT 9PM'),
+    { title: '🍺 BEER BLAST 🎧 MATTHEW J.', cover: 'No cover till 9PM, 20 cover at 9PM' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('🎧 DJ STEVE CUNNINGHAM $10 CASH COVER'), { title: '🎧 DJ STEVE CUNNINGHAM', cover: '$10 cash' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON | CASH COVER'), { title: '🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON', cover: 'cash' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('$10 CASH COVER'), { title: '$10 CASH COVER', cover: '' }, 'never the last part standing');
+});
+
+// === Wave 2026-12-11d (city): one city per event from its place; venue comparisons stay in one city ===
+const W1211D_CITY_CITIES = {
+  nyc: { calendar: 'chunky-dad-nyc', timezone: 'America/New_York', patterns: ['new york', 'nyc', 'brooklyn', 'queens'], coordinates: { lat: 40.7831, lng: -73.9712 } },
+  seattle: { calendar: 'chunky-dad-seattle', timezone: 'America/Los_Angeles', patterns: ['seattle'], coordinates: { lat: 47.6062, lng: -122.3321 } },
+  la: { calendar: 'chunky-dad-la', timezone: 'America/Los_Angeles', patterns: ['los angeles', 'hollywood'], coordinates: { lat: 34.0522, lng: -118.2437 } },
+  'fort-lauderdale': { calendar: 'chunky-dad-fort-lauderdale', timezone: 'America/New_York', patterns: ['fort lauderdale', 'wilton manors'], coordinates: { lat: 26.1224, lng: -80.1373 } },
+  berlin: { calendar: 'chunky-dad-berlin', timezone: 'Europe/Berlin', patterns: ['berlin'], coordinates: { lat: 52.52, lng: 13.405 } }
+};
+const W1211D_CITY_BARS = {
+  seattle: [{ name: 'The Cuff Complex', address: '1533 13th Ave, Seattle, WA 98122', website: 'https://cuffcomplex.com', coordinates: { lat: 47.6150778, lng: -122.3157208 } }],
+  la: [{ name: 'Eagle LA', address: '4219 Santa Monica Blvd, Los Angeles, CA 90029', coordinates: { lat: 34.0912127, lng: -118.2840632 } }],
+  'fort-lauderdale': [{ name: 'Eagle', address: '2209 Wilton Dr, Wilton Manors, FL 33305', coordinates: { lat: 26.156486, lng: -80.138547 } }],
+  nyc: [{ name: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001', coordinates: { lat: 40.7519, lng: -74.0044 } }]
+};
+function w1211dCityCore() {
+  return new SharedCore(W1211D_CITY_CITIES, { eventSchema: EventSchema, bars: W1211D_CITY_BARS });
+}
+function w1211dCityQuiet(fn) {
+  const lines = [];
+  const log = console.log; const warn = console.warn;
+  console.log = (line) => { lines.push(String(line)); }; console.warn = () => {};
+  try { return { result: fn(), lines }; } finally { console.log = log; console.warn = warn; }
+}
+
+test('w1211d city: an address names a city only where it writes its town', () => {
+  const core = w1211dCityCore();
+  const read = (address) => { const hit = core.readAddressLocalityCity(address); return hit ? hit.city : null; };
+  assert.equal(read('BROOKLYN, NY'), 'nyc');
+  assert.equal(read('1533 13th Avenue Seattle, WA, 98122 United States'), 'seattle');
+  assert.equal(read('2209 WILTON DR, WILTON MANORS, FL, 33305'), 'fort-lauderdale');
+  assert.equal(read('Motzstraße 19, 10777 Berlin'), 'berlin');
+  assert.equal(read('Berlin, Germany'), 'berlin');
+  // A street, a wharf, a house number's street: not a town.
+  assert.equal(read('2027 at New York Street'), null);
+  assert.equal(read('Queens Wharf'), null);
+  assert.equal(read('123 Brooklyn Ave'), null);
+  // Another town of that name: a region the city's own curated bars never write.
+  assert.equal(read('Hollywood, FL'), null);
+  // Two cities named decide nothing.
+  assert.equal(read('Seattle, WA / Brooklyn, NY'), null);
+});
+
+test('w1211d city: place facts move a record filed by a default, and say so', () => {
+  const core = w1211dCityCore();
+  // Run 20261211-165919: the merged Cuff record — Seattle door, address and curated pin, filed under nyc.
+  const karaoke = { title: 'Mouth Wide Open Karaoke', bar: 'The Cuff Complex', address: '1533 13th Avenue Seattle, WA, 98122 United States', location: '47.6150778, -122.3157208', pinSource: 'curated', city: 'nyc', timezone: 'America/New_York', startDate: new Date('2026-12-17T02:00:00.000Z') };
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(karaoke));
+  assert.equal(result, 'moved');
+  assert.equal(karaoke.city, 'seattle');
+  assert.equal(karaoke._citySource, 'place-fact');
+  assert.equal(karaoke._cityMovedFrom, 'nyc');
+  assert.equal(karaoke.timezone, 'America/Los_Angeles');
+  assert.equal(karaoke.startDate.toISOString(), '2026-12-17T02:00:00.000Z', 'the instant is not guessed at');
+  assert.equal(lines.filter(line => line.startsWith('🧭 CITY:')).length, 1);
+  assert.match(lines[0], /filed under nyc .*the place decides: filed under seattle/);
+  // Settled once: a second pass says nothing.
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(karaoke)).result, '');
+
+  // No place fact: the source's city stands (a default fills what nothing states).
+  const bare = { title: 'Bear Night', bar: 'Somewhere New', city: 'nyc' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(bare)).result, '');
+  assert.equal(bare.city, 'nyc');
+  // A street line that only carries a city's word is no fact, and neither is a geocoder's pin.
+  const street = { title: 'New Year Celebration', bar: 'New York Street', address: '2027 at New York Street', location: '34.05, -118.24', pinSource: 'geocoded-exact', city: 'nyc' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(street)).result, '');
+  assert.equal(street.city, 'nyc');
+  // A geocoder that put the address in another town vetoes the address reading.
+  const vetoed = { title: 'Pool Party', address: '1 Main St, Seattle, WA', location: '28.35, -81.51', pinSource: 'geocoded-exact', city: 'la' };
+  assert.deepEqual(core.readCityPlaceFacts(vetoed), []);
+  // An unknown city is filled by a hard fact too.
+  const unknown = { title: 'Leather Night', bar: 'Eagle LA', address: '4219 Santa Monica Blvd', city: 'unknown' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(unknown)).result, 'moved');
+  assert.equal(unknown.city, 'la');
+});
+
+test('w1211d city: place facts that name two cities withhold the write and show both', () => {
+  const core = w1211dCityCore();
+  // The Cuff's door, and an address line that also says Brooklyn.
+  const torn = { title: 'Karaoke', bar: 'Cuff Complex', address: '1533 13th Ave, Brooklyn, NY', city: 'nyc', _action: 'new', _parserConfig: { name: 'x' } };
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(torn));
+  assert.equal(result, 'conflict');
+  assert.equal(torn.city, 'nyc', 'nobody picks');
+  assert.deepEqual(torn._cityConflictWithheld.facts.map(fact => `${fact.kind}:${fact.city}`), ['door:seattle', 'address:nyc']);
+  assert.match(lines[0], /^🧭 CITY: "Karaoke" is filed under nyc, and its place facts name seattle and nyc/);
+  assert.equal(SharedCore.filterEventsForExecution([torn]).length, 0);
+  assert.equal(SharedCore.filterEventsForExecution([torn], { offeringToOwner: true }).length, 0);
+  assert.deepEqual(core.getEventSanityFlags(torn).filter(flag => flag.code === 'city-conflict').length, 1, 'both readings ride on the flag');
+  assert.match(SharedCore.describeExecutionDisposition(torn), /^WITHHELD \(its place names two cities — seattle: .*; nyc: /);
+  // The stamp is recomputed: facts that agree again clear it.
+  torn.address = '1533 13th Ave, Seattle, WA';
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(torn)).result, 'moved');
+  assert.equal(torn._cityConflictWithheld, undefined);
+  assert.equal(SharedCore.filterEventsForExecution([torn]).length, 1);
+});
+
+test('w1211d city: a venue comparison never reaches across two cities', () => {
+  const core = w1211dCityCore();
+  const night = (overrides) => ({ startDate: new Date('2026-12-13T02:00:00.000Z'), endDate: new Date('2026-12-13T07:00:00.000Z'), ...overrides });
+  const lauderdale = night({ title: 'DADDY POP', bar: 'Eagle', city: 'fort-lauderdale', location: '26.156486, -80.138547', timezone: 'America/New_York' });
+  const losAngeles = night({ title: 'MEAT RACK', bar: 'Eagle LA', city: 'la', location: '34.0912127, -118.2840632', timezone: 'America/Los_Angeles', startDate: new Date('2026-12-13T04:00:00.000Z'), endDate: new Date('2026-12-13T10:00:00.000Z') });
+  const sameBar = night({ title: 'ONYX Bar Night', bar: 'Eagle', city: 'fort-lauderdale', location: '26.156486, -80.138547', timezone: 'America/New_York' });
+  const shape = (event) => core.buildIdentityComparisonShape(event);
+  assert.equal(core.isSameVenueScope(lauderdale, losAngeles), false);
+  assert.equal(core.areIdentityPlacesSimilar(shape(lauderdale), shape(losAngeles)), false, '"eagle" inside "eaglela" is not one bar across two cities');
+  assert.equal(w1211dCityQuiet(() => core.getVenueOverlapFinding(lauderdale, losAngeles)).result, null);
+  assert.equal(core.getCrossSourceVenueIdentity({ ...lauderdale }, { ...losAngeles, bar: 'Eagle' }), null);
+  // One city: everything as before.
+  assert.equal(core.areIdentityPlacesSimilar(shape(lauderdale), shape(sameBar)), true);
+  assert.ok(w1211dCityQuiet(() => core.getVenueOverlapFinding(lauderdale, sameBar)).result);
+  assert.equal(core.getCrossSourceVenueIdentity(lauderdale, sameBar), 'bar');
+  // No pins: two city labels are still two places; a side with no city says nothing.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', city: 'fort-lauderdale' }), shape({ title: 'b', bar: 'Eagle LA', city: 'la' })), false);
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', city: 'fort-lauderdale' }), shape({ title: 'b', bar: 'Eagle' })), true);
+  // One door under two city labels (a mis-filed copy) is still one place.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'The Cuff Complex', city: 'nyc', location: '47.6150778, -122.3157208' }), shape({ title: 'b', bar: 'The Cuff Complex', city: 'seattle', location: '47.6151, -122.3157' })), true);
+  // Two pins a city apart are two places even when one side has no city.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', location: '26.156486, -80.138547' }), shape({ title: 'b', bar: 'Eagle', city: 'la', location: '34.0912127, -118.2840632' })), false);
+});
+
+test('w1211d city: a city label the model read is not a place — the venue on its own site is', () => {
+  const core = w1211dCityCore();
+  // e2e 2026-12-11: cuffcomplex.com's listing row came back "san diego"; the venue's own record of the night is in Seattle.
+  const listingRow = { title: 'Roar Presents: Timber', bar: 'The Cuff Complex', city: 'san-diego', website: 'https://cuffcomplex.com/events/roar-presents-timber', _sourcePageUrl: 'https://cuffcomplex.com/events?category=Held+at+Cuff+Complex' };
+  const ownRecord = { title: 'Roar Presents: Timber', bar: 'The Cuff Complex', city: 'seattle', address: '1533 13th Avenue Seattle, WA, 98122 United States', location: '47.6150778, -122.3157208', pinSource: 'curated' };
+  assert.deepEqual(core.readCityPlaceFacts(listingRow).map(fact => `${fact.kind}:${fact.city}`), ['venue-site:seattle']);
+  const shape = (event) => core.buildIdentityComparisonShape(event);
+  assert.equal(core.areIdentityPlacesSimilar(shape(listingRow), shape(ownRecord)), true, 'the two records of one night still meet');
+  // An aggregator's copy with the same wrong label and no site of its own: the full curated name still answers.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'Timber', bar: 'The Cuff Complex', city: 'la' }), shape(ownRecord)), true);
+  // A row whose own facts name two cities answers for neither, and still meets the venue's record.
+  const torn = { title: 'Roar Presents: Timber', bar: 'Cuff Complex', address: 'BROOKLYN, NY', city: 'nyc', website: 'https://cuffcomplex.com/events/roar-presents-timber' };
+  assert.equal(core.getVenueScopeCity(torn), '');
+  assert.equal(core.isSameVenueScope(shape(torn), shape(ownRecord)), true);
+  // A family stem answers for nobody: the label stands.
+  assert.equal(core.getVenueScopeCity({ title: 'x', bar: 'Eagle', city: 'la' }), 'la');
+  // Filed where the venue is, once settled; a city that is no configured city is left to its own gate.
+  const { result } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(listingRow));
+  assert.equal(result, '', '"san-diego" is not a configured city in this fixture: not a default to overrule');
+  const filedNyc = { ...listingRow, city: 'nyc', timezone: 'America/New_York' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(filedNyc)).result, 'moved');
+  assert.equal(filedNyc.city, 'seattle');
+  assert.equal(filedNyc.timezone, 'America/Los_Angeles');
+  // The venue's name on somebody else's site is no venue-site fact.
+  assert.deepEqual(core.readCityPlaceFacts({ title: 'x', bar: 'The Cuff Complex', city: 'nyc', website: 'https://thebearcalendar.example/e/1' }), []);
 });

@@ -9,6 +9,13 @@ const AURORA_CARD_ICONS = {
     pin: [
         'M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10zm0-7a3 3 0 1 1 0-6 3 3 0 0 1 0 6z'
     ],
+    // Bootstrap Icons "info-circle": the venue row of an event whose venue is
+    // a NOTE ("Check instagram for this week's location."), where a map pin
+    // would promise a place.
+    note: [
+        'M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z',
+        'm8.93 6.588-2.29.287-.082.38.45.083c.294.07.352.176.288.469l-.738 3.468c-.194.897.105 1.319.808 1.319.545 0 1.178-.252 1.465-.598l.088-.416c-.2.176-.492.246-.686.246-.275 0-.375-.193-.304-.533L8.93 6.588zM9 4.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0z'
+    ],
     // Bootstrap Icons "ticket-perforated", replacing "currency-dollar".
     //
     // The dollar sign was wrong three different ways across the real data: it
@@ -101,6 +108,22 @@ function advanceFlyerImage(img) {
     img.src = next.u;
 }
 
+// A card's icon tile failed to load. A card that has a flyer simply loses the
+// tile (its picture is the flyer); a card with no picture at all keeps the
+// tile as the neutral letter chip, so it is never left with nothing.
+function cardIconFailed(img) {
+    const tile = img && img.parentNode;
+    if (!tile || typeof tile.getAttribute !== 'function') return;
+    const letter = tile.getAttribute('data-letter');
+    if (!letter) {
+        tile.remove();
+        return;
+    }
+    tile.classList.add('ec-fav-blank');
+    tile.removeAttribute('style');
+    tile.textContent = letter;
+}
+
 // Dynamic Google Calendar Loader - Supports multiple cities and calendars
 class DynamicCalendarLoader extends CalendarCore {
     constructor() {
@@ -166,6 +189,12 @@ class DynamicCalendarLoader extends CalendarCore {
         // then by event slug. Populated lazily; see loadEventColors().
         this.eventColorsByCity = new Map();
         this.eventColorsRequests = new Map();
+        // Curated bars per city (data/bars/<city>.json), for venue labels and
+        // the bar's icon and colours as a fallback: see loadCityBars.
+        this.cityBarsByCity = new Map();
+        this.cityBarsRequests = new Map();
+        this.venueInfoCache = new WeakMap();
+        this.venueLogged = new Set();
         
         // Set up window resize listener to clear measurement cache
         this.setupResizeListener();
@@ -1507,11 +1536,46 @@ class DynamicCalendarLoader extends CalendarCore {
         return faviconUrl || null;
     }
 
+    // The curated bar's own icon (its website's favicon, the same local file
+    // the bar's colours were extracted from), or null: no curated bar, no
+    // website, or a website that is a ticketing platform or a picture.
+    getBarFaviconUrl(bar) {
+        const utils = window.FilenameUtils;
+        if (!bar || !utils || typeof bar.website !== 'string' || !bar.website.trim()) return null;
+        let url = bar.website.trim();
+        if (!url.startsWith('http://') && !url.startsWith('https://')) {
+            url = 'https://' + url;
+        }
+        if (utils.isPlatformFaviconUrl && utils.isPlatformFaviconUrl(url)) return null;
+        if (utils.isImageUrl && utils.isImageUrl(url)) return null;
+        return utils.convertWebsiteUrlToFaviconPath(url, '/img/favicons') || null;
+    }
+
+    // THE ICON OF AN EVENT, in order: its own (getEventFaviconUrl), then the
+    // icon of the curated bar it is held at. { url, from: 'event' | 'bar' },
+    // or null when neither exists (the card then shows its flyer alone, or
+    // the neutral letter chip; the map its text marker). Everything that
+    // draws an event's icon asks here: the card tile, the map marker, the
+    // sheet's map twin and the pill chip.
+    getEventIcon(event) {
+        let own = null;
+        try {
+            own = this.getEventFaviconUrl(event);
+        } catch (error) {
+            own = null;
+        }
+        if (own) return { url: own, from: 'event' };
+        const venue = this.getVenueInfo(event);
+        const barUrl = venue.bar ? this.getBarFaviconUrl(venue.bar) : null;
+        return barUrl ? { url: barUrl, from: 'bar', bar: venue.bar } : null;
+    }
+
     // Small inline favicon chip for event rows; empty string when no favicon is available
     generateFaviconChipHtml(event) {
         let faviconUrl = null;
         try {
-            faviconUrl = this.getEventFaviconUrl(event);
+            const icon = this.getEventIcon(event);
+            faviconUrl = icon ? icon.url : null;
         } catch (error) {
             return '';
         }
@@ -1523,7 +1587,9 @@ class DynamicCalendarLoader extends CalendarCore {
 
     // Create marker icon with favicon or three letters
     createMarkerIcon(event) {
-        if (event.favicon || event.website) {
+        const markerIcon = this.getEventIcon(event);
+        // A test event keeps its live favicon lookup even with no local icon.
+        if (markerIcon || (event.isTestEvent && (event.favicon || event.website))) {
             try {
                 logger.debug('MAP', 'Creating favicon marker', {
                     eventName: event.name,
@@ -1532,7 +1598,7 @@ class DynamicCalendarLoader extends CalendarCore {
                     dataSource: this.dataSource
                 });
                 
-                const faviconUrl = this.getEventFaviconUrl(event);
+                const faviconUrl = markerIcon ? markerIcon.url : this.getEventFaviconUrl(event);
 
                 let fallbackFaviconUrl = '';
 
@@ -3134,7 +3200,19 @@ class DynamicCalendarLoader extends CalendarCore {
             }
             return null;
         }
-        return this.deriveAuroraColors(bySlug.get(event.slug));
+        // No colours of its own on record (a brand-new event, or one with no
+        // usable artwork): it wears its curated bar's colours rather than the
+        // stock gradient.
+        const own = this.deriveAuroraColors(bySlug.get(event.slug));
+        if (own) return own;
+        const bar = this.getVenueInfo(event).bar;
+        if (!bar || (!bar.faviconBg && typeof bar.palette !== 'string')) return null;
+        return this.deriveAuroraColors({
+            bg: bar.faviconBg,
+            fg: bar.faviconFg || bar.faviconBg,
+            palette: bar.palette,
+            accent: bar.accent
+        });
     }
 
 
@@ -3150,7 +3228,97 @@ class DynamicCalendarLoader extends CalendarCore {
         const bySlug = this.currentCity ? this.eventColorsByCity.get(this.currentCity) : null;
         const colors = bySlug ? bySlug.get(event.slug) : null;
         const plate = colors && colors.faviconPlate;
-        return plate && this.parseHexColor(plate) ? plate : null;
+        if (plate && this.parseHexColor(plate)) return plate;
+        // The tile is showing the curated bar's icon: the plate is the bar's.
+        const icon = this.getEventIcon(event);
+        const barPlate = icon && icon.from === 'bar' && icon.bar ? icon.bar.faviconPlate : null;
+        return barPlate && this.parseHexColor(barPlate) ? barPlate : null;
+    }
+
+    // ---------- curated bars: venue labels, and the bar's icon as a fallback ----------
+
+    // data/bars/<city>.json, once per city. The site's own published file
+    // (the service worker's `data` rule keeps a copy), read so that a venue
+    // can be shown under its curated name and an event with no icon of its
+    // own can borrow its bar's. A missing or broken file is an empty list:
+    // every label then shows as written, exactly as before this existed.
+    loadCityBars(city) {
+        if (!city) return Promise.resolve([]);
+        if (this.cityBarsByCity.has(city)) {
+            return Promise.resolve(this.cityBarsByCity.get(city));
+        }
+        if (this.cityBarsRequests.has(city)) {
+            return this.cityBarsRequests.get(city);
+        }
+        const request = fetch(`/data/bars/${encodeURIComponent(city)}.json`)
+            .then(response => (response.ok ? response.json() : []))
+            .then(entries => {
+                const bars = (Array.isArray(entries) ? entries : [])
+                    .filter(bar => bar && typeof bar.name === 'string' && bar.name.trim());
+                this.cityBarsByCity.set(city, bars);
+                logger.debug('CALENDAR', 'Loaded curated bars', { city, count: bars.length });
+                return bars;
+            })
+            .catch(error => {
+                logger.debug('CALENDAR', 'No curated bars available', { city, error: error.message });
+                this.cityBarsByCity.set(city, []);
+                return this.cityBarsByCity.get(city);
+            })
+            .finally(() => {
+                this.cityBarsRequests.delete(city);
+            });
+        this.cityBarsRequests.set(city, request);
+        return request;
+    }
+
+    // What this event's venue slot is (CalendarCore.describeVenue): a curated
+    // bar under its curated name, a note, or a place as written. Asked by
+    // everything that labels a venue; remembered per event for the bars list
+    // it was answered with, so a list that arrives late is still picked up.
+    //
+    // Called through a guard, like getTimeZoneLabel: js/** is served with a
+    // cache TTL and describeVenue is NEW to calendar-core, so a returning
+    // visitor can hold yesterday's core beside today's loader. They then get
+    // yesterday's labels (the venue as written), never a dead list.
+    getVenueInfo(event) {
+        if (typeof this.describeVenue !== 'function') {
+            const raw = event && typeof event.bar === 'string' ? event.bar.trim() : '';
+            const lat = Number(event && event.coordinates && event.coordinates.lat);
+            const lng = Number(event && event.coordinates && event.coordinates.lng);
+            const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0;
+            const label = raw || (hasCoordinates ? 'Location' : '');
+            return { kind: label ? 'place' : 'none', label, raw, bar: null, hasCoordinates, key: '' };
+        }
+        const bars = (this.currentCity && this.cityBarsByCity.get(this.currentCity)) || null;
+        if (!event || typeof event !== 'object') return this.describeVenue(event, bars, this.currentCity, this.currentCityConfig);
+        const known = this.venueInfoCache.get(event);
+        if (known && known.bars === bars && known.raw === event.bar) return known.info;
+        const info = this.describeVenue(event, bars, this.currentCity, this.currentCityConfig);
+        this.venueInfoCache.set(event, { bars, raw: event.bar, info });
+        const logKey = `${this.currentCity}|${info.kind}|${info.raw}`;
+        if (!this.venueLogged.has(logKey)) {
+            this.venueLogged.add(logKey);
+            if (info.kind === 'bar' && info.label !== info.raw) {
+                logger.info('CALENDAR', `🍻 VENUE: "${info.raw}" is ${this.currentCity}'s curated "${info.label}", shown under the curated name`);
+            } else if (info.kind === 'note') {
+                logger.info('CALENDAR', `📝 VENUE NOTE: "${info.raw}" has no pin, is no curated bar and reads as a sentence, shown as a note and not as a place`);
+            }
+        }
+        return info;
+    }
+
+    // "<name> at <venue> - <time>" for a pill's tooltip. A note is not a
+    // place, so it follows the name as its own clause instead of "at".
+    pillTooltip(event) {
+        const venue = this.getVenueInfo(event);
+        const where = venue.kind === 'note' ? ` (${venue.label})` : ` at ${venue.label || 'Location'}`;
+        return this.escapeCardText(`${event.name}${where}${event.time ? ' - ' + event.time : ''}`);
+    }
+
+    // The venue NAME of an event, '' when its venue is a note or missing.
+    venueNameForDisplay(event) {
+        const venue = this.getVenueInfo(event);
+        return venue.kind === 'note' || !event.bar ? '' : venue.label;
     }
 
     // Repaint map markers that were built before the colour file arrived.
@@ -3176,7 +3344,13 @@ class DynamicCalendarLoader extends CalendarCore {
             if (plate && this.parseHexColor(plate)) {
                 card.style.setProperty('--fav-plate', plate);
             }
-            const aurora = this.deriveAuroraColors(colors);
+            let aurora = this.deriveAuroraColors(colors);
+            if (!aurora) {
+                // No colours of its own: its curated bar's, as at render time.
+                const slug = card.getAttribute('data-event-slug');
+                const event = (this.allEvents || []).find(candidate => candidate && candidate.slug === slug);
+                aurora = event ? this.getAuroraColorsForEvent(event) : null;
+            }
             if (!aurora) return;
             card.style.setProperty('--c1', aurora.c1);
             card.style.setProperty('--c2', aurora.c2);
@@ -3218,16 +3392,22 @@ class DynamicCalendarLoader extends CalendarCore {
         }
     }
 
-    generateAuroraFaviconHtml(event) {
-        let faviconUrl = null;
-        try {
-            faviconUrl = this.getEventFaviconUrl(event);
-        } catch (error) {
-            return '';
+    //
+    // WHAT A CARD SHOWS FOR A PICTURE, in order: the event's own flyer and
+    // icon; the icon of the curated bar it is held at (getEventIcon); and,
+    // for a card with no flyer and no icon at all, a letter chip in the
+    // card's own tint. The chip is one title line tall, so a text-only card
+    // is exactly as tall with it as without. `hasFlyer` says the card already
+    // has a picture and needs no chip.
+    generateAuroraFaviconHtml(event, hasFlyer = true) {
+        const icon = this.getEventIcon(event);
+        const src = icon ? this.safeCardUrl(icon.url) : '';
+        const letterMatch = hasFlyer ? null : String(event.name || '').match(/[\p{L}\p{N}]/u);
+        const letter = letterMatch ? this.escapeCardText(letterMatch[0].toUpperCase()) : '';
+        if (!src) {
+            return letter ? `<span class="ec-fav ec-fav-blank" aria-hidden="true">${letter}</span>` : '';
         }
-        if (!faviconUrl) return '';
-        const src = this.safeCardUrl(faviconUrl);
-        if (!src) return '';
+        const letterAttr = letter ? ` data-letter="${letter}"` : '';
         // The tile is a FIXED white plate with the artwork contained inside —
         // identical to the map markers (see --favicon-plate-* in styles.css).
         // Deriving the plate per brand failed: Animal's red-on-red favicon
@@ -3238,18 +3418,27 @@ class DynamicCalendarLoader extends CalendarCore {
         // scrolled rail — on the 46-card timeline only 8 of 45 had loaded,
         // so swiping showed favicon-less cards popping their icons in late.
         // Flyers stay lazy; they are the heavy assets.
-        return `<span class="ec-fav"><img src="${src}" alt="" loading="eager" decoding="async" onerror="this.parentNode.remove()"></span>`;
+        return `<span class="ec-fav"${letterAttr}><img src="${src}" alt="" loading="eager" decoding="async" onerror="window.chunkyCardIconFailed ? window.chunkyCardIconFailed(this) : this.parentNode.remove()"></span>`;
     }
 
     // Venue row. Mirrors generateLocationHtml's data choices (coordinates →
     // showOnMap link, otherwise the plain bar name) without the label/value markup.
+    //
+    // The label comes from getVenueInfo: a curated bar reads under its curated
+    // name however the event spells it, and a venue that is a NOTE rather
+    // than a place gets the note glyph instead of the map pin and never a
+    // link (ec-venue-note).
     generateAuroraVenueRow(event, trailing = '') {
         const lat = Number(event.coordinates?.lat);
         const lng = Number(event.coordinates?.lng);
-        const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0;
-        const venue = event.bar || (hasCoordinates ? 'Location' : '');
+        const venueInfo = this.getVenueInfo(event);
+        const hasCoordinates = venueInfo.hasCoordinates;
+        const venue = venueInfo.label;
         if (!venue) return '';
         const label = this.escapeCardText(venue);
+        if (venueInfo.kind === 'note') {
+            return `<div class="ec-row ec-venue ec-venue-note">${this.cardIconSvg('note')}<span class="ec-row-text">${label}${trailing}</span></div>`;
+        }
         // The venue name opens Google Maps.
         //
         // It used to call showOnMap(), which panned the map already sitting on
@@ -3382,8 +3571,6 @@ class DynamicCalendarLoader extends CalendarCore {
         const badges = recurringBadge || dateBadge || orphanDistance || tagBadges ?
             `<span class="ec-badges">${recurringBadge}${dateBadge}${orphanDistance}${tagBadges}</span>` : '';
 
-        const faviconHtml = this.generateAuroraFaviconHtml(event);
-
         // The flyer is part of the card now (natural aspect ratio, never cropped).
         // Entity-escape for the attribute (NOT encodeURI — many image URLs are already
         // percent-encoded and encodeURI would double-encode them); getAttribute decodes
@@ -3408,6 +3595,8 @@ class DynamicCalendarLoader extends CalendarCore {
             ? ` data-flyer-fallbacks="${this.escapeCardText(JSON.stringify(flyerFallbacks))}"` : '';
         const flyerHtml = flyerUrl ?
             `<div class="event-flyer" data-flyer-url="${flyerUrl}"${flyerOrientationAttr}${flyerFallbackAttr}><img src="${flyerUrl}" alt="" loading="lazy" decoding="async" onerror="window.chunkyAdvanceFlyer ? window.chunkyAdvanceFlyer(this) : this.parentNode.remove()"></div>` : '';
+
+        const faviconHtml = this.generateAuroraFaviconHtml(event, !!flyerUrl);
 
         const aurora = this.getAuroraColorsForEvent(event);
         const plate = this.getFaviconPlateForEvent(event);
@@ -3450,7 +3639,7 @@ class DynamicCalendarLoader extends CalendarCore {
                     ${teaHtml}
                     <div class="event-links">
                         ${linksHtml}
-                        <button class="share-event-btn icon-only" data-event-slug="${slug}" data-event-name="${this.escapeCardText(event.name)}" data-event-venue="${this.escapeCardText(event.bar || '')}" data-event-time="${this.escapeCardText(shareTime)}" title="Share this event" aria-label="Share this event">
+                        <button class="share-event-btn icon-only" data-event-slug="${slug}" data-event-name="${this.escapeCardText(event.name)}" data-event-venue="${this.escapeCardText(this.venueNameForDisplay(event))}" data-event-time="${this.escapeCardText(shareTime)}" title="Share this event" aria-label="Share this event">
                             <span class="share-icon" aria-hidden="true"><i class="bi bi-box-arrow-up"></i></span>
                         </button>
                     </div>
@@ -4216,10 +4405,10 @@ class DynamicCalendarLoader extends CalendarCore {
                     }
 
                     return `
-                        <div class="event-item${flowClass}" data-event-slug="${event.slug}" title="${event.name} at ${event.bar || 'Location'}${event.time ? ' - ' + event.time : ''}">
+                        <div class="event-item${flowClass}" data-event-slug="${event.slug}" title="${this.pillTooltip(event)}">
                             ${showTitle ? this.generateEventNameElements(event, hideEvents) : `<div style="visibility: hidden;">${this.generateEventNameElements(event, hideEvents)}</div>`}
                             ${mobileTime ? `<div class="event-time">${mobileTime}</div>` : ''}
-                            <div class="event-venue">${this.generateFaviconChipHtml(event)}${event.bar || ''}</div>
+                            <div class="event-venue">${this.generateFaviconChipHtml(event)}${this.escapeCardText(this.venueNameForDisplay(event))}</div>
                         </div>
                     `;
                 }).join('')
@@ -4419,10 +4608,10 @@ class DynamicCalendarLoader extends CalendarCore {
                     }
                     
                     return `
-                        <div class="event-item${flowClass}" data-event-slug="${event.slug}" title="${event.name} at ${event.bar || 'Location'}${event.time ? ' - ' + event.time : ''}">
+                        <div class="event-item${flowClass}" data-event-slug="${event.slug}" title="${this.pillTooltip(event)}">
                             ${showTitle ? this.generateEventNameElements(event, hideEvents) : `<div style="visibility: hidden;">${this.generateEventNameElements(event, hideEvents)}</div>`}
                             ${mobileTime ? `<div class="event-time">${mobileTime}</div>` : ''}
-                            <div class="event-venue">${event.bar || ''}</div>
+                            <div class="event-venue">${this.escapeCardText(this.venueNameForDisplay(event))}</div>
                         </div>
                     `;
                 }).join('') + (additionalEventsCount > 0 ? `<div class="more-events">+${additionalEventsCount}</div>` : '')
@@ -5077,6 +5266,7 @@ class DynamicCalendarLoader extends CalendarCore {
             idx = Math.max(0, Math.min(this.stripDayCount - 7, idx));
             const dayW = grid.scrollWidth / this.stripDayCount;
             grid.scrollLeft = Math.round(idx * dayW);
+            this.gridPlacedAt = { top: grid.scrollTop, left: grid.scrollLeft };
             return;
         }
         const gr = grid.getBoundingClientRect();
@@ -5086,6 +5276,7 @@ class DynamicCalendarLoader extends CalendarCore {
             const c = grid.querySelector(`.calendar-day[data-date="${anchor.dateKey}"]`);
             if (c) {
                 grid.scrollTop += (c.getBoundingClientRect().top - gr.top) - anchor.offset;
+                this.gridPlacedAt = { top: grid.scrollTop, left: grid.scrollLeft };
                 return;
             }
         }
@@ -5099,6 +5290,7 @@ class DynamicCalendarLoader extends CalendarCore {
         // lives INSIDE the month cells now (day-header top offset), so no
         // sliver of the previous week peeks above the placed row
         if (cell) grid.scrollTop += cell.getBoundingClientRect().top - gr.top - stickyH;
+        this.gridPlacedAt = { top: grid.scrollTop, left: grid.scrollLeft };
     }
 
     // One-time (the .calendar-grid element survives every innerHTML swap):
@@ -5116,6 +5308,25 @@ class DynamicCalendarLoader extends CalendarCore {
         };
         grid.addEventListener('scroll', () => {
             if (performance.now() < this.suppressGridScrollUntil) return;
+            // A grid still sitting exactly where positionGridStrip put it has
+            // not been scrolled by anyone. The scroll event of that placement
+            // is delivered on a later frame, and on a busy first load later
+            // than the 250 ms window above: the settle then ran against the
+            // still-empty month strip, counted next month's cells as the
+            // majority, and a /<city>/?view=month link opened a month ahead
+            // (measured 2026-12-11: placement at 168 ms, its event at 590 ms,
+            // "12/2026" became "1/2027" in 5 loads of 6).
+            const placed = this.gridPlacedAt;
+            if (placed && Math.abs(grid.scrollTop - placed.top) < 1 && Math.abs(grid.scrollLeft - placed.left) < 1) {
+                if (!this.gridPlacedLogged) {
+                    this.gridPlacedLogged = true;
+                    logger.info('CALENDAR', '🧭 GRID: the scroll event of the page\'s own placement arrived late, not treated as a swipe');
+                }
+                return;
+            }
+            // Moved: the placement is spent. Scrolling back onto the very
+            // same pixel later is a real scroll and settles like any other.
+            this.gridPlacedAt = null;
             schedule();
         }, { passive: true });
         grid.addEventListener('touchstart', () => { this.gridTouchActive = true; }, { passive: true });
@@ -6318,7 +6529,12 @@ class DynamicCalendarLoader extends CalendarCore {
         logger.info('CALENDAR', '🔍 RENDER: Step 3: Loading real calendar data');
         
         try {
+            // The curated bars ride along with the calendar (same origin, a
+            // few KB) so the first render already knows them. Never longer
+            // than a moment: a slow or missing file means labels as written.
+            const barsReady = this.loadCityBars(this.currentCity);
             const data = await this.loadCalendarData(this.currentCity);
+            await Promise.race([barsReady, new Promise(resolve => setTimeout(resolve, 1500))]);
             
             logger.debug('CALENDAR', '🔍 RENDER: Calendar data loaded, checking structure', {
                 dataExists: !!data,
@@ -7103,4 +7319,5 @@ if (typeof window !== 'undefined') {
     // Referenced from the flyer <img>'s inline onerror, which fires for cards
     // that were never selected (so it cannot rely on ensureFlyerLoaded).
     window.chunkyAdvanceFlyer = advanceFlyerImage;
+    window.chunkyCardIconFailed = cardIconFailed;
 }

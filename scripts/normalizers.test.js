@@ -5222,3 +5222,129 @@ test('BarDataNormalizer: inside its city a bare bar name takes the one curated b
   assert.equal(twoEagles.address, undefined);
   assert.equal(twoEagles.location, undefined);
 });
+
+// ---------------------------------------------------------------------------
+// A listed door names the bar of an event that names no venue (wave 2026-12-11d, lodge)
+// ---------------------------------------------------------------------------
+
+const W1211D_LODGE_BAR = { name: 'Lodge NY', city: 'nyc', address: '232 W 37th St, 2nd Fl, New York, NY 10018', coordinates: '40.753245138561, -73.990228725596', website: 'https://lodgeny.com' };
+
+function w1211dLodgeCore(extraBars = []) {
+  return new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] } },
+    { eventSchema: EventSchema, bars: { nyc: [{ name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.7517, -74.0046' }, W1211D_LODGE_BAR, ...extraBars] } });
+}
+
+function w1211dLodgeQuiet(fn) {
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  try { return { result: fn(), logs }; } finally { console.log = original; }
+}
+
+test('BarDataNormalizer: an event that names no venue, at the door of exactly one listed bar, takes that bar\'s name and keeps its own address', () => {
+  const normalizer = new BarDataNormalizer(w1211dLodgeCore());
+  const pin = '40.753245138561, -73.990228725596';
+  for (const address of ['232 W 37th St 2nd fl, New York, NY 10018, USA', '232 W 37th St, 2nd Fl, New York, NY, USA', '232 W 37th St, 2nd Fl, New York, NY 10019, USA']) {
+    const event = { title: 'The Bear Party', city: 'nyc', address, location: pin, pinSource: 'geocoded-exact' };
+    const { logs } = w1211dLodgeQuiet(() => normalizer.normalize(event));
+    assert.equal(event.bar, 'Lodge NY', address);
+    assert.equal(event.address, address, 'the event keeps the address its source stated');
+    assert.equal(event.location, pin);
+    assert.ok(logs.some(line => line.startsWith('🚪 BarDataNormalizer: "The Bear Party" names no venue')), JSON.stringify(logs));
+  }
+  // A mistyped ZIP is settled by the pin only: without one, two ZIPs that disagree are two places.
+  const noPin = { title: 'The Bear Party', city: 'nyc', address: '232 W 37th St, 2nd Fl, New York, NY 10019, USA' };
+  normalizer.normalize(noPin);
+  assert.equal(noPin.bar, undefined);
+  // Another door, another floor, a neighbourhood: left as they are.
+  for (const address of ['457 W 56th St 2nd fl, New York, NY 10019, USA', '232 W 37th St, 5th Fl, New York, NY 10018', '234 W 37th St, New York, NY 10018', 'Garment District, New York, NY, USA']) {
+    const event = { title: 'Blow Buddies NYC', city: 'nyc', address, location: '40.7675, -73.9884' };
+    normalizer.normalize(event);
+    assert.equal(event.bar, undefined, address);
+    assert.equal(event.address, address);
+  }
+  // A pin a few metres off the listed pin, under another house number, names nothing
+  // (the byte-identical pin is the old exact-pin rung's business, not this one's).
+  const nextDoor = { title: 'Loft Party', city: 'nyc', address: '230 W 37th St, New York, NY 10018', location: '40.753290, -73.990150' };
+  normalizer.normalize(nextDoor);
+  assert.equal(nextDoor.bar, undefined);
+});
+
+test('BarDataNormalizer: two listed bars behind one door name nothing, and a title carrying a bar\'s name at another street door is not that bar', () => {
+  const shared = new BarDataNormalizer(w1211dLodgeCore([{ name: 'The Loft Upstairs', city: 'nyc', address: '232 W 37th St, New York, NY 10018' }]));
+  const event = { title: 'The Bear Party', city: 'nyc', address: '232 W 37th St 2nd fl, New York, NY 10018, USA' };
+  const { logs } = w1211dLodgeQuiet(() => shared.normalize(event));
+  assert.equal(event.bar, undefined);
+  assert.ok(logs.some(line => line.includes('is the door of 2 listed bars') && line.includes('none is picked')), JSON.stringify(logs));
+
+  const normalizer = new BarDataNormalizer(w1211dLodgeCore());
+  const elsewhere = { title: 'Lodge NY: Blow Buddies NYC', city: 'nyc', address: '457 W 56th St 2nd fl, New York, NY 10019, USA' };
+  const said = w1211dLodgeQuiet(() => normalizer.normalize(elsewhere)).logs;
+  assert.equal(elsewhere.bar, undefined, 'the brand in the title is the host, the stated door is another place');
+  assert.equal(elsewhere.address, '457 W 56th St 2nd fl, New York, NY 10019, USA');
+  assert.ok(said.some(line => line.includes('is another street door than')), JSON.stringify(said));
+  // The same title at the listed door, or with no address at all, is still the bar (the old title rung).
+  const home = { title: 'Lodge NY: The Bear Party', city: 'nyc', address: '232 W 37th St 2nd fl, New York, NY 10018, USA' };
+  normalizer.normalize(home);
+  assert.equal(home.bar, 'Lodge NY');
+  const bare = { title: 'Lodge NY: The Bear Party', city: 'nyc' };
+  normalizer.normalize(bare);
+  assert.equal(bare.bar, 'Lodge NY');
+  const district = { title: 'Lodge NY: The Fuck Stop', city: 'nyc', address: 'Garment District, New York, NY, USA' };
+  normalizer.normalize(district);
+  assert.equal(district.bar, 'Lodge NY', 'a neighbourhood states no door and contradicts nothing');
+});
+
+test('LocationNormalizer: the venue-site fill accepts the listed door however its floor and city tail are typed, and still refuses another door', () => {
+  const normalizer = new LocationNormalizer(w1211dLodgeCore());
+  const same = { title: 'The Bear Party', city: 'nyc', website: 'https://lodgeny.com', address: '232 W 37th St, 2nd Fl, New York, NY, USA', location: '40.7532, -73.9902' };
+  assert.equal(w1211dLodgeQuiet(() => normalizer.fillVenueFromSiteIdentityInResolvedCity(same, 'nyc')).result, true);
+  assert.equal(same.bar, 'Lodge NY');
+  assert.equal(same.address, '232 W 37th St, 2nd Fl, New York, NY, USA');
+  const other = { title: 'Squeeze', city: 'nyc', website: 'https://lodgeny.com', address: '457 W 56th St 2nd fl, New York, NY 10019, USA' };
+  assert.equal(w1211dLodgeQuiet(() => normalizer.fillVenueFromSiteIdentityInResolvedCity(other, 'nyc')).result, false);
+  assert.equal(other.bar, undefined);
+});
+
+// === Wave 2026-12-11d (city): a name word never outranks the listing page's own place ===
+function w1211dCityNormalizer() {
+  const core = new SharedCore({
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc', 'brooklyn', 'queens'] },
+    brisbane: { timezone: 'Australia/Brisbane', patterns: ['brisbane'] }
+  }, { eventSchema: EventSchema, bars: { nyc: [{ name: 'Queens Tavern', address: '12 Jackson Ave, Queens, NY 11101' }] } });
+  return new LocationNormalizer(core);
+}
+
+test('w1211d city: a row read from a city page is not filed by a word of its title, venue or street line', () => {
+  const normalizer = w1211dCityNormalizer();
+  const start = '2030-12-19T09:00:00.000Z';
+  // Run 20261211-165919, whereto.party: "Queens Wharf" on the Brisbane page.
+  const wharf = { title: 'Emo Afloat | Summer Edition', bar: 'Queens Wharf', startDate: start, _sourcePageUrl: 'https://whereto.party/in/brisbane' };
+  const wharfLines = captureConsoleLog(() => { normalizer.normalize(wharf); });
+  assert.equal(wharf.city, 'brisbane');
+  assert.equal(wharf._citySource, 'page-path');
+  assert.equal(wharfLines.filter(line => line.startsWith('🧭 CITY:')).length, 1);
+  // A place with no calendar here: unknown, parked like a city the page text names.
+  const gurgaon = { title: 'Room XO Presents Bass Queens ft. Stella Bossi', bar: 'ROOM XO Gurgaon', startDate: start, _sourcePageUrl: 'https://whereto.party/in/gurugram' };
+  captureConsoleLog(() => { normalizer.normalize(gurgaon); });
+  assert.equal(gurgaon.city, 'unknown');
+  assert.equal(gurgaon._unrecognizedCity, 'gurugram');
+  // A street line that carries a city's word is a name word too.
+  const street = { title: 'New Year Celebration', bar: 'New York Street', address: '2027 at New York Street', startDate: start, _sourcePageUrl: 'https://whereto.party/in/delhi' };
+  captureConsoleLog(() => { normalizer.normalize(street); });
+  assert.equal(street.city, 'unknown');
+  // The page of that very city, a page that names no place, and an event page under /events/: untouched.
+  const own = { title: 'Queens Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://whereto.party/in/new-york' };
+  captureConsoleLog(() => { normalizer.normalize(own); });
+  assert.equal(own.city, 'nyc');
+  const noPlace = { title: 'Brooklyn Bear Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://promoter.example/calendar' };
+  captureConsoleLog(() => { normalizer.normalize(noPlace); });
+  assert.equal(noPlace.city, 'nyc');
+  const eventPage = { title: 'Brooklyn Bear Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://promoter.example/events/brooklyn-bear-night' };
+  captureConsoleLog(() => { normalizer.normalize(eventPage); });
+  assert.equal(eventPage.city, 'nyc');
+  // A hard place fact that agrees with the word keeps it: the address names the town, the curated door is there.
+  const stated = { title: 'Queens Night', bar: 'Queens Tavern', address: '12 Jackson Ave, Queens, NY 11101', startDate: start, _sourcePageUrl: 'https://agg.example/in/brisbane' };
+  captureConsoleLog(() => { normalizer.normalize(stated); });
+  assert.equal(stated.city, 'nyc');
+});

@@ -508,11 +508,83 @@ function normalizeHtmlNotes(notes) {
     return text;
 }
 
+// CALENDAR-PROVIDER MEETING TEXT IS NOT EVENT TEXT. A calendar service that
+// attaches a video meeting to an event writes the join details into the
+// event's own description, in its own fixed shape: Google's export appends
+// "Join with Google Meet: https://meet.google.com/…" and "Learn more about
+// Meet at: https://support.google.com/…" (Lodge NY's public calendar, run
+// 20261211-165919: ten "Dads 'n' Lads" nights), and its CalDAV view wraps
+// the same in a block fenced by two "-::~:~::~:~…~:~::-" lines that ends
+// "Please do not edit this section." — which the notes parser then read as
+// key: value lines and the merge kept as fields. Read by SHAPE only: the
+// provider's fence line, its label lines, and URLs on the provider's own
+// meeting/help hosts. No site, no title. Colons may arrive escaped ("\:",
+// our own notes escaping). Returns the text unchanged when nothing matches.
+// options.intactBlocksOnly: remove only a fenced block that is whole (both
+// fence lines) — what the provider itself manages and re-adds on every save;
+// loose or torn lines are left, so a comparison still sees them.
+const PROVIDER_MEETING_FENCE = /^\s*-(?:\\?:|~){20,}-\s*$/;
+const PROVIDER_MEETING_INLINE = [
+    /Join with Google Meet\\?:\s*https?\\?:\/\/meet\.google\.com\/\S+/gi,
+    /Learn more about (?:Google )?Meet(?: meeting codes)? at\\?:\s*https?\\?:\/\/support\.google\.com\/\S+/gi
+];
+const PROVIDER_MEETING_LINES = [
+    // A provider URL alone on its line — whole, or torn at its colon by the
+    // notes format ("https: //support.google.com/calendar?p=…").
+    /^https?\\?:\s*\/\/(?:meet\.google\.com|tel\.meet|support\.google\.com)\/\S*$/i,
+    /^Join with Google Meet\\?:?$/i,
+    /^(?:The Google Meet link was automatically updated\b.*|Learn more about (?:Google )?Meet\b[^:]*at\\?:)$/i,
+    /^Please do not edit this section\.?$/i,
+    /^Join by phone\\?:?$/i,
+    /^(?:Or dial\\?:\s*)?(?:\([A-Z]{2}\)\s*)?\+[\d\s‪‬().-]+PIN\\?:\s*[\d\s‪‬]+#?$/i,
+    /^(?:View more|More) phone numbers\\?:\s*https?\\?:\/\/tel\.meet\/\S+$/i
+];
+
+function stripCalendarProviderBoilerplate(text, options = {}) {
+    if (typeof text !== 'string' || text === '') return text;
+    if (!/meet\.google\.com|tel\.meet|Google Meet|do not edit this section|-(?:\\?:|~){20,}-/i.test(text)) return text;
+    const intactOnly = Boolean(options && options.intactBlocksOnly);
+    let lines = text.replace(/\r\n?/g, '\n').split('\n');
+    let removed = false;
+    // Whole fenced blocks first: fence line … fence line.
+    const kept = [];
+    for (let index = 0; index < lines.length; index++) {
+        if (PROVIDER_MEETING_FENCE.test(lines[index])) {
+            const close = lines.findIndex((line, at) => at > index && PROVIDER_MEETING_FENCE.test(line));
+            if (close > index) {
+                index = close;
+                removed = true;
+                continue;
+            }
+            if (!intactOnly) {
+                removed = true;
+                continue;
+            }
+        }
+        kept.push(lines[index]);
+    }
+    lines = kept;
+    if (!intactOnly) {
+        lines = lines.map(line => {
+            let next = line;
+            for (const pattern of PROVIDER_MEETING_INLINE) next = next.replace(pattern, '');
+            if (next === line) return line;
+            removed = true;
+            return next.trim() === '' ? null : next.replace(/[ \t]{2,}/g, ' ').trimEnd();
+        }).filter(line => line !== null);
+        const before = lines.length;
+        lines = lines.filter(line => !PROVIDER_MEETING_LINES.some(pattern => pattern.test(line.trim())));
+        if (lines.length !== before) removed = true;
+    }
+    if (!removed) return text;
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+}
+
 function parseNotesIntoFields(notes) {
     const fields = {};
     if (!notes || typeof notes !== 'string') return fields;
 
-    const normalizedNotes = normalizeHtmlNotes(notes);
+    const normalizedNotes = stripCalendarProviderBoilerplate(normalizeHtmlNotes(notes));
     const lines = normalizedNotes.split('\n');
     let currentKey = null;
     let currentValue = '';
@@ -1200,6 +1272,7 @@ const EventSchema = {
     escapeText,
     isValidMetadataKey,
     isUrlLikeField,
+    stripCalendarProviderBoilerplate,
     parseNotesIntoFields,
     formatEventNotes,
     EVENT_TAGS,

@@ -166,7 +166,22 @@ function buildEventHtml(cityKey, cityName, event, ctx) {
     timeZoneLabel: calendar ? calendar.getTimeZoneLabel(event, ctx && ctx.timeZone) : ''
   });
   const descriptionParts = [whenText];
-  if (event.bar) descriptionParts.push(`@ ${event.bar}`);
+  // The venue as the site shows it (CalendarCore.describeVenue): a curated bar
+  // under its curated name, and a venue that is a NOTE rather than a place
+  // ("Check instagram for this week's location.") as plain words with no "@",
+  // which would read "@ Check instagram…" in every link preview. The
+  // chunky:venue meta below stays as written: it feeds the share card, and a
+  // respelling there would re-render cards.
+  const venue = calendar && typeof calendar.describeVenue === 'function'
+    ? calendar.describeVenue(event, ctx && ctx.bars, cityKey, ctx && ctx.cityConfig)
+    : null;
+  if (venue && venue.kind === 'note') {
+    descriptionParts.push(venue.label);
+    if (ctx && ctx.venueStats) ctx.venueStats.notes++;
+  } else if (event.bar) {
+    descriptionParts.push(`@ ${venue && venue.kind === 'bar' ? venue.label : event.bar}`);
+    if (ctx && ctx.venueStats && venue && venue.kind === 'bar' && venue.label !== String(event.bar).trim()) ctx.venueStats.curated++;
+  }
   const facts = descriptionParts.filter(Boolean).join(' · ');
 
   // The facts, then the event's own words if there is room.
@@ -441,6 +456,14 @@ async function main() {
       }
     } catch (_) {}
     const events = calendar.parseICalData(icalText) || [];
+    // The city's curated bars, for venue labels in the share text. A missing
+    // file is an empty list: venues then read as written.
+    let cityBars = [];
+    try {
+      const parsedBars = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'bars', `${cityKey}.json`), 'utf8'));
+      if (Array.isArray(parsedBars)) cityBars = parsedBars;
+    } catch (_) {}
+    const venueStats = { notes: 0, curated: 0 };
     const upcoming = BUILD_ALL ? events : events.filter(ev => occursInWindow(calendar, ev, now, OUTPUT_DAYS_WINDOW));
     if (BUILD_ALL) {
       console.log(`🧱 BUILD_ALL enabled for ${cityKey}: generating ${upcoming.length}/${events.length} events`);
@@ -459,7 +482,7 @@ async function main() {
     // Write stubs
     for (const [slug, ev] of uniqueBySlug.entries()) {
       const outFile = path.join(ROOT, cityKey, slug, 'index.html');
-      const html = buildEventHtml(cityKey, cfg.name || cityKey, ev, { calendar, timeZone: cfg.timezone });
+      const html = buildEventHtml(cityKey, cfg.name || cityKey, ev, { calendar, timeZone: cfg.timezone, bars: cityBars, cityConfig: cfg, venueStats });
       if (writeIfChanged(outFile, html)) {
         cityChanges++;
         console.log(`✓ Wrote ${path.relative(ROOT, outFile)}`);
@@ -471,6 +494,9 @@ async function main() {
     // Prune removed events for this city (only our generated ones)
     const removed = pruneOldEventDirs(cityKey, validSlugs);
     if (removed > 0) cityChanges += removed;
+    if (venueStats.notes > 0 || venueStats.curated > 0) {
+      console.log(`📝 ${cityKey}: share text shows ${venueStats.notes} venue note(s) without "@" and ${venueStats.curated} venue(s) under their curated bar name`);
+    }
 
     if (cityChanges > 0) totalChanges += cityChanges;
   }

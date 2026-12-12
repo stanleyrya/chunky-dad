@@ -428,6 +428,20 @@ class BarDataNormalizer extends BaseNormalizer {
         return normalizedBarName === normalize(label) || normalizedBarName === normalize(host);
     }
 
+    // Two addresses that each state a numbered street door, and not the same
+    // one: different house numbers, or streets that share no name
+    // (SharedCore.areContradictingStreetLines). An address that states no
+    // numbered door (a neighbourhood, a blank) is never "another door".
+    isAnotherStreetDoor(eventAddress, barAddress) {
+        if (!this.core || typeof this.core.parseAddressForComparison !== 'function') return false;
+        const parsedEvent = this.core.parseAddressForComparison(typeof eventAddress === 'string' ? eventAddress : '');
+        const parsedBar = this.core.parseAddressForComparison(typeof barAddress === 'string' ? barAddress : '');
+        if (!parsedEvent || !parsedBar || !parsedEvent.streetNumber || !parsedBar.streetNumber) return false;
+        if (parsedEvent.streetNumber !== parsedBar.streetNumber) return true;
+        return typeof this.core.areContradictingStreetLines === 'function'
+            && this.core.areContradictingStreetLines(eventAddress, barAddress);
+    }
+
     // The one listed bar whose street door is this address (same house
     // number and street line, SharedCore.isSameStreetAddress), or null when
     // none or more than one stands there.
@@ -528,6 +542,16 @@ class BarDataNormalizer extends BaseNormalizer {
                 });
             }
 
+            // A title that carries a listed bar's name over an event whose
+            // own address is ANOTHER numbered street door names the host,
+            // not the place ("Lodge NY: Blow Buddies NYC" at 457 W 56th St,
+            // under the brand of the loft at 232 W 37th St): the stated
+            // door is the hard fact, and the event keeps it unnamed.
+            if (matchedBar && this.isAnotherStreetDoor(event.address, matchedBar.address)) {
+                console.log(`🚪 BarDataNormalizer: title "${event.title}" carries the name of listed bar "${matchedBar.name}", but the event's own address "${event.address}" is another street door than "${matchedBar.address}" — not named after that bar`);
+                matchedBar = null;
+            }
+
             if (matchedBar) {
                 titleWasVenue = true;
             }
@@ -542,6 +566,29 @@ class BarDataNormalizer extends BaseNormalizer {
                 matchedBar = cityBars.find(b => typeof b.address === 'string' && lowerAddress.includes(b.address.toLowerCase()));
             }
             addressWasVenue = Boolean(matchedBar);
+        }
+
+        // An event that names NO venue, at an address that is the door of
+        // exactly ONE listed bar (SharedCore.isCuratedBarDoor: same house
+        // number and street line, however the floor, city tail or ZIP is
+        // typed): the listed door names the bar, for any source. Lodge NY's
+        // own calendar states only "232 W 37th St 2nd fl, New York, NY
+        // 10018, USA" — in three spellings, none of them the listed one —
+        // and 56 of New York's 138 upcoming nights showed a street address
+        // and no venue (run 20261211-165919). Door → name only, never a name
+        // → door; two listed bars behind one door name nothing; the event
+        // keeps its own address and pin.
+        if (!matchedBar && (typeof event.bar !== 'string' || event.bar.trim() === '')
+            && typeof event.address === 'string' && event.address.trim() !== ''
+            && typeof this.core.findCuratedBarsAtDoor === 'function') {
+            const atDoor = this.core.findCuratedBarsAtDoor(cityBars, event.address, event.location);
+            if (atDoor.length === 1) {
+                matchedBar = atDoor[0];
+                addressWasVenue = true;
+                console.log(`🚪 BarDataNormalizer: "${event.title || 'unknown'}" names no venue, and "${event.address}" is the door of listed bar "${matchedBar.name}" (the only one there) — bar := "${matchedBar.name}"`);
+            } else if (atDoor.length > 1) {
+                console.log(`🚪 BarDataNormalizer: "${event.title || 'unknown'}" names no venue, and "${event.address}" is the door of ${atDoor.length} listed bars (${atDoor.map(bar => `"${bar.name}"`).join(', ')}) — none is picked`);
+            }
         }
 
         // A page-given bar name that names no listed bar, at a street door
@@ -869,7 +916,10 @@ class LocationNormalizer extends BaseNormalizer {
         }
         // A city read from a word of the title or of the venue's name stands
         // only when the door, the site and the page do not say otherwise.
-        this.settleNameWordCity(event, cityRead, options);
+        // …and never against the place the listing page's own address names.
+        if (!this.settleNameWordCity(event, cityRead, options)) {
+            this.settleCityAgainstPagePath(event, cityRead);
+        }
 
         // Unrecognized-city gate — runs BEFORE the two curated backfills below
         // precisely so they get their chance (see refuseUnrecognizedCity).
@@ -1638,11 +1688,16 @@ class LocationNormalizer extends BaseNormalizer {
     // no site names, no slug list — the cities config is the only vocabulary
     // besides the page's own path, and an unconfigured slug counts as a
     // stated (unrecognized) place only when it is a plain word.
-    placeNameFromSourcePagePath(sourcePageUrl, city) {
+    // options.placeSegmentsOnly: only the segments that can hold nothing
+    // but a place (/in/…, /city/…) — /events/<slug> is as often a party.
+    placeNameFromSourcePagePath(sourcePageUrl, city, options = {}) {
         const parsed = this.core && typeof this.core.parseUrl === 'function' ? this.core.parseUrl(String(sourcePageUrl || '')) : null;
         const segments = parsed && typeof parsed.pathname === 'string' ? parsed.pathname.split('/').filter(Boolean) : [];
+        const locative = options && options.placeSegmentsOnly
+            ? /^(?:in|city|cities|location|locations|area|region)$/i
+            : /^(?:in|city|cities|events|location|locations|venues|area|region)$/i;
         for (let i = 1; i < segments.length; i++) {
-            if (!/^(?:in|city|cities|events|location|locations|venues|area|region)$/i.test(segments[i - 1])) continue;
+            if (!locative.test(segments[i - 1])) continue;
             const slug = decodeURIComponent(segments[i]).toLowerCase();
             if (!/^[\p{L}]+(?:-[\p{L}]+)*$/u.test(slug)) continue;
             const words = slug.replace(/-/g, ' ');
@@ -1691,6 +1746,50 @@ class LocationNormalizer extends BaseNormalizer {
             const ownKey = bar && typeof bar.name === 'string' ? this.core.normalizeBarNameKey(bar.name) : '';
             return Boolean(ownKey) && ownKey.includes(bare);
         });
+    }
+
+    // A NAME WORD NEVER OUTRANKS THE PAGE'S OWN PLACE (2026-12-11). Run
+    // 20261211-165919: seven whereto.party rows were filed under nyc — "Emo
+    // Afloat" at "Queens Wharf" (from /in/brisbane, cover in AUD), "Room XO
+    // Presents Bass Queens" at "ROOM XO Gurgaon", "New Year Celebration" at
+    // "2027 at New York Street" — on a word of the title, of the venue's
+    // name or of a street line, while the page each row was read from
+    // names its place in its own address. When the listing page's path
+    // names a place (placeNameFromSourcePagePath) other than the city the
+    // word gave:
+    //   - a configured city → the row is filed there (_citySource
+    //     'page-path');
+    //   - a place we do not cover, under a segment that holds nothing but
+    //     a place (/in/…, /city/…) → the city is unknown and the place is
+    //     parked on _unrecognizedCity, exactly as when the page text
+    //     itself names an uncovered city.
+    // A hard place fact that agrees with the word (the curated door, an
+    // address that names the city as its locality) leaves it alone.
+    // Returns true when the reading was changed.
+    settleCityAgainstPagePath(event, read) {
+        if (!event || !read || !this.core) return false;
+        if (read.source !== 'title' && read.source !== 'venue-name' && read.source !== 'address') return false;
+        const named = String(read.city || '').toLowerCase();
+        if (!named || named === 'unknown' || String(event.city || '').toLowerCase() !== named) return false;
+        if (typeof this.core.readCityPlaceFacts === 'function'
+            && this.core.readCityPlaceFacts(event).some(fact => fact.city === named)) return false;
+        const anyPlace = this.placeNameFromSourcePagePath(event._sourcePageUrl, named);
+        if (!anyPlace) return false;
+        const title = event.title || 'unknown';
+        const where = read.source === 'title' ? 'its title' : read.source === 'venue-name' ? `its venue name "${String(event.bar || '').trim()}"` : `its street line "${String(event.address || '').trim()}"`;
+        const key = this.matchCityInText(anyPlace) || this.resolveCityKeyQuietly(anyPlace) || '';
+        if (key && key !== named && this.core.cities && this.core.cities[key]) {
+            event.city = key;
+            event._citySource = 'page-path';
+            console.log(`🧭 CITY: "${title}" names ${named} in ${where}, but the page it is listed on is the ${anyPlace} page (${event._sourcePageUrl}) — a name word does not outrank the page's own place; filed under ${key}`);
+            return true;
+        }
+        const place = this.placeNameFromSourcePagePath(event._sourcePageUrl, named, { placeSegmentsOnly: true });
+        if (!place || !/^[\p{L}][\p{L}'’.-]*(?: [\p{L}][\p{L}'’.-]*){0,2}$/u.test(place)) return false;
+        event.city = 'unknown';
+        event._unrecognizedCity = place;
+        console.log(`🧭 CITY: "${title}" names ${named} in ${where}, but the page it is listed on is the ${place} page (${event._sourcePageUrl}), a place with no calendar here — a name word does not outrank the page's own place; city left unknown`);
+        return true;
     }
 
     // A CITY READ FROM A NAME WORD IS THE WEAKEST READING (2026-11-09). A
@@ -1919,7 +2018,11 @@ class LocationNormalizer extends BaseNormalizer {
         const curated = bars[0];
         if (typeof event.bar === 'string' && event.bar.trim()) return false;
         const existingAddress = typeof event.address === 'string' ? event.address.trim() : '';
-        if (existingAddress && !this.addressesAgree(existingAddress, curated.address)) {
+        // …or the same numbered street door, however the floor, the city
+        // tail or the ZIP is typed (SharedCore.isCuratedBarDoor).
+        const sameDoor = existingAddress && this.core && typeof this.core.isCuratedBarDoor === 'function'
+            && this.core.isCuratedBarDoor(curated, existingAddress, event.location);
+        if (existingAddress && !sameDoor && !this.addressesAgree(existingAddress, curated.address)) {
             console.log(`🗺️ LocationNormalizer: Venue backfill skipped for "${title}" — its address "${existingAddress}" is not curated "${curated.name}"'s address`);
             return false;
         }

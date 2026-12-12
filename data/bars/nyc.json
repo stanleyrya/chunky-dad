@@ -248,5 +248,12 @@
     "palette": "#040404:58:0 #fffefe:13:0 #f99f2d:7:16 #2db44a:5:19 #d72225:4:21",
     "accent": "#d72225",
     "faviconPlate": "#030303"
+  },
+  {
+    "name": "Lodge NY",
+    "city": "nyc",
+    "address": "232 W 37th St, 2nd Fl, New York, NY 10018",
+    "coordinates": "40.753245138561, -73.990228725596",
+    "website": "https://lodgeny.com"
   }
 ]

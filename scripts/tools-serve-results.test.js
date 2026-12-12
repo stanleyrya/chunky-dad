@@ -3048,3 +3048,87 @@ test('review cards: a removed night says so — the dropped row names the remova
   const viaRow = renderReviewBearRow({ bearVerdict: 'not_bear', bearVerdictStampedAt: '2026-12-11', bearVerdictVia: { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start' } }, { kind: 'dropped', dropReason: 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start' });
   assert.match(viaRow, /you said: 🚫 not bear \(2026-12-11\) — on the same night, listed by Red Eye NY as “Bear It Zine – GO DEEPER Magazine Tour”/);
 });
+
+// ---------------------------------------------------------------------------
+// AN APPROVED SERIES REACHES THE CALENDAR BY A FILE (2026-12-11): the deck's
+// "Save to calendar" (GET /ics/series/<run>/<key>) and its waiting list.
+// ---------------------------------------------------------------------------
+const { resolveSeriesSave: w1211dSeriesResolveSave } = require('../tools/serve-results');
+
+function w1211dSeriesRunFixture(runId) {
+  const start = Date.now() + 6 * 86400000;
+  const weekday = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][new Date(start).getUTCDay()];
+  const row = (offsetDays, extra) => ({
+    title: 'BEEF', city: 'nyc', timezone: 'UTC', bar: 'Albatross', address: '36-19 24th Ave, Astoria, NY', location: '40.7701915, -73.9121803',
+    startDate: new Date(start + offsetDays * 86400000).toISOString(), endDate: new Date(start + offsetDays * 86400000 + 4 * 3600000).toISOString(),
+    recurrenceRule: `FREQ=WEEKLY;BYDAY=${weekday}`, _recurring: true, _recurringExport: true, _action: 'new',
+    _parserConfig: { name: 'Gathr', parser: 'ai-web', dryRun: false }, ...extra
+  });
+  return {
+    summary: { runId }, parserResults: [], bearDroppedEvents: [],
+    config: { cities: { nyc: { calendar: 'chunky-dad-nyc', timezone: 'UTC', patterns: ['nyc'] } }, config: { seriesWrites: { mode: 'report' } } },
+    analyzedEvents: [row(0, { _seriesWrite: true }), row(7, { _seriesWriteDuplicateOf: 'x' })]
+  };
+}
+
+test('series save: the route hands over the file of an APPROVED series the calendar does not hold — and of nothing else', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-series-route-'));
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (line) => logged.push(String(line));
+  try {
+    const runId = '20300101-051500';
+    const payload = w1211dSeriesRunFixture(runId);
+    fs.mkdirSync(path.join(root, 'runs'));
+    fs.writeFileSync(path.join(root, 'runs', `${runId}.json`), JSON.stringify(payload));
+    const core = reviewQueue.createDeckCore(payload, {});
+    const proposal = core.buildOwnerReviewProposal(payload.analyzedEvents[0]);
+    const calendarsDir = path.join(root, 'calendars');
+    fs.mkdirSync(calendarsDir);
+    const options = { core, savedSeriesLookup: reviewQueue.createSavedSeriesLookup(root, core, { calendarsDir }) };
+    assert.equal(w1211dSeriesResolveSave(root, '../etc', proposal.key, options).status, 404, 'a run id is a run id');
+    assert.equal(w1211dSeriesResolveSave(root, '20300102-051500', proposal.key, options).status, 404, 'no such run');
+    assert.equal(w1211dSeriesResolveSave(root, runId, 'series|nothing|nowhere|FREQ=DAILY', options).status, 404, 'no such series card');
+    const unapproved = w1211dSeriesResolveSave(root, runId, proposal.key, options);
+    assert.equal(unapproved.status, 409, 'not approved: no file');
+    assert.match(unapproved.message, /Approve the series card first/);
+    reviewQueue.saveDecisions(reviewQueue.getDecisionsPath(root), { version: 1, decisions: [reviewQueue.buildDecision({ key: proposal.key, kind: 'series', verdict: 'reject', snapshot: proposal })] });
+    assert.equal(w1211dSeriesResolveSave(root, runId, proposal.key, options).status, 409, 'rejected: no file');
+    reviewQueue.saveDecisions(reviewQueue.getDecisionsPath(root), { version: 1, decisions: [reviewQueue.buildDecision({ key: proposal.key, kind: 'series', verdict: 'approve', snapshot: proposal })] });
+    const answer = w1211dSeriesResolveSave(root, runId, proposal.key, options);
+    assert.equal(answer.status, 200);
+    assert.equal(answer.built.uid, reviewQueue.seriesIcsUid(proposal.key, 'BEEF'));
+    assert.ok(answer.built.icsText.includes(`UID:${answer.built.uid}`) && answer.built.icsText.includes(`RRULE:${proposal.recurrence}`));
+    assert.equal((answer.built.icsText.match(/BEGIN:VEVENT/g) || []).length, 1, 'one recurring event, not one per row');
+    assert.ok(logged.some((line) => line.startsWith('💾 SERIES SAVE: handed over "BEEF" for chunky-dad-nyc')), 'said out loud');
+    // Added to the calendar: the published file carries it, and a second save would be a second series.
+    fs.writeFileSync(path.join(calendarsDir, 'nyc.ics'), answer.built.icsText);
+    const again = w1211dSeriesResolveSave(root, runId, proposal.key, { core, savedSeriesLookup: reviewQueue.createSavedSeriesLookup(root, core, { calendarsDir }) });
+    assert.equal(again.status, 409);
+    assert.match(again.message, /already holds "BEEF"/);
+  } finally {
+    console.log = originalLog;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('series save: the deck page carries the waiting list, the mode and a card that says how the series is saved', () => {
+  const payload = w1211dSeriesRunFixture('20300101-051500');
+  const core = reviewQueue.createDeckCore(payload, {});
+  const pending = reviewQueue.buildDeck(payload, reviewQueue.emptyDecisionStore(), { curatedBars: {} });
+  const ctx = { ...buildReviewCtx(), seriesSaveMode: pending.seriesSave.mode };
+  const pendingHtml = renderReviewPage(pending, { runs: [], scriptName: 'display-saved-run', ctx });
+  assert.ok(pendingHtml.includes('recurring — approve it, then save it to the calendar from this page'), 'the card no longer promises a phone write');
+  assert.ok(!pendingHtml.includes('the phone writes it once approved</span>'));
+  assert.ok(pendingHtml.includes('id="series-save-wrap"') && pendingHtml.includes('"seriesSaveMode":"report"'));
+  assert.ok(pendingHtml.includes("'/ics/series/' + encodeURIComponent(deck.runId || '') + '/' + encodeURIComponent(d.key)"), 'the Save link is the series route');
+  const proposal = core.buildOwnerReviewProposal(payload.analyzedEvents[0]);
+  const decided = reviewQueue.buildDeck(payload, { version: 1, decisions: [reviewQueue.buildDecision({ key: proposal.key, kind: 'series', verdict: 'approve', snapshot: proposal })] }, { curatedBars: {} });
+  const decidedHtml = renderReviewPage(decided, { runs: [], scriptName: 'display-saved-run', ctx });
+  assert.ok(decidedHtml.includes(`"seriesSave":{"uid":"${reviewQueue.seriesIcsUid(proposal.key, 'BEEF')}"}`), 'the approved series rides to the page as waiting');
+  // Under "enforce" the phone writes it: the old wording, nothing waits for a save.
+  const enforced = { ...payload, config: { ...payload.config, config: { seriesWrites: { mode: 'enforce' } } } };
+  const enforcedDeck = reviewQueue.buildDeck(enforced, reviewQueue.emptyDecisionStore(), { curatedBars: {} });
+  const enforcedHtml = renderReviewPage(enforcedDeck, { runs: [], scriptName: 'display-saved-run', ctx: { ...buildReviewCtx(), seriesSaveMode: enforcedDeck.seriesSave.mode } });
+  assert.ok(enforcedHtml.includes('recurring — the phone writes it once approved') && enforcedHtml.includes('"seriesSaveMode":"enforce"'));
+});
