@@ -4057,6 +4057,12 @@ class SharedCore {
     // does not state, a saved record with no address — is still a change.
     isBarNameForSavedDoor(event, from, to) {
         if (String(from || '').trim() !== '' || String(to || '').trim() === '') return false;
+        // The run's own answer, stamped while the saved notes and the bars
+        // data were in hand. A saved run keeps neither (the saved record is
+        // stored without its notes, and the deck's core loads no bars), so
+        // the deck asked again empty-handed and raised 62 cards for the
+        // Lodge NY nights (run 20261211-211045).
+        if (event && event._barNamedForSavedDoor === true) return true;
         const cityBars = this.getCuratedCityBars(event && event.city);
         if (!Array.isArray(cityBars) || cityBars.length === 0) return false;
         const named = this.findCuratedBarByExactName(cityBars, String(to));
@@ -29712,6 +29718,7 @@ Rules:
             '_seriesLevelFillWithheld',
             '_seriesLevelChange',
             '_overrideNothingOwnWithheld',
+            '_barNamedForSavedDoor',
             '_ownerReviewWithheld',
             '_ownerReviewApproved',
             '_bigDriftWithheld',
@@ -33253,6 +33260,15 @@ Rules:
                     analyzedEvent.notes || '',
                     analyzedEvent._fieldPriorities || {}
                 );
+                // Decide "a listed door gained its listed name" HERE, with the
+                // saved notes still in hand, and stamp it: the deck reads the
+                // stamp (isBarNameForSavedDoor).
+                const addedBar = (analyzedEvent._mergeDiff.added || []).find(item => item && typeof item === 'object' && item.key === 'bar');
+                if (addedBar) {
+                    const savedRecord = analyzedEvent._existingEvent && typeof analyzedEvent._existingEvent === 'object' ? analyzedEvent._existingEvent : {};
+                    const probe = { ...analyzedEvent, _existingEvent: { ...savedRecord, notes: analyzedEvent._mergeDiffBaselineNotes || savedRecord.notes || '' } };
+                    if (this.isBarNameForSavedDoor(probe, '', addedBar.value)) analyzedEvent._barNamedForSavedDoor = true;
+                }
                 delete analyzedEvent._mergeDiffBaselineNotes;
             }
 

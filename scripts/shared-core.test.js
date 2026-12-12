@@ -37210,6 +37210,15 @@ test('curated door: a saved night with no venue that gains the name of the bar a
   assert.deepEqual(result.otherBar, { from: '', to: 'Eagle NYC' });
   assert.deepEqual(result.renamed, { from: 'The Loft', to: 'Lodge NY' }, 'a saved name replaced is a change, never a fill');
   assert.equal(logs.filter(line => line.startsWith('🚪 DOOR NAMED:')).length, 1, 'said once per bar per run');
+  // A saved run keeps neither the saved notes nor the bars data: the deck's
+  // core answers from the run's own stamp (run 20261211-211045: 62 cards).
+  const emptyHanded = w1211dLodgeCore();
+  emptyHanded.bars = {};
+  const asSaved = (extra) => ({ _action: 'merge', city: 'nyc', title: 'Lodge NY: The Bear Party', bar: 'Lodge NY',
+    _existingEvent: { title: 'Lodge NY: The Bear Party', notes: '', location: '40.753245138561, -73.990228725596' },
+    _mergeDiff: { added: [{ key: 'bar', value: 'Lodge NY' }], updated: [], removed: [] }, ...extra });
+  assert.equal(emptyHanded.getOwnerReviewBarChange(asSaved({ _barNamedForSavedDoor: true })), null, 'the stamp answers');
+  assert.deepEqual(emptyHanded.getOwnerReviewBarChange(asSaved({})), { from: '', to: 'Lodge NY' }, 'no stamp, no evidence: still a card');
   // Two curated bars behind the saved door: the fill is a card.
   const shared = w1211dLodgeCore([{ name: 'The Loft Upstairs', city: 'nyc', address: '232 W 37th St, New York, NY 10018' }]);
   assert.deepEqual(w1210Quiet(() => shared.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA'))).result, { from: '', to: 'Lodge NY' });
