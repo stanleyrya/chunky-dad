@@ -97,7 +97,7 @@
     const min = nearOnly ? el.scrollLeft - el.clientWidth * 3 : -Infinity;
     const max = nearOnly ? el.scrollLeft + el.clientWidth * 4 : Infinity;
     btns.forEach((btn) => {
-      if (btn.style.backgroundImage) return;
+      if (btn.style.backgroundImage || btn.hasAttribute('data-thumb-arming')) return;
       const card = btn.closest('.event-card');
       if (nearOnly) {
         const anchor = card.closest('.rail-edge') || card;
@@ -158,15 +158,50 @@
     if (!m || url.endsWith('-thumb.webp')) return null;
     return m[1] + '-thumb.webp';
   };
+  // A flyer with no local companion used to be painted blind: when its
+  // remote host no longer served it (ticketing CDNs expire their URLs), the
+  // corner kept an EMPTY square that opened an empty lightbox. Background
+  // images have no onerror, so the full flyer is probed too (the same request
+  // the paint makes): it is painted once it loads, and when it does not the
+  // event's other flyer slots are tried in order, and with none left the
+  // empty thumb is removed. data-thumb-flyer remembers which picture the
+  // thumb shows, so a tap opens that one.
   const armThumb = (btn, url) => {
-    const paint = (u) => { btn.style.backgroundImage = 'url("' + u.replace(/"/g, '%22') + '")'; };
+    const paint = (u) => {
+      btn.removeAttribute('data-thumb-arming');
+      btn.style.backgroundImage = 'url("' + u.replace(/"/g, '%22') + '")';
+    };
+    // one probe at a time per thumb: armThumbs runs again on every settle
+    btn.setAttribute('data-thumb-arming', '1');
+    const tried = (btn.getAttribute('data-thumb-tried') || '').split('\n').filter(Boolean);
+    const paintWhenLoaded = (u) => {
+      const full = new Image();
+      full.onload = () => { btn.setAttribute('data-thumb-flyer', u); paint(u); };
+      full.onerror = () => {
+        tried.push(u);
+        btn.setAttribute('data-thumb-tried', tried.join('\n'));
+        const card = btn.closest('.event-card');
+        const flyer = card && card.querySelector('.event-flyer');
+        let queue = [];
+        try { queue = JSON.parse((flyer && flyer.getAttribute('data-flyer-fallbacks')) || '[]'); } catch (e) { queue = []; }
+        const current = flyer && flyer.getAttribute('data-flyer-url');
+        const next = [current].concat((Array.isArray(queue) ? queue : []).map((c) => c && c.u))
+          .find((candidate) => typeof candidate === 'string' && candidate && tried.indexOf(candidate) < 0);
+        if (next) { armThumb(btn, next); return; }
+        if (window.logger && typeof window.logger.info === 'function') {
+          window.logger.info('CALENDAR', '🖼️ THUMB: no flyer of this card loads, corner thumb removed', { url: u });
+        }
+        btn.remove();
+      };
+      full.src = u;
+    };
     // thumbUrlFor handles URLs already pointing into img/events/; the
     // manifest handles remote source URLs whose local copy is unguessable.
     const small = thumbUrlFor(url) || manifestThumbFor(url);
-    if (!small) { paint(url); return; }
+    if (!small) { paintWhenLoaded(url); return; }
     const probe = new Image();
     probe.onload = () => paint(small);
-    probe.onerror = () => paint(url);
+    probe.onerror = () => paintWhenLoaded(url);
     probe.src = small;
   };
   document.addEventListener('click', (e) => {
@@ -174,7 +209,7 @@
     if (!btn) return;
     e.preventDefault();
     e.stopPropagation(); // a thumb tap must not toggle the card's selection
-    openLightbox(flyerUrlOf(btn.closest('.event-card')));
+    openLightbox(btn.getAttribute('data-thumb-flyer') || flyerUrlOf(btn.closest('.event-card')));
   }, true);
 
   // ---------- the bottom sheet: image + title + rows + links + description ----

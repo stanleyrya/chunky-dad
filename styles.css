@@ -2580,6 +2580,30 @@ body.index-page main {
     padding: var(--favicon-plate-pad);
 }
 
+/* The neutral chip: a card with no flyer, no icon of its own and no curated
+   bar icon to borrow shows the first letter of its name on the card's own
+   tint, so it is never the one card with nothing where the others have a
+   picture. Shorter than ONE TITLE LINE (the dusk title line is 19.6px on wide
+   screens and 21.2px on the phone; this is 19.2px) and pinned to the first
+   line: a text-only card is exactly as tall with it as without, which the
+   42px tile would not be. */
+.event-card.detailed.aurora .ec-fav.ec-fav-blank {
+    width: 1.2rem;
+    height: 1.2rem;
+    flex: 0 0 1.2rem;
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
+    color: #fff;
+    font-size: 0.66rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
 .event-card.detailed.aurora h3.ec-title {
     flex: 1;
     margin: 0;
