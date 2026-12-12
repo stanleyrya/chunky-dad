@@ -37327,3 +37327,149 @@ test('stripCoverPartsFromTitle: a title with no price is returned as typed; emoj
   assert.deepEqual(core.stripCoverPartsFromTitle('🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON | CASH COVER'), { title: '🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON', cover: 'cash' });
   assert.deepEqual(core.stripCoverPartsFromTitle('$10 CASH COVER'), { title: '$10 CASH COVER', cover: '' }, 'never the last part standing');
 });
+
+// === Wave 2026-12-11d (city): one city per event from its place; venue comparisons stay in one city ===
+const W1211D_CITY_CITIES = {
+  nyc: { calendar: 'chunky-dad-nyc', timezone: 'America/New_York', patterns: ['new york', 'nyc', 'brooklyn', 'queens'], coordinates: { lat: 40.7831, lng: -73.9712 } },
+  seattle: { calendar: 'chunky-dad-seattle', timezone: 'America/Los_Angeles', patterns: ['seattle'], coordinates: { lat: 47.6062, lng: -122.3321 } },
+  la: { calendar: 'chunky-dad-la', timezone: 'America/Los_Angeles', patterns: ['los angeles', 'hollywood'], coordinates: { lat: 34.0522, lng: -118.2437 } },
+  'fort-lauderdale': { calendar: 'chunky-dad-fort-lauderdale', timezone: 'America/New_York', patterns: ['fort lauderdale', 'wilton manors'], coordinates: { lat: 26.1224, lng: -80.1373 } },
+  berlin: { calendar: 'chunky-dad-berlin', timezone: 'Europe/Berlin', patterns: ['berlin'], coordinates: { lat: 52.52, lng: 13.405 } }
+};
+const W1211D_CITY_BARS = {
+  seattle: [{ name: 'The Cuff Complex', address: '1533 13th Ave, Seattle, WA 98122', website: 'https://cuffcomplex.com', coordinates: { lat: 47.6150778, lng: -122.3157208 } }],
+  la: [{ name: 'Eagle LA', address: '4219 Santa Monica Blvd, Los Angeles, CA 90029', coordinates: { lat: 34.0912127, lng: -118.2840632 } }],
+  'fort-lauderdale': [{ name: 'Eagle', address: '2209 Wilton Dr, Wilton Manors, FL 33305', coordinates: { lat: 26.156486, lng: -80.138547 } }],
+  nyc: [{ name: 'Eagle NYC', address: '554 W 28th St, New York, NY 10001', coordinates: { lat: 40.7519, lng: -74.0044 } }]
+};
+function w1211dCityCore() {
+  return new SharedCore(W1211D_CITY_CITIES, { eventSchema: EventSchema, bars: W1211D_CITY_BARS });
+}
+function w1211dCityQuiet(fn) {
+  const lines = [];
+  const log = console.log; const warn = console.warn;
+  console.log = (line) => { lines.push(String(line)); }; console.warn = () => {};
+  try { return { result: fn(), lines }; } finally { console.log = log; console.warn = warn; }
+}
+
+test('w1211d city: an address names a city only where it writes its town', () => {
+  const core = w1211dCityCore();
+  const read = (address) => { const hit = core.readAddressLocalityCity(address); return hit ? hit.city : null; };
+  assert.equal(read('BROOKLYN, NY'), 'nyc');
+  assert.equal(read('1533 13th Avenue Seattle, WA, 98122 United States'), 'seattle');
+  assert.equal(read('2209 WILTON DR, WILTON MANORS, FL, 33305'), 'fort-lauderdale');
+  assert.equal(read('Motzstraße 19, 10777 Berlin'), 'berlin');
+  assert.equal(read('Berlin, Germany'), 'berlin');
+  // A street, a wharf, a house number's street: not a town.
+  assert.equal(read('2027 at New York Street'), null);
+  assert.equal(read('Queens Wharf'), null);
+  assert.equal(read('123 Brooklyn Ave'), null);
+  // Another town of that name: a region the city's own curated bars never write.
+  assert.equal(read('Hollywood, FL'), null);
+  // Two cities named decide nothing.
+  assert.equal(read('Seattle, WA / Brooklyn, NY'), null);
+});
+
+test('w1211d city: place facts move a record filed by a default, and say so', () => {
+  const core = w1211dCityCore();
+  // Run 20261211-165919: the merged Cuff record — Seattle door, address and curated pin, filed under nyc.
+  const karaoke = { title: 'Mouth Wide Open Karaoke', bar: 'The Cuff Complex', address: '1533 13th Avenue Seattle, WA, 98122 United States', location: '47.6150778, -122.3157208', pinSource: 'curated', city: 'nyc', timezone: 'America/New_York', startDate: new Date('2026-12-17T02:00:00.000Z') };
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(karaoke));
+  assert.equal(result, 'moved');
+  assert.equal(karaoke.city, 'seattle');
+  assert.equal(karaoke._citySource, 'place-fact');
+  assert.equal(karaoke._cityMovedFrom, 'nyc');
+  assert.equal(karaoke.timezone, 'America/Los_Angeles');
+  assert.equal(karaoke.startDate.toISOString(), '2026-12-17T02:00:00.000Z', 'the instant is not guessed at');
+  assert.equal(lines.filter(line => line.startsWith('🧭 CITY:')).length, 1);
+  assert.match(lines[0], /filed under nyc .*the place decides: filed under seattle/);
+  // Settled once: a second pass says nothing.
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(karaoke)).result, '');
+
+  // No place fact: the source's city stands (a default fills what nothing states).
+  const bare = { title: 'Bear Night', bar: 'Somewhere New', city: 'nyc' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(bare)).result, '');
+  assert.equal(bare.city, 'nyc');
+  // A street line that only carries a city's word is no fact, and neither is a geocoder's pin.
+  const street = { title: 'New Year Celebration', bar: 'New York Street', address: '2027 at New York Street', location: '34.05, -118.24', pinSource: 'geocoded-exact', city: 'nyc' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(street)).result, '');
+  assert.equal(street.city, 'nyc');
+  // A geocoder that put the address in another town vetoes the address reading.
+  const vetoed = { title: 'Pool Party', address: '1 Main St, Seattle, WA', location: '28.35, -81.51', pinSource: 'geocoded-exact', city: 'la' };
+  assert.deepEqual(core.readCityPlaceFacts(vetoed), []);
+  // An unknown city is filled by a hard fact too.
+  const unknown = { title: 'Leather Night', bar: 'Eagle LA', address: '4219 Santa Monica Blvd', city: 'unknown' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(unknown)).result, 'moved');
+  assert.equal(unknown.city, 'la');
+});
+
+test('w1211d city: place facts that name two cities withhold the write and show both', () => {
+  const core = w1211dCityCore();
+  // The Cuff's door, and an address line that also says Brooklyn.
+  const torn = { title: 'Karaoke', bar: 'Cuff Complex', address: '1533 13th Ave, Brooklyn, NY', city: 'nyc', _action: 'new', _parserConfig: { name: 'x' } };
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(torn));
+  assert.equal(result, 'conflict');
+  assert.equal(torn.city, 'nyc', 'nobody picks');
+  assert.deepEqual(torn._cityConflictWithheld.facts.map(fact => `${fact.kind}:${fact.city}`), ['door:seattle', 'address:nyc']);
+  assert.match(lines[0], /^🧭 CITY: "Karaoke" is filed under nyc, and its place facts name seattle and nyc/);
+  assert.equal(SharedCore.filterEventsForExecution([torn]).length, 0);
+  assert.equal(SharedCore.filterEventsForExecution([torn], { offeringToOwner: true }).length, 0);
+  assert.deepEqual(core.getEventSanityFlags(torn).filter(flag => flag.code === 'city-conflict').length, 1, 'both readings ride on the flag');
+  assert.match(SharedCore.describeExecutionDisposition(torn), /^WITHHELD \(its place names two cities — seattle: .*; nyc: /);
+  // The stamp is recomputed: facts that agree again clear it.
+  torn.address = '1533 13th Ave, Seattle, WA';
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(torn)).result, 'moved');
+  assert.equal(torn._cityConflictWithheld, undefined);
+  assert.equal(SharedCore.filterEventsForExecution([torn]).length, 1);
+});
+
+test('w1211d city: a venue comparison never reaches across two cities', () => {
+  const core = w1211dCityCore();
+  const night = (overrides) => ({ startDate: new Date('2026-12-13T02:00:00.000Z'), endDate: new Date('2026-12-13T07:00:00.000Z'), ...overrides });
+  const lauderdale = night({ title: 'DADDY POP', bar: 'Eagle', city: 'fort-lauderdale', location: '26.156486, -80.138547', timezone: 'America/New_York' });
+  const losAngeles = night({ title: 'MEAT RACK', bar: 'Eagle LA', city: 'la', location: '34.0912127, -118.2840632', timezone: 'America/Los_Angeles', startDate: new Date('2026-12-13T04:00:00.000Z'), endDate: new Date('2026-12-13T10:00:00.000Z') });
+  const sameBar = night({ title: 'ONYX Bar Night', bar: 'Eagle', city: 'fort-lauderdale', location: '26.156486, -80.138547', timezone: 'America/New_York' });
+  const shape = (event) => core.buildIdentityComparisonShape(event);
+  assert.equal(core.isSameVenueScope(lauderdale, losAngeles), false);
+  assert.equal(core.areIdentityPlacesSimilar(shape(lauderdale), shape(losAngeles)), false, '"eagle" inside "eaglela" is not one bar across two cities');
+  assert.equal(w1211dCityQuiet(() => core.getVenueOverlapFinding(lauderdale, losAngeles)).result, null);
+  assert.equal(core.getCrossSourceVenueIdentity({ ...lauderdale }, { ...losAngeles, bar: 'Eagle' }), null);
+  // One city: everything as before.
+  assert.equal(core.areIdentityPlacesSimilar(shape(lauderdale), shape(sameBar)), true);
+  assert.ok(w1211dCityQuiet(() => core.getVenueOverlapFinding(lauderdale, sameBar)).result);
+  assert.equal(core.getCrossSourceVenueIdentity(lauderdale, sameBar), 'bar');
+  // No pins: two city labels are still two places; a side with no city says nothing.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', city: 'fort-lauderdale' }), shape({ title: 'b', bar: 'Eagle LA', city: 'la' })), false);
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', city: 'fort-lauderdale' }), shape({ title: 'b', bar: 'Eagle' })), true);
+  // One door under two city labels (a mis-filed copy) is still one place.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'The Cuff Complex', city: 'nyc', location: '47.6150778, -122.3157208' }), shape({ title: 'b', bar: 'The Cuff Complex', city: 'seattle', location: '47.6151, -122.3157' })), true);
+  // Two pins a city apart are two places even when one side has no city.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'a', bar: 'Eagle', location: '26.156486, -80.138547' }), shape({ title: 'b', bar: 'Eagle', city: 'la', location: '34.0912127, -118.2840632' })), false);
+});
+
+test('w1211d city: a city label the model read is not a place — the venue on its own site is', () => {
+  const core = w1211dCityCore();
+  // e2e 2026-12-11: cuffcomplex.com's listing row came back "san diego"; the venue's own record of the night is in Seattle.
+  const listingRow = { title: 'Roar Presents: Timber', bar: 'The Cuff Complex', city: 'san-diego', website: 'https://cuffcomplex.com/events/roar-presents-timber', _sourcePageUrl: 'https://cuffcomplex.com/events?category=Held+at+Cuff+Complex' };
+  const ownRecord = { title: 'Roar Presents: Timber', bar: 'The Cuff Complex', city: 'seattle', address: '1533 13th Avenue Seattle, WA, 98122 United States', location: '47.6150778, -122.3157208', pinSource: 'curated' };
+  assert.deepEqual(core.readCityPlaceFacts(listingRow).map(fact => `${fact.kind}:${fact.city}`), ['venue-site:seattle']);
+  const shape = (event) => core.buildIdentityComparisonShape(event);
+  assert.equal(core.areIdentityPlacesSimilar(shape(listingRow), shape(ownRecord)), true, 'the two records of one night still meet');
+  // An aggregator's copy with the same wrong label and no site of its own: the full curated name still answers.
+  assert.equal(core.areIdentityPlacesSimilar(shape({ title: 'Timber', bar: 'The Cuff Complex', city: 'la' }), shape(ownRecord)), true);
+  // A row whose own facts name two cities answers for neither, and still meets the venue's record.
+  const torn = { title: 'Roar Presents: Timber', bar: 'Cuff Complex', address: 'BROOKLYN, NY', city: 'nyc', website: 'https://cuffcomplex.com/events/roar-presents-timber' };
+  assert.equal(core.getVenueScopeCity(torn), '');
+  assert.equal(core.isSameVenueScope(shape(torn), shape(ownRecord)), true);
+  // A family stem answers for nobody: the label stands.
+  assert.equal(core.getVenueScopeCity({ title: 'x', bar: 'Eagle', city: 'la' }), 'la');
+  // Filed where the venue is, once settled; a city that is no configured city is left to its own gate.
+  const { result } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(listingRow));
+  assert.equal(result, '', '"san-diego" is not a configured city in this fixture: not a default to overrule');
+  const filedNyc = { ...listingRow, city: 'nyc', timezone: 'America/New_York' };
+  assert.equal(w1211dCityQuiet(() => core.settleCityFromPlaceFacts(filedNyc)).result, 'moved');
+  assert.equal(filedNyc.city, 'seattle');
+  assert.equal(filedNyc.timezone, 'America/Los_Angeles');
+  // The venue's name on somebody else's site is no venue-site fact.
+  assert.deepEqual(core.readCityPlaceFacts({ title: 'x', bar: 'The Cuff Complex', city: 'nyc', website: 'https://thebearcalendar.example/e/1' }), []);
+});

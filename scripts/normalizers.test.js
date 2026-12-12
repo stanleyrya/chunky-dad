@@ -5305,3 +5305,46 @@ test('LocationNormalizer: the venue-site fill accepts the listed door however it
   assert.equal(w1211dLodgeQuiet(() => normalizer.fillVenueFromSiteIdentityInResolvedCity(other, 'nyc')).result, false);
   assert.equal(other.bar, undefined);
 });
+
+// === Wave 2026-12-11d (city): a name word never outranks the listing page's own place ===
+function w1211dCityNormalizer() {
+  const core = new SharedCore({
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc', 'brooklyn', 'queens'] },
+    brisbane: { timezone: 'Australia/Brisbane', patterns: ['brisbane'] }
+  }, { eventSchema: EventSchema, bars: { nyc: [{ name: 'Queens Tavern', address: '12 Jackson Ave, Queens, NY 11101' }] } });
+  return new LocationNormalizer(core);
+}
+
+test('w1211d city: a row read from a city page is not filed by a word of its title, venue or street line', () => {
+  const normalizer = w1211dCityNormalizer();
+  const start = '2030-12-19T09:00:00.000Z';
+  // Run 20261211-165919, whereto.party: "Queens Wharf" on the Brisbane page.
+  const wharf = { title: 'Emo Afloat | Summer Edition', bar: 'Queens Wharf', startDate: start, _sourcePageUrl: 'https://whereto.party/in/brisbane' };
+  const wharfLines = captureConsoleLog(() => { normalizer.normalize(wharf); });
+  assert.equal(wharf.city, 'brisbane');
+  assert.equal(wharf._citySource, 'page-path');
+  assert.equal(wharfLines.filter(line => line.startsWith('🧭 CITY:')).length, 1);
+  // A place with no calendar here: unknown, parked like a city the page text names.
+  const gurgaon = { title: 'Room XO Presents Bass Queens ft. Stella Bossi', bar: 'ROOM XO Gurgaon', startDate: start, _sourcePageUrl: 'https://whereto.party/in/gurugram' };
+  captureConsoleLog(() => { normalizer.normalize(gurgaon); });
+  assert.equal(gurgaon.city, 'unknown');
+  assert.equal(gurgaon._unrecognizedCity, 'gurugram');
+  // A street line that carries a city's word is a name word too.
+  const street = { title: 'New Year Celebration', bar: 'New York Street', address: '2027 at New York Street', startDate: start, _sourcePageUrl: 'https://whereto.party/in/delhi' };
+  captureConsoleLog(() => { normalizer.normalize(street); });
+  assert.equal(street.city, 'unknown');
+  // The page of that very city, a page that names no place, and an event page under /events/: untouched.
+  const own = { title: 'Queens Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://whereto.party/in/new-york' };
+  captureConsoleLog(() => { normalizer.normalize(own); });
+  assert.equal(own.city, 'nyc');
+  const noPlace = { title: 'Brooklyn Bear Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://promoter.example/calendar' };
+  captureConsoleLog(() => { normalizer.normalize(noPlace); });
+  assert.equal(noPlace.city, 'nyc');
+  const eventPage = { title: 'Brooklyn Bear Night', bar: 'Some Bar', startDate: start, _sourcePageUrl: 'https://promoter.example/events/brooklyn-bear-night' };
+  captureConsoleLog(() => { normalizer.normalize(eventPage); });
+  assert.equal(eventPage.city, 'nyc');
+  // A hard place fact that agrees with the word keeps it: the address names the town, the curated door is there.
+  const stated = { title: 'Queens Night', bar: 'Queens Tavern', address: '12 Jackson Ave, Queens, NY 11101', startDate: start, _sourcePageUrl: 'https://agg.example/in/brisbane' };
+  captureConsoleLog(() => { normalizer.normalize(stated); });
+  assert.equal(stated.city, 'nyc');
+});
