@@ -140,6 +140,16 @@ const CURATED_BAR_SAME_PLACE_KM = 0.025;
 // agree to the last decimal — run 20261211-054609 raised ten override cards
 // for "Bears Are Animals" over a pin 0.9 m from the saved one.
 const SAME_PIN_KM = CURATED_BAR_SAME_PLACE_KM;
+// A configured city's AREA is this far around its configured centre — the
+// same radius the geocoder already refuses candidates beyond
+// (normalizers.js CITY_CENTER_RADIUS_KM). The cities config carries a centre
+// and nothing else, so this is the one geometry every "is this pin in that
+// city" question shares.
+const CITY_AREA_RADIUS_KM = 50;
+// Two pins this close (degrees, each axis) are one place for the identity
+// rungs (areIdentityPlacesSimilar) — and the only thing that lets a venue
+// comparison cross two different city labels (isSameVenueScope).
+const IDENTITY_SAME_PLACE_DEGREES = 0.002;
 // Consecutive connection-level failures on one host, with no success this run,
 // before the rest of that host's queue is skipped (see noteHostReachability).
 // Three is enough to tell "this host is down" from one flaky request.
@@ -6504,6 +6514,15 @@ class SharedCore {
         const overnightDetail = this.describeImprobableOvernightSpan(event);
         if (overnightDetail) flags.push({ code: 'improbable-overnight-span', detail: overnightDetail });
 
+        // 12. city-conflict — the record's hard place facts name two cities
+        //     (settleCityFromPlaceFacts): the write is withheld, and both
+        //     readings ride on the flag so every surface that shows a
+        //     record's flags shows them.
+        if (SharedCore.isCityConflictWithheld(event)) {
+            const facts = Array.isArray(event._cityConflictWithheld.facts) ? event._cityConflictWithheld.facts : [];
+            flags.push({ code: 'city-conflict', detail: facts.map(fact => `${fact.city}: ${fact.evidence}`).join('; ') || 'its place facts name two cities' });
+        }
+
         return flags;
     }
 
@@ -7268,6 +7287,289 @@ class SharedCore {
         const cities = [...new Set(matches.map(match => match.city))];
         if (cities.length > 1) return { ambiguousCities: cities };
         return matches[0];
+    }
+
+    // === One city per event, from its place (2026-12-11) ===
+    // Run 20261211-165919 filed a Seattle karaoke night (The Cuff Complex,
+    // 1533 13th Avenue, curated pin in Seattle) under nyc: one of its three
+    // records carried a model-read "BROOKLYN, NY", the parser merges took
+    // the address and the pin from the venue's own page and the city and
+    // the clock zone from the other record. A city is not a field to
+    // arbitrate — it is where the event's place is. Three things about a
+    // record say where that is, each a HARD place fact:
+    //   door    — its venue name and numbered street line answer to the
+    //             curated bars of exactly one city (findCuratedBarCityByDoor);
+    //   venue-site — its venue is, by its full name, the curated bar of
+    //             exactly one city (findCuratedBarCityByName: never a family
+    //             stem like "Eagle"), and the record was read on that bar's
+    //             own site (findCuratedCityByWebsiteHost) — two curated
+    //             records that agree. cuffcomplex.com's listing rows came
+    //             back from the model as "san diego", "denver", "brooklyn";
+    //   pin     — a pin that is not a geocoder's guess (pinSource curated or
+    //             page) sits in the area of exactly one configured city;
+    //   address — the address names the locality of exactly one configured
+    //             city (readAddressLocalityCity), and the record's pin, when
+    //             it has one, is in that city's area (a geocoder that put the
+    //             address somewhere else read another town of that name).
+    // A geocoded pin alone is derived from the address and the city it was
+    // asked about, so it never stands as a fact; it only vetoes.
+
+    // The configured cities whose area holds this "lat, lng" pair, nearest
+    // first: [{ city, km }]. Empty when it is no pair or no area holds it.
+    getCitiesAroundPin(location) {
+        const pin = this.parseCoordinatePair(typeof location === 'string' ? location.trim() : location);
+        if (!pin || !this.cities || typeof this.cities !== 'object') return [];
+        const around = [];
+        for (const [cityKey, cityData] of Object.entries(this.cities)) {
+            const centre = cityData && cityData.coordinates;
+            if (!centre || !Number.isFinite(Number(centre.lat)) || !Number.isFinite(Number(centre.lng))) continue;
+            const km = this.coordinatePairDistanceKm(`${pin.lat}, ${pin.lng}`, `${Number(centre.lat)}, ${Number(centre.lng)}`);
+            if (km !== null && km <= CITY_AREA_RADIUS_KM) around.push({ city: cityKey, km });
+        }
+        return around.sort((a, b) => a.km - b.km);
+    }
+
+    // The region tokens a city's own curated bars write after their town
+    // ("CA", "NY", "ON"): every 2–3 capital-letter word of their addresses.
+    // Data-derived — the bars file is the only vocabulary.
+    getCuratedRegionTokens(cityKey) {
+        const tokens = new Set();
+        const cityBars = this.bars && typeof this.bars === 'object' ? this.bars[cityKey] : null;
+        for (const bar of (Array.isArray(cityBars) ? cityBars : [])) {
+            const address = bar && typeof bar.address === 'string' ? bar.address : '';
+            for (const token of (address.match(/\b[A-Z]{2,3}\b/g) || [])) tokens.add(token);
+        }
+        return tokens;
+    }
+
+    // The configured city an address names AS ITS LOCALITY, or null:
+    // { city, text }. A configured name or pattern counts only where an
+    // address writes its town — at the end, before a comma, a postal code
+    // or a region token ("1533 13th Avenue Seattle, WA", "BROOKLYN, NY") —
+    // never inside a street line ("2027 at New York Street", "Queens
+    // Wharf", "123 Brooklyn Ave"). A region token the city's own curated
+    // bars never write ("Hollywood, FL" against Los Angeles' "CA") names
+    // another town of that name. Two cities named → null.
+    readAddressLocalityCity(address) {
+        const raw = typeof address === 'string' ? address.replace(/\s+/g, ' ').trim() : '';
+        if (!raw || !this.cityMappings || typeof this.cityMappings !== 'object') return null;
+        const folded = this.foldDiacritics(raw);
+        if (folded.length !== raw.length) return null;
+        const found = new Map();
+        for (const [patterns, cityKey] of Object.entries(this.cityMappings)) {
+            for (const pattern of String(patterns).split('|')) {
+                const name = this.foldDiacritics(pattern);
+                if (name.length < 3) continue;
+                let from = folded.indexOf(name);
+                for (; from >= 0; from = folded.indexOf(name, from + 1)) {
+                    const before = folded.slice(0, from);
+                    const after = raw.slice(from + name.length);
+                    if (/[\p{L}\p{N}]$/u.test(before) || /^[\p{L}\p{N}]/u.test(after)) continue;
+                    // "123 Brooklyn Ave": the word after the house number that
+                    // opens the street line is a street ("…, 10777 Berlin" is
+                    // a postal code, in a later segment).
+                    if (/^\d+[a-z]?\s+$/.test(before)) continue;
+                    const tail = after.match(/^\s*(?:$|,(?:\s*([A-Z]{2,3})(?=\s*(?:,|\d|$)))?|\d{4,}|([A-Z]{2,3})(?=\s*(?:,|\d|$)))/);
+                    if (!tail) continue;
+                    const region = tail[1] || tail[2] || '';
+                    if (region) {
+                        const known = this.getCuratedRegionTokens(cityKey);
+                        if (known.size > 0 && !known.has(region)) continue;
+                    }
+                    if (!found.has(cityKey)) found.set(cityKey, raw.slice(from, from + name.length));
+                    break;
+                }
+            }
+        }
+        if (found.size !== 1) return null;
+        const [city, text] = [...found.entries()][0];
+        return { city, text };
+    }
+
+    // The hard place facts of one record: [{ kind, city, evidence }].
+    readCityPlaceFacts(event) {
+        if (!event || typeof event !== 'object') return [];
+        const facts = [];
+        const bar = typeof event.bar === 'string' ? event.bar.trim() : '';
+        const address = typeof event.address === 'string' ? event.address.trim() : '';
+        if (bar && address) {
+            const door = this.findCuratedBarCityByDoor(bar, address);
+            if (door && !door.ambiguousCities && door.city && door.bar) {
+                facts.push({ kind: 'door', city: String(door.city).toLowerCase(), evidence: `"${bar}" at "${address}" is the door of the curated "${door.bar.name}"` });
+            }
+        }
+        const namedBar = bar ? this.findCuratedBarCityByName(bar) : null;
+        if (namedBar && !namedBar.ambiguousCities && !namedBar.genericStem && namedBar.city && namedBar.bar) {
+            const seenHosts = [];
+            for (const candidate of [event.website, event.url, event._sourcePageUrl]) {
+                const hostKey = this.getWebsiteHostKey(candidate);
+                if (!hostKey || seenHosts.includes(hostKey)) continue;
+                seenHosts.push(hostKey);
+                const site = this.findCuratedCityByWebsiteHost(hostKey);
+                if (!site || site.ambiguousCities || String(site.city || '').toLowerCase() !== String(namedBar.city).toLowerCase()) continue;
+                facts.push({ kind: 'venue-site', city: String(namedBar.city).toLowerCase(), evidence: `"${bar}" is the curated "${namedBar.bar.name}" of ${namedBar.city}, read on its own site ${hostKey}` });
+                break;
+            }
+        }
+        const location = typeof event.location === 'string' ? event.location.trim() : '';
+        const hasPin = this.isCoordinatePair(location);
+        const around = hasPin ? this.getCitiesAroundPin(location) : [];
+        const pinSource = String(event.pinSource || '').trim().toLowerCase();
+        if (hasPin && (pinSource === 'curated' || pinSource === 'page') && around.length === 1) {
+            facts.push({ kind: 'pin', city: around[0].city, evidence: `its ${pinSource} pin ${location} is ${Math.round(around[0].km)} km from the centre of ${around[0].city}` });
+        }
+        const locality = address ? this.readAddressLocalityCity(address) : null;
+        if (locality && (!hasPin || around.some(entry => entry.city === locality.city))) {
+            facts.push({ kind: 'address', city: locality.city, evidence: `its address "${address}" names ${locality.text}` });
+        }
+        return facts;
+    }
+
+    // PLACE EVIDENCE OUTRANKS A DEFAULT. Every hard place fact of the record
+    // names one city and the record is filed elsewhere (a parser default, a
+    // listing page's city, a title word, a merge's pick) → it is filed where
+    // its place is, its zone follows, and one 🧭 CITY line says what was
+    // overruled. The facts name two cities → nobody picks: the record is
+    // stamped _cityConflictWithheld with both and never written
+    // (filterEventsForExecution). No fact → nothing changes; a default still
+    // fills what nothing else states.
+    // The start is NOT moved: after a merge nobody can say which zone the
+    // clock was read in, so the instant stands and the line says so.
+    // Returns 'moved', 'conflict' or ''.
+    settleCityFromPlaceFacts(event, options = {}) {
+        if (!event || typeof event !== 'object') return '';
+        const facts = this.readCityPlaceFacts(event);
+        delete event._cityConflictWithheld;
+        if (facts.length === 0) return '';
+        const title = event.title || event.name || 'Unknown';
+        const filed = typeof event.city === 'string' && event.city.trim() ? event.city.trim().toLowerCase() : 'unknown';
+        // A value that names no configured city (another calendar's name, a
+        // city with no calendar yet) is not a default to overrule: its own
+        // gates answer for it (🗺️ NO CITY CALENDAR).
+        if (filed !== 'unknown' && !(this.cities && this.cities[filed])) return '';
+        const named = [...new Set(facts.map(fact => fact.city))];
+        if (named.length > 1) {
+            event._cityConflictWithheld = { filed, facts: facts.map(fact => ({ ...fact })) };
+            console.log(`🧭 CITY: "${title}" is filed under ${filed}, and its place facts name ${named.join(' and ')} (${facts.map(fact => fact.evidence).join('; ')}) — nobody picks: write withheld, both shown`);
+            return 'conflict';
+        }
+        const city = named[0];
+        if (city === filed) return '';
+        const how = event._citySource ? `by ${event._citySource}` : 'by its source';
+        const oldZone = filed !== 'unknown' ? this.getCityTimezone(filed) : null;
+        const newZone = this.getCityTimezone(city);
+        const ownZone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        let zoneNote = '';
+        if (newZone && (!ownZone || ownZone === oldZone) && ownZone !== newZone) {
+            event.timezone = newZone;
+            zoneNote = ownZone ? `; zone ${ownZone} → ${newZone}, the start is the instant it was read as` : `; zone ${newZone}`;
+        }
+        event._cityMovedFrom = filed;
+        event.city = city;
+        event._citySource = 'place-fact';
+        const stage = options && options.stage ? ` (${options.stage})` : '';
+        console.log(`🧭 CITY: "${title}" was filed under ${filed} ${how}, but ${facts.map(fact => fact.evidence).join(' and ')} — the place decides: filed under ${city}${zoneNote}${stage}`);
+        return 'moved';
+    }
+
+    settleCitiesFromPlaceFacts(events, options = {}) {
+        const summary = { moved: 0, conflicts: 0 };
+        for (const event of (Array.isArray(events) ? events : [])) {
+            const outcome = this.settleCityFromPlaceFacts(event, options);
+            if (outcome === 'moved') summary.moved++;
+            if (outcome === 'conflict') summary.conflicts++;
+        }
+        return summary;
+    }
+
+    static isCityConflictWithheld(event) {
+        return Boolean(event && typeof event === 'object' && event._cityConflictWithheld && typeof event._cityConflictWithheld === 'object');
+    }
+
+    // One spelling per city for the scope test: a config key as it is, else
+    // the key whose name, pattern or alias the value is ("montréal" →
+    // montreal, the same folded lookup as getCityTimezone), else the value
+    // itself, folded.
+    resolveCityKeyForScope(city) {
+        const raw = String(city || '').trim().toLowerCase();
+        if (!raw || !this.cities || typeof this.cities !== 'object' || this.cities[raw]) return raw;
+        const folded = this.foldDiacritics(raw);
+        for (const [key, cityData] of Object.entries(this.cities)) {
+            const names = [key, cityData && cityData.name]
+                .concat(cityData && Array.isArray(cityData.patterns) ? cityData.patterns : [])
+                .concat(cityData && Array.isArray(cityData.aliases) ? cityData.aliases : []);
+            if (names.some(name => this.foldDiacritics(name) === folded)) return key;
+        }
+        return folded;
+    }
+
+    // ONE VENUE IS IN ONE CITY. May these two records' venues be compared
+    // at all? Run 20261211-165919: "ONYX Bar Night" at Fort Lauderdale's
+    // "Eagle" raised ⚔️ OVERLAP chips against "Dallas Eagle" and "Eagle
+    // LA" — the bar-name rung ("eagle" inside "dallaseagle") never asked
+    // where either bar is. Every venue comparison asks here first:
+    //   - two pins within the identity same-place tolerance are one place,
+    //     whatever each record's city says;
+    //   - otherwise two different (known) cities are two places, and so are
+    //     two pins farther apart than a city's area;
+    //   - a side with no city and no pin says nothing (as before).
+    // The city a record is FILED under is a label, and labels are wrong
+    // (the model read "san diego" off a Cuff Complex listing row, and the
+    // row must still meet the venue's own record of that night): when two
+    // labels differ, each side answers with the city its place names
+    // (getVenueScopeCity) before the pair is called two places.
+    // Takes records or identity shapes (city + coordinates/location).
+    getVenueScopeCity(record) {
+        const source = record && record._record && typeof record._record === 'object' ? record._record : record;
+        if (!source || typeof source !== 'object') return '';
+        const label = typeof source.city === 'string' && source.city.trim() && source.city.trim().toLowerCase() !== 'unknown'
+            ? this.resolveCityKeyForScope(source.city) : '';
+        const signature = [label, source.bar, source.address, source.location, source.pinSource, source.website, source.url, source._sourcePageUrl]
+            .map(value => (typeof value === 'string' ? value : '')).join('\u0001');
+        if (!this._venueScopeCityCache || this._venueScopeCityCache.size > 20000) this._venueScopeCityCache = new Map();
+        if (this._venueScopeCityCache.has(signature)) return this._venueScopeCityCache.get(signature);
+        let city = label;
+        const named = [...new Set(this.readCityPlaceFacts(source).map(fact => fact.city))];
+        if (named.length === 1) {
+            city = named[0];
+        } else if (named.length > 1) {
+            // Its own facts name two cities: it answers for neither, and
+            // still meets the record it is a misread copy of.
+            city = '';
+        } else if (typeof source.bar === 'string' && source.bar.trim()) {
+            // No hard fact: a venue that is, by its full name, the curated
+            // bar of exactly one city still answers for itself.
+            const namedBar = this.findCuratedBarCityByName(source.bar);
+            if (namedBar && !namedBar.ambiguousCities && !namedBar.genericStem && namedBar.city) city = String(namedBar.city).toLowerCase();
+        }
+        this._venueScopeCityCache.set(signature, city);
+        return city;
+    }
+
+    isSameVenueScope(recordA, recordB) {
+        if (!recordA || !recordB) return true;
+        const pinOf = (record) => {
+            const given = record.coordinates;
+            if (given && Number.isFinite(given.lat) && Number.isFinite(given.lng)) return { lat: given.lat, lng: given.lng };
+            return this.parseCoordinatePair(typeof record.location === 'string' ? record.location.trim() : null);
+        };
+        const cityOf = (record) => {
+            const city = typeof record.city === 'string' ? record.city.trim().toLowerCase() : '';
+            return city && city !== 'unknown' ? this.resolveCityKeyForScope(city) : '';
+        };
+        const pinA = pinOf(recordA);
+        const pinB = pinOf(recordB);
+        if (pinA && pinB) {
+            if (Math.abs(pinA.lat - pinB.lat) <= IDENTITY_SAME_PLACE_DEGREES && Math.abs(pinA.lng - pinB.lng) <= IDENTITY_SAME_PLACE_DEGREES) return true;
+            const km = this.coordinatePairDistanceKm(`${pinA.lat}, ${pinA.lng}`, `${pinB.lat}, ${pinB.lng}`);
+            if (km !== null && km > CITY_AREA_RADIUS_KM) return false;
+        }
+        const cityA = cityOf(recordA);
+        const cityB = cityOf(recordB);
+        if (!(cityA && cityB && cityA !== cityB)) return true;
+        const placeA = this.getVenueScopeCity(recordA);
+        const placeB = this.getVenueScopeCity(recordB);
+        return !(placeA && placeB && placeA !== placeB);
     }
 
     // A VIRTUAL EVENT BELONGS TO ITS ORGANIZER'S CITY (owner, 2026-09-29:
@@ -11535,6 +11837,10 @@ Rules:
         // routed or dropped here, so they never surface as website candidates
         // in merge arbitration — see canonicalizeIdentityLinks.
         this.placeVirtualEventsAtSourceHome(deduplicatedEvents, effectiveParserConfig);
+        // A record is filed where its place is, before the bear check files
+        // it in a pile (settleCityFromPlaceFacts): after the parser fold, so
+        // a merged record is read with everything its pages said.
+        this.settleCitiesFromPlaceFacts(deduplicatedEvents, { stage: 'after the parser fold' });
         this.canonicalizeIdentityLinks(deduplicatedEvents);
         // Nights of one party share its text before anything judges them
         // (see borrowPartyDescriptions): after dedup, so each night is one
@@ -29089,6 +29395,9 @@ Rules:
             (!event?._pastCreateWithheld || Boolean(event?._ownerReviewApproved)) &&
             // No resolvable city → no calendar (stamp site: the same place).
             event?._unresolvedCityWithheld !== true &&
+            // Its place facts name two cities (settleCityFromPlaceFacts):
+            // nobody picks a calendar for it.
+            !SharedCore.isCityConflictWithheld(event) &&
             // A city that names no CONFIGURED city calendar: the only calendars
             // a scraped event may ever be written to are the city calendars in
             // the cities config. Anything else on the phone is a curated
@@ -29215,6 +29524,7 @@ Rules:
             '_pastSpanWithheld',
             '_pastCreateWithheld',
             '_unresolvedCityWithheld',
+            '_cityConflictWithheld',
             '_noCityCalendarWithheld',
             '_announcementOnlyWithheld',
             '_seriesLevelFillWithheld',
@@ -29262,6 +29572,10 @@ Rules:
             return `WITHHELD (already over, not proposed as new${reason ? ` — ${reason}` : ''})`;
         }
         if (event._unresolvedCityWithheld === true) return 'WITHHELD (no resolvable city — no calendar)';
+        if (SharedCore.isCityConflictWithheld(event)) {
+            const facts = Array.isArray(event._cityConflictWithheld.facts) ? event._cityConflictWithheld.facts : [];
+            return `WITHHELD (its place names two cities — ${facts.map(fact => `${fact.city}: ${fact.evidence}`).join('; ') || 'no calendar picked'})`;
+        }
         if (event._noCityCalendarWithheld) {
             const city = String(event._noCityCalendarWithheld.city || '').trim();
             return `WITHHELD (city${city ? ` "${city}"` : ''} has no configured city calendar — a scraped event is never written to a non-city calendar)`;
@@ -30955,6 +31269,11 @@ Rules:
         // Use default merge mode since parser-level mergeMode is handled by field priorities
         const mergeMode = config.mergeMode || 'upsert';
 
+        // The city chooses the calendar every record below is compared
+        // with: settled from the record's own place first, once more after
+        // the cross-parser fold (settleCityFromPlaceFacts).
+        this.settleCitiesFromPlaceFacts(events, { stage: 'before the calendar' });
+
         // Per-run calendar-stickiness tally (report-only observation phase).
         this.resetCalendarStickinessStats();
 
@@ -32020,7 +32339,7 @@ Rules:
             // parsed record came out as "[Circular]" on the analyzed one
             // (replay 2026-10-11: every aggregator-pointer card lost its
             // facts). Cloned here, each copy is written in full.
-            for (const stampKey of ['_aggregatorUnbackedWithheld', '_imageReusedFrom', '_chimeraWithheld', '_loneCrawlWithheld']) {
+            for (const stampKey of ['_aggregatorUnbackedWithheld', '_imageReusedFrom', '_chimeraWithheld', '_loneCrawlWithheld', '_cityConflictWithheld']) {
                 if (event[stampKey] && typeof event[stampKey] === 'object') {
                     analyzedEvent[stampKey] = JSON.parse(JSON.stringify(event[stampKey]));
                 }
@@ -34307,6 +34626,10 @@ Rules:
             // The event's own shortName values, kept apart so the name rung
             // can tell a one-word label from a title (see areIdentityNamesSimilar).
             shortNames: [...new Set(shortNames)],
+            // Where the record is filed: a venue comparison never reaches
+            // across two cities (isSameVenueScope).
+            city: String(event.city || '').trim().toLowerCase(),
+            _record: event,
             bar: String(event.bar || fields.bar || '').trim(),
             address: String(event.address || fields.address || '').trim(),
             locationText: typeof event.location === 'string' ? event.location : '',
@@ -34397,6 +34720,9 @@ Rules:
     }
 
     areIdentityPlacesSimilar(shapeA, shapeB) {
+        // One venue is in one city: "Eagle" in Fort Lauderdale is never the
+        // "Eagle" of Los Angeles (isSameVenueScope).
+        if (!this.isSameVenueScope(shapeA, shapeB)) return false;
         const barA = this.normalizeIdentityText(shapeA.bar);
         const barB = this.normalizeIdentityText(shapeB.bar);
         if (barA && barB) {
@@ -34439,8 +34765,8 @@ Rules:
         }
 
         if (shapeA.coordinates && shapeB.coordinates &&
-            Math.abs(shapeA.coordinates.lat - shapeB.coordinates.lat) <= 0.002 &&
-            Math.abs(shapeA.coordinates.lng - shapeB.coordinates.lng) <= 0.002) {
+            Math.abs(shapeA.coordinates.lat - shapeB.coordinates.lat) <= IDENTITY_SAME_PLACE_DEGREES &&
+            Math.abs(shapeA.coordinates.lng - shapeB.coordinates.lng) <= IDENTITY_SAME_PLACE_DEGREES) {
             return true;
         }
 
@@ -36263,6 +36589,9 @@ Rules:
 
     getCrossSourceVenueIdentity(eventA, eventB) {
         if (!eventA || !eventB) return null;
+        // Same bar name, same street line, same page host: none of them is
+        // one venue across two cities (isSameVenueScope).
+        if (!this.isSameVenueScope(eventA, eventB)) return null;
         const barA = this.normalizeBarNameKey(eventA.bar);
         const barB = this.normalizeBarNameKey(eventB.bar);
         if (barA && barB && barA === barB) return 'bar';

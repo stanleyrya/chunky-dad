@@ -29,6 +29,8 @@ A bear-check rule (keyword tier, poster rule: anything that changes a keep or a 
 
 `scripts/replay-owner-memory.js <repo> [--runs N] [--what-if-manual]` replays the two rules that carry a decision the owner already made onto another source's copy of the same night: per run, with the decision store as it stood when that run started, the NEW proposals that are a night an approved removal card took off the calendar (held back when only a listing site states it, proposed and marked when a first-party source does), and every kept record that is the same night as one his stored verdict dropped, with the record it met and the identity rung. Read every pairing it prints: two parties in one slot must never be in the list.
 
+`scripts/replay-city-rules.js <base-repo> <new-repo> [--runs N]` replays the city rules, old tree against new: every kept and dropped record the new tree files in another city than the run did, with the place facts that decided (`SharedCore.settleCityFromPlaceFacts`; a record moved away from the city its venue is in is a wrong move), every record whose facts name two cities (withheld), the venue overlap findings the new tree no longer raises (each must be a pair in two cities, `SharedCore.isSameVenueScope`; `SLOT TAKEN` marks one that also withheld a write), record pairs the two trees fold differently, and records whose stored bear verdict answers differently.
+
 For a rule that is none of those, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after
