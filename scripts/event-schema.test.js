@@ -1060,3 +1060,296 @@ test('meeting block: saved notes that stored the block as key: value lines parse
   assert.equal(fields.description, 'For daddies and younger guys. More info at dadsnladsnyc.com.');
   assert.equal(fields.bearSource, 'keyword');
 });
+
+// ---------------------------------------------------------------------------
+// The city page's venue rule (js/calendar-core.js describeVenue) and what the
+// loader draws from it: curated names, venue notes, the bar's icon as a
+// fallback and the neutral letter chip.
+// ---------------------------------------------------------------------------
+
+function w1211dSiteCalendarCore() {
+  const noop = () => {};
+  globalThis.logger = globalThis.logger || {
+    componentInit: noop, componentLoad: noop, componentError: noop,
+    apiCall: noop, debug: noop, info: noop, warn: noop, time: noop, timeEnd: noop
+  };
+  const CalendarCore = require('../js/calendar-core.js');
+  return new CalendarCore();
+}
+
+const W1211D_SITE_NYC_CONFIG = { name: 'New York', aliases: ['new-york'], patterns: ['new york', 'nyc', 'manhattan', 'brooklyn', 'queens', 'bronx'] };
+const W1211D_SITE_NYC_BARS = [
+  { name: 'Rockbar', website: 'https://www.rockbarnyc.com', faviconBg: '#030303', faviconPlate: '#000000', palette: '#030303:90:0 #ffffff:10:0', accent: '#030303' },
+  { name: 'Eagle NYC', website: 'http://eagle-ny.com' },
+  { name: 'Nowhere Bar' },
+  { name: "Ty's" },
+  { name: 'Bareburger' },
+  { name: "Bareburger Hell's Kitchen" },
+  { name: 'The Stonewall Inn', website: 'https://thestonewallinnnyc.com' }
+];
+
+test('describeVenue: two spellings of one curated bar are one venue under the curated name', () => {
+  const core = w1211dSiteCalendarCore();
+  const at = bar => core.describeVenue({ bar, coordinates: { lat: 40.7, lng: -74 } }, W1211D_SITE_NYC_BARS, 'nyc', W1211D_SITE_NYC_CONFIG);
+  for (const spelling of ['Rockbar', 'Rockbar NYC', 'ROCKBAR NYC', 'rockbar ', 'The Rockbar']) {
+    const venue = at(spelling);
+    assert.equal(venue.kind, 'bar', spelling);
+    assert.equal(venue.label, 'Rockbar', spelling);
+    assert.equal(venue.key, 'bar:rockbar', spelling);
+  }
+  assert.equal(at('Nowhere').label, 'Nowhere Bar', 'one venue word dropped, exactly one bar answers');
+  assert.equal(at('Nowhere Bar').key, at('Nowhere').key);
+  assert.equal(at('The Eagle').label, 'Eagle NYC', "the city's own name set aside");
+  assert.equal(at('Eagle NYC ').label, 'Eagle NYC', 'a trailing space is not a different venue');
+  assert.equal(at('Stonewall Inn').label, 'The Stonewall Inn');
+
+  // Never folded: a name no curated bar answers to, and a bare name two bars share.
+  assert.equal(at('Somewhere Else').kind, 'place');
+  assert.equal(at('Somewhere Else').label, 'Somewhere Else');
+  assert.equal(at('Bareburger').label, 'Bareburger', 'the whole-name rung wins');
+  const two = core.describeVenue({ bar: 'Eagle' }, [{ name: 'Eagle NYC' }, { name: 'The Eagle Brooklyn' }], 'nyc', W1211D_SITE_NYC_CONFIG);
+  assert.equal(two.kind, 'place', 'two curated bars share the bare name: neither');
+  assert.equal(two.label, 'Eagle');
+  // No bars data: every label as written.
+  assert.equal(core.describeVenue({ bar: 'Rockbar NYC' }, null, 'nyc', W1211D_SITE_NYC_CONFIG).label, 'Rockbar NYC');
+  assert.equal(core.describeVenue({ bar: 'Rockbar NYC' }, [], 'nyc', W1211D_SITE_NYC_CONFIG).label, 'Rockbar NYC');
+});
+
+test('describeVenue: a venue with no pin, no curated bar and the shape of a sentence is a note, by shape alone', () => {
+  const core = w1211dSiteCalendarCore();
+  const of = (bar, coordinates) => core.describeVenue({ bar, coordinates }, W1211D_SITE_NYC_BARS, 'nyc', W1211D_SITE_NYC_CONFIG);
+  for (const sentence of ['Check instagram for this week’s location.', 'Check instagram for this week\'s location', 'DM us for the address!', 'location announced the day before', 'Somewhere in midtown, we will post it Friday.']) {
+    assert.equal(of(sentence).kind, 'note', sentence);
+    assert.equal(of(sentence).label, sentence);
+    assert.equal(of(sentence).key, '', 'a note is never a venue to group by');
+  }
+  // With a pin it is a place whatever it says.
+  assert.equal(of('Check instagram for this week’s location.', { lat: 40.7, lng: -74 }).kind, 'place');
+  // Names stay names: short, capitalised, name-plus-address, other scripts.
+  for (const name of ['TBA', 'Online/Virtual', 'WAREHOUSE', 'Oslo Bar & Bowling, Torggata 16, 0181 Oslo, Norge', 'Workshow — 173 rue Saint-Martin, 75003',
+    'The Yard at 9 Bob Note', 'The Pier by Hotel Delfin', 'Seattle Men in Leather', '烏托邦 Utopia Taipei', 'Bar Inc. of 5th St.', 'Harrison & 11th Streets', 'Virgin Voyages Brilliant Lady']) {
+    assert.equal(of(name).kind, 'place', name);
+    assert.equal(of(name).label, name);
+  }
+  assert.equal(of('').kind, 'none');
+  assert.equal(of('', { lat: 40.7, lng: -74 }).label, 'Location');
+});
+
+test('describeVenue mirrors the scraper: every published venue value resolves to the same curated bar as SharedCore.resolveCuratedBarOfName', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const core = w1211dSiteCalendarCore();
+  const { SharedCore } = require('./shared-core');
+  const siteConfig = require('../js/city-config.js');
+  const siteCities = siteConfig.CITY_CONFIG || siteConfig;
+  const scraperCities = require('./scraper-cities');
+  const root = path.join(__dirname, '..', 'data');
+  const bars = {};
+  for (const file of fs.readdirSync(path.join(root, 'bars')).filter(name => name.endsWith('.json'))) {
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, 'bars', file), 'utf8'));
+    if (Array.isArray(parsed)) bars[file.replace(/\.json$/, '')] = parsed;
+  }
+  const scraper = new SharedCore(scraperCities, { eventSchema: EventSchema, bars });
+  const quiet = console.log;
+  console.log = () => {};
+  let checked = 0;
+  let curated = 0;
+  try {
+    for (const city of Object.keys(bars)) {
+      const values = new Set(bars[city].map(bar => bar && bar.name).filter(Boolean));
+      // Fixed spellings that exercise every rung, in every city that has bars.
+      bars[city].forEach(bar => {
+        if (!bar || typeof bar.name !== 'string') return;
+        values.add(`The ${bar.name}`);
+        values.add(`${bar.name} ${(siteCities[city] && siteCities[city].name) || city}`);
+        values.add(bar.name.toUpperCase());
+        values.add(`${bar.name} Bar`);
+        values.add(bar.name.replace(/\s+(bar|club|lounge|pub)$/i, ''));
+      });
+      let calendar = null;
+      try { calendar = JSON.parse(fs.readFileSync(path.join(root, 'calendars', `${city}.json`), 'utf8')); } catch (error) { calendar = null; }
+      ((calendar && calendar.events) || []).forEach(event => { if (event && typeof event.bar === 'string' && event.bar.trim()) values.add(event.bar); });
+      for (const value of values) {
+        if (SharedCore.isPlaceholderVenueText(value)) continue;   // the scraper refuses these before the name rungs
+        const theirs = scraper.resolveCuratedBarOfName(value, city);
+        const ours = core.resolveCuratedBar(value, bars[city], city, siteCities[city]);
+        assert.equal(ours ? ours.name : null, theirs ? theirs.name : null, `${city}: "${value}"`);
+        checked++;
+        if (ours) curated++;
+      }
+    }
+  } finally {
+    console.log = quiet;
+  }
+  assert.ok(checked > 500, `values compared: ${checked}`);
+  assert.ok(curated > 200, `curated answers compared: ${curated}`);
+});
+
+let w1211dSiteLoaderClass = null;
+function w1211dSiteLoader(cityBars) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  if (!w1211dSiteLoaderClass) {
+    const noop = () => {};
+    const context = {
+      console,
+      window: {},
+      document: { addEventListener: noop },
+      navigator: {},
+      logger: new Proxy({}, { get: () => noop }),
+      setTimeout,
+      clearTimeout,
+      URL,
+      performance,
+      module: { exports: {} }
+    };
+    context.globalThis = context;
+    vm.createContext(context);
+    ['filename-utils.js', 'calendar-core.js', 'event-schema.js', 'dynamic-calendar-loader.js'].forEach(file => {
+      context.module = file === 'filename-utils.js' ? undefined : { exports: {} };
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', file), 'utf8'), context, { filename: file });
+    });
+    w1211dSiteLoaderClass = context.window.DynamicCalendarLoader;
+    assert.equal(typeof context.window.FilenameUtils.convertWebsiteUrlToFaviconPath, 'function', 'FilenameUtils loaded for the page');
+    assert.equal(typeof context.window.chunkyCardIconFailed, 'function', 'the failed-icon handler is published for the inline onerror');
+    w1211dSiteLoaderClass.w1211dSiteIconFailed = context.window.chunkyCardIconFailed;
+  }
+  // Prototype-only instance with just the state the venue and icon paths read.
+  const loader = Object.create(w1211dSiteLoaderClass.prototype);
+  loader.currentCity = 'nyc';
+  loader.currentCityConfig = W1211D_SITE_NYC_CONFIG;
+  loader.dataSource = 'cached';
+  loader.cityBarsByCity = new Map(cityBars ? [['nyc', cityBars]] : []);
+  loader.venueInfoCache = new WeakMap();
+  loader.venueLogged = new Set();
+  loader.eventColorsByCity = new Map([['nyc', new Map()]]);
+  loader.eventColorsRequests = new Map();
+  return loader;
+}
+
+test('city page venue row: curated name for a drifted spelling, a note without pin or map link, a place as written', () => {
+  const loader = w1211dSiteLoader(W1211D_SITE_NYC_BARS);
+  const drifted = loader.generateAuroraVenueRow({ bar: 'Rockbar NYC', coordinates: { lat: 40.73, lng: -74.01 } });
+  assert.match(drifted, />Rockbar<\/a>/, 'the curated name is the label');
+  assert.match(drifted, /class="map-link"/, 'a pinned bar keeps its directions link');
+  assert.doesNotMatch(drifted, /Rockbar NYC/);
+
+  const note = loader.generateAuroraVenueRow({ bar: 'Check instagram for this week’s location.' });
+  assert.match(note, /ec-venue-note/);
+  assert.match(note, /Check instagram for this week’s location\./, 'the whole sentence, never cut');
+  assert.doesNotMatch(note, /map-link|href=/, 'no link to nowhere');
+  assert.doesNotMatch(note, new RegExp('M8 16s6-5.686'), 'not the map pin glyph');
+
+  const place = loader.generateAuroraVenueRow({ bar: 'WAREHOUSE' });
+  assert.match(place, />WAREHOUSE</);
+  assert.doesNotMatch(place, /ec-venue-note|href=/);
+  assert.equal(loader.generateAuroraVenueRow({}), '', 'no venue, no row');
+
+  // Tooltips and the hidden venue text follow the same answer.
+  assert.equal(loader.pillTooltip({ name: 'Bear Happy Hour', bar: 'Check instagram for this week’s location.', time: '5PM-9PM' }),
+    'Bear Happy Hour (Check instagram for this week’s location.) - 5PM-9PM');
+  assert.equal(loader.pillTooltip({ name: 'UNDERBEAR "BAD" SANTA', bar: 'Rockbar NYC', time: '10PM-2AM' }),
+    'UNDERBEAR &quot;BAD&quot; SANTA at Rockbar - 10PM-2AM', 'curated name, and a quote can no longer end the attribute');
+  assert.equal(loader.venueNameForDisplay({ bar: 'Nowhere' }), 'Nowhere Bar');
+  assert.equal(loader.venueNameForDisplay({ bar: 'Check instagram for this week’s location.' }), '', 'a note is not a venue name');
+
+  // A stale calendar-core beside this loader (js is served with a cache TTL):
+  // yesterday's labels, never a thrown error.
+  const stale = w1211dSiteLoader(W1211D_SITE_NYC_BARS);
+  stale.describeVenue = undefined;
+  assert.match(stale.generateAuroraVenueRow({ bar: 'Rockbar NYC', coordinates: { lat: 40.73, lng: -74.01 } }), />Rockbar NYC<\/a>/);
+  assert.equal(stale.getEventIcon({ name: 'BEAST', bar: 'Rockbar' }), null);
+
+  // Without bars data the page shows what the calendar says, as before.
+  const bare = w1211dSiteLoader(null);
+  assert.match(bare.generateAuroraVenueRow({ bar: 'Rockbar NYC', coordinates: { lat: 40.73, lng: -74.01 } }), />Rockbar NYC<\/a>/);
+  assert.match(bare.generateAuroraVenueRow({ bar: 'Check instagram for this week’s location.' }), /ec-venue-note/, 'the note needs no bars data');
+});
+
+test('city page pictures: own icon, then the curated bar\'s icon and colours, then the letter chip only on a card with no picture', () => {
+  const loader = w1211dSiteLoader(W1211D_SITE_NYC_BARS);
+  const own = loader.getEventIcon({ name: 'Bears Are Animals', bar: 'Rockbar', website: 'https://animal.nyc' });
+  assert.equal(own.from, 'event');
+  assert.match(own.url, /^\/img\/favicons\/favicon-animal\.nyc/);
+
+  const borrowed = loader.getEventIcon({ name: 'BEAST', bar: 'ROCKBAR NYC', instagram: 'https://instagram.com/x' });
+  assert.equal(borrowed.from, 'bar');
+  assert.match(borrowed.url, /^\/img\/favicons\/favicon-rockbarnyc\.com/);
+  // A ticketing page is not the event's identity: the bar's icon stands in.
+  assert.equal(loader.getEventIcon({ name: 'GORDITOS', bar: 'Rockbar', website: 'https://www.eventbrite.com/e/1' }).from, 'bar');
+  assert.equal(loader.getFaviconPlateForEvent({ slug: 'beast', name: 'BEAST', bar: 'Rockbar' }), '#000000', "the bar's plate behind the bar's icon");
+  assert.ok(loader.getAuroraColorsForEvent({ slug: 'beast', name: 'BEAST', bar: 'Rockbar' }), "the bar's colours when the event has none");
+
+  assert.equal(loader.getEventIcon({ name: 'Fursdays', bar: "Ty's" }), null, 'a curated bar with no website has no icon to lend');
+  assert.equal(loader.getEventIcon({ name: 'Pop-up', bar: 'Somewhere Else' }), null);
+  assert.equal(loader.getAuroraColorsForEvent({ slug: 'popup', name: 'Pop-up', bar: 'Somewhere Else' }), null);
+
+  const tile = loader.generateAuroraFaviconHtml({ name: 'BEAST', bar: 'Rockbar' }, true);
+  assert.match(tile, /<span class="ec-fav"><img src="\/img\/favicons\/favicon-rockbarnyc\.com/);
+  const tileNoFlyer = loader.generateAuroraFaviconHtml({ name: 'BEAST', bar: 'Rockbar' }, false);
+  assert.match(tileNoFlyer, /data-letter="B"/, 'a failed icon on a picture-less card falls back to the chip');
+  assert.equal(loader.generateAuroraFaviconHtml({ name: 'Fursdays', bar: "Ty's" }, true), '', 'a card with a flyer needs no chip');
+  assert.equal(loader.generateAuroraFaviconHtml({ name: '🐻 fursdays', bar: "Ty's" }, false), '<span class="ec-fav ec-fav-blank" aria-hidden="true">F</span>');
+  assert.equal(loader.generateAuroraFaviconHtml({ name: '🐻🍺', bar: "Ty's" }, false), '', 'nothing to letter, nothing drawn');
+
+  // The inline onerror handler: chip when the card has no picture, gone otherwise.
+  const failed = w1211dSiteLoaderClass.w1211dSiteIconFailed;
+  const tileOf = letter => {
+    const state = { removed: false, classes: [], text: null, attrs: { 'data-letter': letter } };
+    const node = {
+      getAttribute: name => state.attrs[name] || null,
+      removeAttribute: name => { delete state.attrs[name]; },
+      remove: () => { state.removed = true; },
+      classList: { add: name => state.classes.push(name) }
+    };
+    Object.defineProperty(node, 'textContent', { set: value => { state.text = value; } });
+    return { node, state };
+  };
+  const withLetter = tileOf('B');
+  failed({ parentNode: withLetter.node });
+  assert.deepEqual([withLetter.state.removed, withLetter.state.classes, withLetter.state.text], [false, ['ec-fav-blank'], 'B']);
+  const withFlyer = tileOf('');
+  failed({ parentNode: withFlyer.node });
+  assert.equal(withFlyer.state.removed, true);
+});
+
+test('grid settle: the late scroll event of the page\'s own placement is not a swipe; a real scroll is, even back onto the same pixel', async () => {
+  const loader = w1211dSiteLoader(null);
+  const listeners = {};
+  const grid = { dataset: {}, scrollTop: 0, scrollLeft: 0, addEventListener: (name, fn) => { listeners[name] = fn; } };
+  let settles = 0;
+  loader.onGridSettle = () => { settles++; };
+  loader.suppressGridScrollUntil = 0;
+  loader.gridScrollTimer = 0;
+  loader.armGridScroll(grid);
+  const settleWindow = () => new Promise(resolve => setTimeout(resolve, 220));
+
+  // The page placed the strip at 1276 and its scroll event arrives after the suppression window.
+  grid.scrollTop = 1276;
+  loader.gridPlacedAt = { top: 1276, left: 0 };
+  listeners.scroll();
+  listeners.scroll();
+  await settleWindow();
+  assert.equal(settles, 0, 'still where it was placed: nobody scrolled');
+
+  // A person scrolls away: settles, and the placement is spent.
+  grid.scrollTop = 3876;
+  listeners.scroll();
+  await settleWindow();
+  assert.equal(settles, 1);
+  assert.equal(loader.gridPlacedAt, null);
+
+  // …and back onto the very same pixel: still a real scroll.
+  grid.scrollTop = 1276;
+  listeners.scroll();
+  await settleWindow();
+  assert.equal(settles, 2);
+
+  // Inside the suppression window nothing is scheduled, as before.
+  loader.suppressGridScrollUntil = performance.now() + 5000;
+  grid.scrollTop = 9000;
+  listeners.scroll();
+  await settleWindow();
+  assert.equal(settles, 2);
+});

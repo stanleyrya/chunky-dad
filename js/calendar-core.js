@@ -1896,6 +1896,173 @@ class CalendarCore {
         // Return offset in minutes (negative for timezones ahead of UTC)
         return -(sign * (hours * 60 + minutes));
     }
+
+    // ========== VENUES: WHAT A VENUE VALUE NAMES ==========
+    //
+    // A calendar event's venue slot (`bar`) is a spelling. Three questions are
+    // asked of it wherever the site labels or groups by venue (the cards, the
+    // pill tooltips, the map pins' icons, the share previews), and they are
+    // answered here once:
+    //
+    //   1. Is it one of the city's CURATED bars (data/bars/<city>.json)? Then
+    //      the curated name is shown, whatever the event spells: "Rockbar" and
+    //      "Rockbar NYC", "Nowhere" and "Nowhere Bar" are one venue.
+    //   2. Is it a NOTE rather than a place? The owner writes "Check instagram
+    //      for this week's location." for a roaming night. No pin, not a
+    //      curated bar and shaped like a sentence = a note: shown as words,
+    //      never as a place name, a map link or an "at <venue>".
+    //   3. Otherwise it is a place, shown as written.
+    //
+    // The name rungs MIRROR the scraper's SharedCore.resolveCuratedBarOfName /
+    // areBarValuesOneBar / cityBareBarNameKey / bareBarNameKey in
+    // scripts/shared-core.js (the scraper keeps a saved spelling when two
+    // names are one curated bar, so the page is where they become one label).
+    // Keep the two in step; the page never loads scraper code.
+
+    // A name as lowercase words: accents folded, apostrophes and full stops
+    // closed up ("Ty's" → tys, "L.A." → la), everything else a word break.
+    venueNameWords(name) {
+        return String(name === null || name === undefined ? '' : name)
+            .normalize('NFD').replace(/[̀-ͯ]/g, '')
+            .toLowerCase()
+            .replace(/['’.]/g, '')
+            .split(/[^a-z0-9]+/)
+            .filter(Boolean);
+    }
+
+    // Whole-name key: case, punctuation and a leading "the" set aside.
+    venueNameKey(name) {
+        return String(name || '')
+            .toLowerCase()
+            .replace(/^\s*the\s+/, '')
+            .replace(/[^a-z0-9]/g, '');
+    }
+
+    // The words a city config calls its own city (key, name, patterns,
+    // aliases), each as a word list, longest first.
+    cityOwnNameWordLists(cityKey, cityConfig) {
+        const key = String(cityKey || '').trim().toLowerCase();
+        if (!key) return [];
+        const config = cityConfig && typeof cityConfig === 'object' ? cityConfig : {};
+        const names = [key, config.name]
+            .concat(Array.isArray(config.patterns) ? config.patterns : [])
+            .concat(Array.isArray(config.aliases) ? config.aliases : []);
+        const lists = [];
+        const seen = new Set();
+        names.forEach(name => {
+            const words = this.venueNameWords(name);
+            if (words.length === 0 || seen.has(words.join(' '))) return;
+            seen.add(words.join(' '));
+            lists.push(words);
+        });
+        lists.sort((a, b) => b.length - a.length);
+        return lists;
+    }
+
+    // A venue name with the leading "the" and the city's own names removed,
+    // as one key ("The Eagle" and "Eagle NYC" are both "eagle" in nyc). ''
+    // when the city has no names or nothing is left.
+    cityBareVenueNameKey(name, cityNameWordLists) {
+        if (!Array.isArray(cityNameWordLists) || cityNameWordLists.length === 0) return '';
+        let words = this.venueNameWords(name);
+        if (words[0] === 'the') words = words.slice(1);
+        const kept = [];
+        for (let index = 0; index < words.length;) {
+            const cityName = cityNameWordLists.find(list => list.every((word, offset) => words[index + offset] === word));
+            if (cityName) { index += cityName.length; continue; }
+            kept.push(words[index]);
+            index += 1;
+        }
+        return kept.join('');
+    }
+
+    // The same key with one venue word dropped ("Nowhere Bar" → nowhere,
+    // "Bar Diamant Rouge" → diamantrouge), never below five characters.
+    venueBareNameKey(name, normalizedKey = null) {
+        let key = normalizedKey !== null ? normalizedKey : this.venueNameKey(name);
+        if (/^\s*(?:the\s+)?bar\s+\S/i.test(String(name || '')) && key.startsWith('bar') && key.length - 3 >= 5) key = key.slice(3);
+        const stripped = key.replace(/(bar|pub|club|lounge|tavern|saloon|nightclub)$/, '');
+        return stripped.length >= 5 ? stripped : key;
+    }
+
+    // The curated bar of the city a venue value answers to, or null: the whole
+    // name, then the name with the city's own names set aside, then that key
+    // with one venue word dropped. Past the whole-name rung exactly ONE
+    // curated bar must answer, so two bars are never folded together.
+    resolveCuratedBar(value, cityBars, cityKey, cityConfig) {
+        const text = typeof value === 'string' ? value.trim() : '';
+        if (!text || !Array.isArray(cityBars) || cityBars.length === 0) return null;
+        const named = cityBars.filter(bar => bar && typeof bar.name === 'string' && bar.name.trim());
+        const whole = this.venueNameKey(text);
+        if (!whole) return null;
+        const exact = named.find(bar => this.venueNameKey(bar.name) === whole);
+        if (exact) return exact;
+        const cityNames = this.cityOwnNameWordLists(cityKey, cityConfig);
+        const onlyAnswer = keyOf => {
+            const key = keyOf(text);
+            if (!key) return null;
+            const answers = named.filter(bar => keyOf(bar.name) === key);
+            return answers.length === 1 ? answers[0] : null;
+        };
+        if (cityNames.length > 0) {
+            const bare = this.cityBareVenueNameKey(text, cityNames);
+            if (bare) {
+                const answers = named.filter(bar => this.cityBareVenueNameKey(bar.name, cityNames) === bare);
+                // Two curated bars sharing the bare name: the value names
+                // neither (the scraper's rule), and the last rung is not tried.
+                if (answers.length === 1) return answers[0];
+                if (answers.length > 1) return null;
+            }
+        }
+        return onlyAnswer(name => this.venueBareNameKey(name, this.cityBareVenueNameKey(name, cityNames) || this.venueNameKey(name)));
+    }
+
+    // Does the text read as a sentence rather than a name? Shape only, no
+    // word list: at least four words, and either it ends like a sentence (a
+    // full stop, ! or ? after a lowercase word of three letters or more, so
+    // "Bar Inc." and "5th St." stay names) or most of its words are written
+    // in lowercase (names are capitalised; "location announced the day
+    // before" is not). Scripts without letter case never read as sentences.
+    isSentenceShapedVenue(value) {
+        const text = String(value === null || value === undefined ? '' : value).trim();
+        if (!text) return false;
+        const words = text.split(/\s+/).filter(word => /\p{L}/u.test(word));
+        if (words.length < 4) return false;
+        const startsLower = word => {
+            const first = (word.match(/\p{L}/u) || [''])[0];
+            return first !== '' && first === first.toLowerCase() && first !== first.toUpperCase();
+        };
+        const last = words[words.length - 1];
+        const lastLetters = last.replace(/[^\p{L}]/gu, '');
+        if (/[.!?]["'’”)]*$/.test(text) && lastLetters.length >= 3 && lastLetters === lastLetters.toLowerCase() && startsLower(last)) return true;
+        const lower = words.filter(startsLower).length;
+        return lower / words.length >= 0.6;
+    }
+
+    hasVenueCoordinates(event) {
+        const lat = Number(event && event.coordinates && event.coordinates.lat);
+        const lng = Number(event && event.coordinates && event.coordinates.lng);
+        return Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0;
+    }
+
+    // What the venue slot of one event is, for display:
+    //   kind 'bar'   — a curated bar of the city; label is the CURATED name
+    //   kind 'note'  — words, not a place (see above); label is the words
+    //   kind 'place' — a place as written ('Location' when only a pin exists)
+    //   kind 'none'  — nothing to show
+    // `key` is what to group by: one curated bar is one key however spelled.
+    describeVenue(event, cityBars, cityKey, cityConfig) {
+        const raw = event && typeof event.bar === 'string' ? event.bar.trim() : '';
+        const hasCoordinates = this.hasVenueCoordinates(event);
+        const bar = raw ? this.resolveCuratedBar(raw, cityBars, cityKey, cityConfig) : null;
+        if (bar) return { kind: 'bar', label: bar.name.trim(), raw, bar, hasCoordinates, key: `bar:${this.venueNameKey(bar.name)}` };
+        if (raw && !hasCoordinates && this.isSentenceShapedVenue(raw)) {
+            return { kind: 'note', label: raw, raw, bar: null, hasCoordinates, key: '' };
+        }
+        if (raw) return { kind: 'place', label: raw, raw, bar: null, hasCoordinates, key: `name:${this.venueNameKey(raw)}` };
+        if (hasCoordinates) return { kind: 'place', label: 'Location', raw, bar: null, hasCoordinates, key: '' };
+        return { kind: 'none', label: '', raw, bar: null, hasCoordinates, key: '' };
+    }
 }
 
 // Export for use in other modules
