@@ -5037,7 +5037,7 @@ class ScriptableAdapter {
     }
     const words = SharedCore.describeSeriesRuleInWords ? SharedCore.describeSeriesRuleInWords(rrule) : rrule;
     if (mode !== "enforce") {
-      console.log(`📱 Scriptable: 🔁 SERIES (${mode}): would create "${title}" in ${calendar.title} — ${words} (${rrule}) from ${this.toCalendarWriteDate(event.startDate).toString()} ${timezone}; seriesWrites is "${mode}", so nothing is written`);
+      console.log(`📱 Scriptable: 🔁 SERIES (${mode}): would create "${title}" in ${calendar.title} — ${words} (${rrule}) from ${this.toCalendarWriteDate(event.startDate).toString()} ${timezone}; seriesWrites is "${mode}", so nothing is written — the series waits on the deck under "Series waiting to be saved" until its file is added to the calendar`);
       return "reported";
     }
     // Asked once more, uncached, right before the write: the calendar as

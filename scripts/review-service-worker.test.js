@@ -52,6 +52,9 @@ test('classify: the deck page, its data, favicons, flyers; POSTs and other sites
     assert.equal(c(req('https://atlantaeagle.com/flyer.webp', { destination: 'image' })), 'image');
     assert.equal(c(req('/review/decide', { method: 'POST' })), 'bypass', 'the outbox handles swipes');
     assert.equal(c(req('https://example.com/x.json')), 'bypass');
+    assert.equal(c(nav('/ics/series/20261211-165919/series%7Cbeef%7Calbatross%7CFREQ%3DMONTHLY%3BBYDAY%3D3TH')), 'bypass', 'a calendar file goes to the calendar, never into the page cache');
+    assert.equal(c(nav('/ics/12')), 'bypass');
+    assert.equal(c(nav('/ics-batch/nyc')), 'bypass');
     assert.equal(sw.pageKey(`${ORIGIN}/review?run=x#y`), `${ORIGIN}/review`);
 });
 

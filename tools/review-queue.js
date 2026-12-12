@@ -396,6 +396,151 @@ function listPhoneCalendars(sharedRoot, cities) {
     return keys;
 }
 
+// ---------------------------------------------------------------------------
+// AN APPROVED SERIES REACHES THE CALENDAR BY A FILE (2026-12-11). The phone
+// never writes a recurring event while the run's `seriesWrites` mode is
+// "report" (the default, scripts/scraper-input.js): it logs "would create"
+// and stops. An approved series card then sat under Decided with no mark,
+// its nights withheld as rows of the series, and the party was on no
+// calendar (BEEF at Albatross, approved 2026-10-02, still missing ten weeks
+// later). The road the doctrine names is the owner importing an ICS: the
+// deck keeps every approved series the calendar does not hold in its own
+// waiting list, each with a Save button (GET /ics/series/<run>/<key>,
+// tools/serve-results.js), until the calendar answers for it.
+// ---------------------------------------------------------------------------
+
+// The run's series mode, read the way ScriptableAdapter.getSeriesWriteMode
+// reads it: "report" unless the run's config says otherwise.
+function getSeriesWriteMode(runPayload) {
+    const config = runPayload && runPayload.config && typeof runPayload.config === 'object' ? runPayload.config : null;
+    for (const candidate of [config && config.config, config]) {
+        const raw = candidate && candidate.seriesWrites;
+        const mode = typeof raw === 'string' ? raw : raw && typeof raw.mode === 'string' ? raw.mode : '';
+        if (mode) return mode.trim().toLowerCase();
+    }
+    return 'report';
+}
+
+// One UID per series card, the same on every download: the review key
+// (title, place, rule) names the series, so the saved event can be found
+// again by a fact (the identifier's suffix IS the imported UID) and not
+// only by its name. A changed rule is another key, another card, another
+// UID.
+function seriesIcsUid(key, title) {
+    const schema = loadEventSchema();
+    const slug = schema && typeof schema.slugifyIcsText === 'function' ? schema.slugifyIcsText(title || '') : '';
+    const digest = require('crypto').createHash('sha1').update(String(key || '')).digest('hex').slice(0, 12);
+    return `${slug || 'chunky-dad'}-series-${digest}@chunky.dad`;
+}
+
+// The file the Save button hands over: ONE recurring VEVENT built by the
+// shared builder (EventSchema.buildRecurringEventIcs — the notes, the
+// `recurrence:` line the next run reads, the RRULE), from the run's own
+// row. It starts on the series' next night, never on one already past: a
+// card is as current as its next night, and its first row can be months
+// old. Returns { icsText, fileName, uid, startDate } or null.
+function buildSeriesSaveIcs(event, proposal, cities, options = {}) {
+    const schema = loadEventSchema();
+    if (!event || typeof event !== 'object' || !proposal || proposal.kind !== 'series' || !schema) return null;
+    const SharedCore = loadSharedCore();
+    const now = options.now instanceof Date ? options.now : new Date(Number.isFinite(options.now) ? options.now : Date.now());
+    const rule = String(proposal.recurrence || event.recurrenceRule || event.recurrence || '').trim();
+    const startMs = SharedCore.toEpochMillis(event.startDate);
+    if (!rule || startMs === null) return null;
+    const endMs = SharedCore.toEpochMillis(event.endDate);
+    const nextMs = (Array.isArray(proposal.seriesNights) ? proposal.seriesNights : [])
+        .map((night) => SharedCore.toEpochMillis(night))
+        .filter((ms) => ms !== null && ms >= now.getTime())[0];
+    const firstMs = startMs >= now.getTime() || nextMs === undefined ? startMs : nextMs;
+    const cityConfig = cities && event.city ? cities[event.city] : null;
+    const timezone = (cityConfig && cityConfig.timezone) || event.timezone || proposal.timezone || 'UTC';
+    const uid = seriesIcsUid(proposal.key, proposal.title);
+    const record = {
+        ...event,
+        recurrenceRule: rule,
+        startDate: new Date(firstMs),
+        ...(endMs !== null && endMs > startMs ? { endDate: new Date(firstMs + (endMs - startMs)) } : {})
+    };
+    const single = schema.buildRecurringEventIcs(record, { timezone, now, uid });
+    if (!single) return null;
+    // The import sheet asks which calendar: the file names the one it is
+    // for, as the per-calendar batch file does (X-WR-CALNAME).
+    const calendarName = cityConfig && typeof cityConfig.calendar === 'string' ? cityConfig.calendar.replace(/[\r\n]/g, ' ').trim() : '';
+    const icsText = calendarName ? single.replace('METHOD:PUBLISH\r\n', `METHOD:PUBLISH\r\nX-WR-CALNAME:${calendarName}\r\n`) : single;
+    const slug = typeof schema.slugifyIcsText === 'function' ? schema.slugifyIcsText(proposal.title || '') : '';
+    return { icsText, fileName: `${slug || 'chunky-dad'}-series.ics`, uid, startDate: new Date(firstMs).toISOString() };
+}
+
+// Does the calendar hold this series yet? Asked of what the Mac can read
+// without a run, in the doctrine's order of evidence: the phone's own
+// snapshot of the city calendar (calendar-snapshot/<city>.json) — a record
+// of this party at this place whose notes carry `recurrence:`; then the
+// published city file (data/calendars/<city>.ics in this checkout) — a
+// series VEVENT of this party, or the very UID the Save button mints; then
+// the identifier probe on the snapshot — the minted UID as an identifier's
+// suffix, or two occurrences of this party sharing one identifier. A
+// positive answer only: null means "not seen", never "not there". Returns
+// { via, identifier, title } or null.
+function createSavedSeriesLookup(sharedRoot, core, options = {}) {
+    const SharedCore = loadSharedCore();
+    const calendarsDir = options.calendarsDir || path.join(repoRoot, 'data', 'calendars');
+    const snapshots = new Map();
+    const published = new Map();
+    const snapshotOf = (city) => {
+        if (!snapshots.has(city)) {
+            let events = [];
+            try {
+                const parsed = JSON.parse(fs.readFileSync(path.join(sharedRoot, 'calendar-snapshot', `${city}.json`), 'utf8'));
+                if (parsed && Array.isArray(parsed.events)) events = parsed.events;
+            } catch (error) { /* no snapshot for this city */ }
+            snapshots.set(city, events);
+        }
+        return snapshots.get(city);
+    };
+    const publishedOf = (city) => {
+        if (!published.has(city)) {
+            let records = [];
+            try {
+                records = SharedCore.parsePublishedCalendarIcs(fs.readFileSync(path.join(calendarsDir, `${city}.ics`), 'utf8')) || [];
+            } catch (error) { /* no published file for this city */ }
+            published.set(city, records);
+        }
+        return published.get(city);
+    };
+    return (event, proposal) => {
+        const city = String((proposal && proposal.city) || (event && event.city) || '').trim();
+        if (!city || !/^[a-z0-9-]+$/i.test(city) || !event) return null;
+        const uid = seriesIcsUid(proposal.key, proposal.title);
+        const uidOf = (identifier) => String(SharedCore.savedEventUid(identifier) || identifier || '');
+        const same = (candidate) => {
+            try { return core.matchesSavedSeriesIdentity(event, candidate); } catch (error) { return false; }
+        };
+        const saved = snapshotOf(city);
+        const answer = (via, record) => ({ via, identifier: String(record.identifier || record.uid || ''), title: String(record.title || record.summary || '') });
+        // 1. the notes key
+        for (const record of saved) {
+            if (!record || !same(record)) continue;
+            const fields = core.parseNotesIntoFields(record.notes || '');
+            if (typeof fields.recurrence === 'string' && fields.recurrence.trim()) return answer('notes key', record);
+        }
+        // 2. the published city file
+        for (const record of publishedOf(city)) {
+            if (!record || !record.rrule || record.recurrenceId) continue;
+            if (record.uid === uid) return answer('published calendar (its own UID)', record);
+            const candidate = { identifier: record.uid || '', title: record.summary || '', startDate: record.start && record.start.date ? record.start.date : null,
+                location: record.location || '', notes: record.description || '' };
+            if (candidate.startDate && same(candidate)) return answer('published calendar', record);
+        }
+        // 3. the identifier probe
+        for (const record of saved) {
+            if (!record || !record.identifier) continue;
+            if (uidOf(record.identifier) === uid) return answer('identifier (its own UID)', record);
+            if (same(record) && SharedCore.resolveSeriesProbeDecision(saved, record.identifier).isSeries) return answer('identifier probe', record);
+        }
+        return null;
+    };
+}
+
 // Run files are large (a full Mac run is ~13 MB); keep the last few parsed
 // payloads keyed by path + mtime + size so every deck request does not
 // re-parse.
@@ -2019,6 +2164,11 @@ function buildDeck(runPayload, store, options = {}) {
         return null;
     };
     const ledger = options.writtenLedger && typeof options.writtenLedger === 'object' ? options.writtenLedger : {};
+    // An approved series the phone will not write (seriesWrites is not
+    // "enforce") waits for the owner's Save, not for the phone.
+    const seriesSaveMode = getSeriesWriteMode(payload);
+    const savedSeriesLookup = typeof options.savedSeriesLookup === 'function' ? options.savedSeriesLookup : null;
+    const seriesWaiting = [];
     const ledgerMark = (entry, decision) => {
         // The phone's ledger: written since this approval was made, on any
         // run (a newer approval than the write is a re-approval, pending).
@@ -2059,7 +2209,18 @@ function buildDeck(runPayload, store, options = {}) {
             const ledgerJudged = entry.kind === 'gone' || manualExecutes;
             const refused = ledgerJudged && decision.verdict === 'approve' && !executed ? phoneRefusal(entry.key, decision) : null;
             if (refused) entry = { ...entry, phoneRefused: refused };
-            const pendingExecute = isEventKind && decision.verdict === 'approve' && !executed
+            // An approved series the phone only reports is never "handed to
+            // the phone": it waits for the owner to save its file, until the
+            // calendar holds it (createSavedSeriesLookup) or a run stops
+            // listing it as missing.
+            let seriesSave = null;
+            if (entry.kind === 'series' && decision.verdict === 'approve' && !executed && seriesSaveMode !== 'enforce' && decision.key === entry.key) {
+                const saved = savedSeriesLookup ? savedSeriesLookup(analyzed[entry.sourceIndex], entry.proposal) : null;
+                seriesSave = { uid: seriesIcsUid(entry.key, entry.proposal.title), ...(saved ? { saved } : {}) };
+                if (!saved) seriesWaiting.push({ key: entry.key, title: entry.proposal.title, city: entry.proposal.city, approvedAt: decision.stampedAt || null });
+            }
+            if (seriesSave) entry = { ...entry, seriesSave };
+            const pendingExecute = !seriesSave && isEventKind && decision.verdict === 'approve' && !executed
                 && (ledgerJudged ? !refused : !handedToPhone(decision.key, decision));
             // Decided on another night of the same party (series coverage —
             // SharedCore.ownerDecisionCovers): the phone has not written THIS
@@ -2661,6 +2822,9 @@ function buildDeck(runPayload, store, options = {}) {
         cityNames: buildCityNames(payload),
         waitingGone,
         answeredNoteKeys,
+        // Approved series the calendar does not hold and the phone will not
+        // write: each waits on the deck with its Save button.
+        seriesSave: { mode: seriesSaveMode, waiting: seriesWaiting },
         // Approvals the deck made itself (a fix arrived exactly as asked) —
         // not yet in the store; the server writes them at deck build so the
         // phone's execute sees them like any swipe.
@@ -3005,6 +3169,10 @@ module.exports = {
     describeRunShapeLabel,
     describeRunFiles,
     listPhoneCalendars,
+    getSeriesWriteMode,
+    seriesIcsUid,
+    buildSeriesSaveIcs,
+    createSavedSeriesLookup,
     getPhoneCalendarListCapturedAt,
     loadWrittenLedger,
     findMissingPhoneCalendars,

@@ -36,6 +36,9 @@ function classify(request, origin) {
     try { url = new URL(request.url); } catch (_) { return 'bypass'; }
     if (request.method !== 'GET') return 'bypass';
     if (url.origin !== origin) return request.destination === 'image' ? 'image' : 'bypass';
+    // A calendar file (the deck's "Save to calendar") is never a page to
+    // keep: the browser hands it to the calendar, fresh every time.
+    if (url.pathname.startsWith('/ics/') || url.pathname.startsWith('/ics-batch/')) return 'bypass';
     if (request.mode === 'navigate' || request.destination === 'document') return 'page';
     if (url.pathname.startsWith('/favicons/')) return 'static';
     if (request.destination === 'image') return 'image';
