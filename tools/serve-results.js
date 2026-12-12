@@ -25,7 +25,7 @@
 //     mark-bear / queue-venue → disabled, title "phone-only in v1"
 //
 // Endpoints: GET / (results or run form) · GET/POST /run · GET /run-form ·
-// GET /log · GET /ics/<id> · GET /ics-batch/<id>
+// GET /log · GET /ics/<id> · GET /ics-batch/<id> · GET /ics/series/<run>/<key>
 //
 //   REVIEW (v2, the swipe deck) — GET /review renders one saved run from the
 //   shared iCloud runs/ dir (newest by default, ?run=<id> for another) as a
@@ -905,7 +905,13 @@ function renderReviewBadges(display = {}) {
     if (display.removedNight) badges.push(`<span class="badge warn">🕳️ you removed this night on ${escapeHtmlText(String(display.removedNight.removedAt || '').slice(0, 10) || 'an earlier day')}${display.removedNight.broughtBackAt ? ` and brought it back on ${escapeHtmlText(String(display.removedNight.broughtBackAt).slice(0, 10))}` : ` — ${escapeHtmlText(display.removedNight.statedBy || 'its own source')} states it again`}</span>`);
     if (display.loneCrawl) badges.push(`<span class="badge warn drift">🧭 the only event read off a crawled page — no date beside its name · withheld until you decide</span>`);
     if (display.imageReusedFrom) badges.push(`<span class="badge warn">🖼️ picture cleared — it is the flyer of “${escapeHtmlText(display.imageReusedFrom.title || 'another event')}” (${escapeHtmlText(display.imageReusedFrom.day || 'another night')})</span>`);
-    if (display.recurring) badges.push(display.seriesWrite ? '<span class="badge">🔁 recurring — the phone writes it once approved</span>' : '<span class="badge">🔁 recurring — ICS only</span>');
+    if (display.recurring) badges.push(display.seriesWrite
+        // Said as it is: the phone writes a series only under seriesWrites
+        // "enforce"; otherwise the approval is followed by a Save here.
+        ? (display.seriesByFile
+            ? '<span class="badge">🔁 recurring — approve it, then save it to the calendar from this page</span>'
+            : '<span class="badge">🔁 recurring — the phone writes it once approved</span>')
+        : '<span class="badge">🔁 recurring — ICS only</span>');
     if (display.seriesMatchTitle) badges.push(`<span class="badge">🔁 matches saved series “${escapeHtmlText(display.seriesMatchTitle)}”</span>`);
     if (Array.isArray(display.sanityCodes) && display.sanityCodes.length > 0) badges.push(`<span class="badge warn">⚠️ ${escapeHtmlText(display.sanityCodes.join(', '))}</span>`);
     if (Array.isArray(display.slotWins) && display.slotWins.length > 0) badges.push(`<span class="badge">🪑 takes the slot from ${escapeHtmlText(display.slotWins.join(', '))} — that night is withheld</span>`);
@@ -1638,7 +1644,7 @@ function renderReviewCard(entry, ctx = {}) {
   ${existingTitle}
   ${overrideNight}
   ${seriesLines}
-  ${renderReviewBadges({ ...display, seriesWrite: isSeries })}
+  ${renderReviewBadges({ ...display, seriesWrite: isSeries, seriesByFile: isSeries && ctx.seriesSaveMode !== 'enforce' })}
   <div class="line">📅 ${isSeries ? 'first night: ' : ''}${escapeHtmlText(dateLine)}</div>
   ${utcLine ? `<div class="utc">${escapeHtmlText(utcLine)}</div>` : ''}
   ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource })}
@@ -2080,6 +2086,9 @@ function renderReviewPage(deck, options = {}) {
         pendingExecute: entry.pendingExecute === true,
         phoneRefused: entry.phoneRefused || null,
         via: entry.via || null,
+        // An approved series the phone does not write: its Save file's UID
+        // and, once the calendar answers for it, where it was seen.
+        seriesSave: entry.seriesSave || null,
         rejectionMode: entry.rejectionMode || '',
         title: entry.kind === 'bar' ? entry.proposal.name : entry.proposal.title,
         proposal: entry.proposal,
@@ -2112,6 +2121,17 @@ function renderReviewPage(deck, options = {}) {
         cards,
         decided,
         waitingGone: Array.isArray(deck.waitingGone) ? deck.waitingGone : [],
+        // "report" (the default): the phone writes no series, an approved
+        // one waits for its Save; the calendar each city's file goes into.
+        seriesSaveMode: deck.seriesSave && typeof deck.seriesSave.mode === 'string' ? deck.seriesSave.mode : 'report',
+        calendarNames: (() => {
+            const names = {};
+            const cities = ctx && ctx.adapter && ctx.adapter.cities && typeof ctx.adapter.cities === 'object' ? ctx.adapter.cities : {};
+            for (const [key, config] of Object.entries(cities)) {
+                if (config && typeof config.calendar === 'string' && config.calendar.trim()) names[key] = config.calendar.trim();
+            }
+            return names;
+        })(),
         counts: deck.counts,
         lastExecution: deck.lastExecution || null,
         runUrl: deck.runUrl || null,
@@ -2503,6 +2523,7 @@ h2 { font-size:20px; line-height:1.2; margin:0 0 8px; text-wrap:balance; }
 .decided .r { color:var(--muted); font-size:13px; }
 .decided .r.ok { color:var(--ok); }
 .decided button { font:inherit; font-size:13px; background:none; border:1px solid var(--line); border-radius:8px; color:var(--ink); padding:3px 8px; cursor:pointer; }
+.decided a.save { flex:none; font-size:13px; font-weight:600; text-decoration:none; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--card); padding:6px 10px; touch-action:manipulation; }
 .sheet { position:fixed; inset:0; background:rgba(0,0,0,.45); display:none; align-items:flex-end; z-index:20; }
 .sheet.open { display:flex; }
 /* The panel is 607px tall and the keyboard leaves ~330–510px: it scrolls
@@ -2588,6 +2609,11 @@ ${missingCalendarNotice}
 <div class="outbox" id="outbox" hidden></div>
 <div class="execute" id="execute"></div>
 ${snapshotBlock}
+<details class="decided waiting" id="series-save-wrap" hidden open>
+  <summary>🔁 Series waiting to be saved <span id="series-save-count"></span></summary>
+  <p class="waiting-note">Approved, and not in the calendar yet. A repeating event is added from a file, not by the phone: tap "Save to calendar", choose the calendar named on the row, and add it. Until then none of its nights are on the site. A row leaves this list by itself once the calendar holds the series.</p>
+  <ul id="series-save"></ul>
+</details>
 <details class="decided waiting" id="waiting-wrap" hidden>
   <summary>🔧 Waiting on a fix <span id="waiting-count"></span></summary>
   <p class="waiting-note">Sent back with a note. Each comes back to the stack by itself when the scraper's card for it changes — nothing to hunt for. "Bring back" returns it now.</p>
@@ -3165,11 +3191,58 @@ window.__startDeck = function () {
       var night = d.key && d.key.split('|').length === 4 ? ' · ' + escapeHtml(d.key.split('|')[3]) : '';
       li.innerHTML = '<span class="v">' + (isRemoval(d) ? (d.verdict === 'approve' ? '🗑' : '✅') : d.verdict === 'approve' ? '✅' : d.rejectionMode === 'fix' ? '🔧' : d.rejectionMode === 'never' ? '🗑' : '🚫') + '</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(d.kind) + night + (d.stampedAt ? ' · ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + '</span></div>' + (reason ? '<div class="r">' + escapeHtml(reason) + '</div>' : '') + via + executed + refusedMark + waitingMark2 + '</div>';
       if (d.queued) { var waitingMark = document.createElement('div'); waitingMark.className = 'r'; waitingMark.textContent = '📡 waiting to send to the Mac'; (li.querySelector('.t') || li).appendChild(waitingMark); }
+      if (awaitsSeriesSave(d) || (d.seriesSave && d.seriesSave.saved)) {
+        var seriesMark = document.createElement('div');
+        seriesMark.className = d.seriesSave && d.seriesSave.saved ? 'r ok' : 'r';
+        seriesMark.textContent = d.seriesSave && d.seriesSave.saved ? '📅 in the calendar' : '⏳ not in the calendar yet — it waits under "Series waiting to be saved"';
+        (li.querySelector('.t') || li).appendChild(seriesMark);
+      }
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = d.via ? 'Decide alone' : 'Undo';
       btn.onclick = function () { undoDecision(d); };
       li.appendChild(btn);
+      ul.appendChild(li);
+    });
+  }
+  // Approved series the calendar does not hold. The phone writes no
+  // repeating event (deck.seriesSaveMode is "report" unless the run says
+  // "enforce"), so the approval is carried out by the owner: each row
+  // hands over the series as one calendar file (GET /ics/series/<run>/<key>)
+  // and stays here until the calendar answers for it.
+  function awaitsSeriesSave(d) {
+    return d.kind === 'series' && d.verdict === 'approve' && !d.executed && !d.via
+      && deck.seriesSaveMode !== 'enforce' && !(d.seriesSave && d.seriesSave.saved);
+  }
+  function renderSeriesSave() {
+    var wrap = document.getElementById('series-save-wrap');
+    var ul = document.getElementById('series-save');
+    if (!wrap || !ul) return;
+    var rows = friendMode ? [] : decided.filter(awaitsSeriesSave);
+    wrap.hidden = rows.length === 0;
+    document.getElementById('series-save-count').textContent = '(' + rows.length + ')';
+    ul.innerHTML = '';
+    var nowMs = Date.now();
+    rows.forEach(function (d) {
+      var p = d.proposal || {};
+      var calendar = (deck.calendarNames || {})[p.city] || p.city || '';
+      var next = (p.seriesNights || []).filter(function (night) { var ms = Date.parse(night); return isFinite(ms) && ms >= nowMs; })[0] || '';
+      var nextText = next ? whenOf({ proposal: { startDate: next, timezone: p.timezone } }) : '';
+      var li = document.createElement('li');
+      li.innerHTML = '<span class="v">🔁</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(p.bar || '') + '</span></div>'
+        + '<div class="r">' + escapeHtml(p.recurrenceWords || p.recurrence || 'repeats') + (nextText ? ' · next ' + escapeHtml(nextText) : '') + '</div>'
+        + '<div class="status">approved' + (d.stampedAt ? ' ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + ' · not in the calendar yet' + (calendar ? ' · goes into ' + escapeHtml(calendar) : '') + '</div></div>';
+      if (d.queued) {
+        var held = document.createElement('span');
+        held.className = 'r'; held.textContent = 'sends first';
+        li.appendChild(held);
+      } else {
+        var link = document.createElement('a');
+        link.className = 'save';
+        link.href = '/ics/series/' + encodeURIComponent(deck.runId || '') + '/' + encodeURIComponent(d.key);
+        link.textContent = 'Save to calendar';
+        li.appendChild(link);
+      }
       ul.appendChild(li);
     });
   }
@@ -3280,7 +3353,7 @@ window.__startDeck = function () {
   }
   window.addEventListener('resize', refitIfNewScreen);
   window.addEventListener('orientationchange', function () { fitted = { w: 0, h: 0 }; fitStage(); });
-  function render() { renderCities(); renderFilters(); renderViews(); renderStage(); renderList(); renderSources(); renderLowRisk(); renderBulk(); renderExecute(); renderOutbox(); renderWaiting(); renderFriends(); renderDecided(); fitStage(); }
+  function render() { renderCities(); renderFilters(); renderViews(); renderStage(); renderList(); renderSources(); renderLowRisk(); renderBulk(); renderExecute(); renderOutbox(); renderSeriesSave(); renderWaiting(); renderFriends(); renderDecided(); fitStage(); }
 
   // ---- views: the stack, the same cards as a list, or the sources ----
   function renderViews() {
@@ -3774,7 +3847,7 @@ window.__startDeck = function () {
     return request.then(function (result) {
       return clearsMaybe ? postBear(card, 'clear').then(function () { return result; }) : result;
     }).then(function (result) {
-      var record = { parked: card.parked === true, worth: card.worth || [], clearedMaybe: clearsMaybe, queued: !!(result && result.queued), replaced: replaced, id: card.id, kind: card.kind, key: card.key, verdict: verdict, stampedAt: new Date().toISOString(), reason: reason || null, rejectionMode: verdict === 'reject' && reason ? ((reason.tags || []).indexOf('not bear') !== -1 ? 'not-bear' : (reason.mode || '')) : '', title: card.kind === 'bar' ? card.proposal.name : card.proposal.title, proposal: card.proposal, bearIdentity: card.bearIdentity, fixTarget: card.fixTarget || null, noteKey: (droppedNote || droppedApprove) ? card.fixTarget.key : '', notBearVerdict: alsoNotBear, pendingExecute: verdict === 'approve' && !isConflict(card), html: card.html, series: card.series || null };
+      var record = { parked: card.parked === true, worth: card.worth || [], clearedMaybe: clearsMaybe, queued: !!(result && result.queued), replaced: replaced, id: card.id, kind: card.kind, key: card.key, verdict: verdict, stampedAt: new Date().toISOString(), reason: reason || null, rejectionMode: verdict === 'reject' && reason ? ((reason.tags || []).indexOf('not bear') !== -1 ? 'not-bear' : (reason.mode || '')) : '', title: card.kind === 'bar' ? card.proposal.name : card.proposal.title, proposal: card.proposal, bearIdentity: card.bearIdentity, fixTarget: card.fixTarget || null, noteKey: (droppedNote || droppedApprove) ? card.fixTarget.key : '', notBearVerdict: alsoNotBear, pendingExecute: verdict === 'approve' && !isConflict(card) && !(card.kind === 'series' && deck.seriesSaveMode !== 'enforce'), html: card.html, series: card.series || null };
       decided.push(record);
       return record;
     });
@@ -3804,7 +3877,7 @@ window.__startDeck = function () {
       var queued = records.some(function (r) { return r.queued; });
       if (friendMode) { toast(verdict === 'approve' ? 'Looks right — got it' : 'Noted'); return; }
       toast((queued ? 'Kept on the phone — it sends when the Mac is back' : isConflict(card) ? (verdict === 'approve' ? 'Settled: bear — one verdict now, the next run keeps it' : 'Settled: not bear — one verdict now, the next run drops it') : isChoose(card) ? ('Noted: ' + card.proposal.options[verdict === 'approve' ? 0 : 1]) : isManual(card) ? (verdict === 'approve' ? (card.proposal.action === 'edit' ? 'Edit approved — the phone applies it on the next execute' : 'Taking it off — the phone removes it from the calendar on the next execute') : (isRemoval(card) ? 'Kept on the calendar' : 'Not now')) : card.kind === 'gone' ? (verdict === 'approve' ? (card.proposal && card.proposal.reason === 'twin' ? 'Taking this copy off — it goes on the next execute, its twin stays' : 'Taking it off — the phone removes it from the calendar on the next execute') : (card.proposal && card.proposal.reason === 'twin' && reason && (reason.tags || []).indexOf('keep the other one instead') !== -1 ? 'Keeping this copy — the other one comes off on the next execute' : card.proposal && card.proposal.reason === 'twin' ? 'Both stay on the calendar' : 'Kept on the calendar')) : card.kind === 'dropped' ? (verdict === 'approve' ? 'Marked bear — the next run keeps it' : reason && reason.mode === 'fix' ? 'Bear, needs a fix — the next run keeps it and it waits for the fix' : reason && reason.mode === 'never' ? 'Not an event — stays dropped' : 'Not bear, confirmed') : (verdict === 'approve' ? 'Approved' : (alsoNotBear ? 'Rejected — and marked not bear' : 'Rejected'))) + nights);
-      renderDecided(); renderExecute(); renderWaiting();
+      renderDecided(); renderExecute(); renderSeriesSave(); renderWaiting();
     }).catch(function (error) {
       toast('Not saved: ' + error.message + (left.length > 1 ? ' (' + left.length + ' ' + unitOf(item.series, left.length) + ' back on the stack)' : ''));
       if (records.length === 0) history = history.filter(function (h) { return h !== entry; });
@@ -4564,7 +4637,7 @@ function buildReviewDeckForRun(sharedRoot, run, options = {}) {
     // A card it has not read is queued by the build and read right after,
     // in the background; the answer is on the card at the next view.
     const shapeReader = getShapeReader(run.payload);
-    const deckOptions = { runId: run.runId, core, bearVerdicts, executions, writtenLedger, friendAdvice, publishedPictures, manualCards, flyerText, deckSettings, ...(shapeReader ? { shapeReader } : {}), ...(phoneCalendars ? { phoneCalendars } : {}) };
+    const deckOptions = { runId: run.runId, core, bearVerdicts, executions, writtenLedger, friendAdvice, publishedPictures, manualCards, flyerText, deckSettings, savedSeriesLookup: reviewQueue.createSavedSeriesLookup(sharedRoot, core), ...(shapeReader ? { shapeReader } : {}), ...(phoneCalendars ? { phoneCalendars } : {}) };
     let deck = reviewQueue.buildDeck(run.payload, store, deckOptions);
     if (shapeReader && shapeReader.pending() > 0) shapeReader.drain().catch((error) => console.log(`Shape reader: ${error.message}`));
     // Reading ahead (startServer's timer) stops here: nothing is stored,
@@ -4617,8 +4690,59 @@ function buildReviewDeckForRun(sharedRoot, run, options = {}) {
     // The store as it is now (after everything this build wrote): the
     // execute link carries its stamp.
     deck.decisionStore = reviewQueue.decisionStoreStamp(reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(sharedRoot)));
+    noteSeriesWaiting(run.runId, deck.seriesSave);
     const { ScriptableAdapter } = requireScriptableAdapterWithStubs();
-    return { deck, ctx: { adapter: new ScriptableAdapter({ cities }), core } };
+    return { deck, ctx: { adapter: new ScriptableAdapter({ cities }), core, seriesSaveMode: deck.seriesSave ? deck.seriesSave.mode : 'report' } };
+}
+
+// One log line when the set of approved series waiting for their Save
+// changes (a deck is built on every page view; the list rarely moves).
+let lastSeriesWaitingNote = '';
+function noteSeriesWaiting(runId, seriesSave) {
+    const waiting = seriesSave && Array.isArray(seriesSave.waiting) ? seriesSave.waiting : [];
+    const note = `${runId}|${waiting.map((row) => row.key).join(',')}`;
+    if (note === lastSeriesWaitingNote) return;
+    lastSeriesWaitingNote = note;
+    if (waiting.length === 0) return;
+    console.log(`💾 SERIES SAVE: ${waiting.length} approved series not in the calendar (seriesWrites is "${seriesSave.mode}") — waiting on the deck with a Save button: ${waiting.map((row) => `"${row.title}" (${row.city}, approved ${String(row.approvedAt || '').slice(0, 10)})`).join(', ')}`);
+}
+
+// GET /ics/series/<runId>/<key>: the calendar file of ONE approved series
+// card — the deck's Save button. Only a series the owner approved, that
+// the run still lists as missing from the calendar, and that the calendar
+// is not already seen to hold (a file import is an ADD: a second save is
+// a second series). Returns { status, message } or { status: 200, built }.
+function resolveSeriesSave(sharedRoot, runId, key, options = {}) {
+    if (!reviewQueue.RUN_ID_PATTERN.test(String(runId || ''))) return { status: 404, message: 'No such run.' };
+    const run = reviewQueue.loadRun(sharedRoot, runId);
+    if (!run || !run.payload) return { status: 404, message: `Run ${runId} is not in the shared folder.` };
+    const { SharedCore } = require(path.join(repoRoot, 'scripts', 'shared-core'));
+    const core = options.core || reviewQueue.createDeckCore(run.payload, { curatedBars: reviewQueue.loadCuratedBars(repoRoot) });
+    const analyzed = Array.isArray(run.payload.analyzedEvents) ? run.payload.analyzedEvents : [];
+    let event = null;
+    let proposal = null;
+    for (const candidate of analyzed) {
+        if (!candidate || candidate._seriesWrite !== true) continue;
+        const built = core.buildOwnerReviewProposal(candidate);
+        if (built && built.kind === 'series' && built.key === key) { event = candidate; proposal = built; break; }
+    }
+    if (!event) return { status: 404, message: 'That run offers no series card with this key — the next run may already have found the series in the calendar.' };
+    const store = options.store || reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(sharedRoot));
+    const decision = SharedCore.findOwnerDecision(proposal, core.rekeyOwnerDecisions(Array.isArray(store.decisions) ? store.decisions : []));
+    if (!decision || decision.verdict !== 'approve' || decision.key !== proposal.key) {
+        return { status: 409, message: 'Approve the series card first — only an approved series is saved to the calendar.' };
+    }
+    const lookup = options.savedSeriesLookup || reviewQueue.createSavedSeriesLookup(sharedRoot, core);
+    const saved = lookup(event, proposal);
+    if (saved) {
+        return { status: 409, message: `The calendar already holds "${saved.title || proposal.title}" (seen by: ${saved.via}). Saving the file again would add a second series.` };
+    }
+    const cities = (run.payload.config && run.payload.config.cities) || {};
+    const built = reviewQueue.buildSeriesSaveIcs(event, proposal, cities, { now: options.now });
+    if (!built) return { status: 500, message: 'The calendar file could not be built for that series.' };
+    const calendarName = cities[proposal.city] && cities[proposal.city].calendar ? cities[proposal.city].calendar : proposal.city;
+    console.log(`💾 SERIES SAVE: handed over "${proposal.title}" for ${calendarName} — ${proposal.recurrence}, first night ${built.startDate}, uid ${built.uid}`);
+    return { status: 200, built, proposal };
 }
 
 // The deck's own card HTML for every card a friend has been asked about:
@@ -4880,6 +5004,27 @@ async function handleRequest(state, req, res) {
             'Content-Disposition': `attachment; filename="${built.fileName}"`
         });
         return res.end(built.icsText);
+    }
+
+    if (pathname.startsWith('/ics/series/') && req.method === 'GET') {
+        const rest = pathname.slice('/ics/series/'.length);
+        const slash = rest.indexOf('/');
+        let runId = '';
+        let key = '';
+        try {
+            runId = decodeURIComponent(slash === -1 ? rest : rest.slice(0, slash));
+            key = slash === -1 ? '' : decodeURIComponent(rest.slice(slash + 1));
+        } catch (error) {
+            return sendText(res, 400, 'That series address could not be read.');
+        }
+        const answer = resolveSeriesSave(reviewQueue.resolveSharedRoot(), runId, key);
+        if (answer.status !== 200) return sendText(res, answer.status, answer.message);
+        res.writeHead(200, {
+            'Content-Type': 'text/calendar; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${answer.built.fileName}"`,
+            'Cache-Control': 'no-store'
+        });
+        return res.end(answer.built.icsText);
     }
 
     if (pathname.startsWith('/ics/') && req.method === 'GET') {
@@ -5356,7 +5501,7 @@ async function handleRequest(state, req, res) {
         return res.end(found.buffer);
     }
 
-    return sendText(res, 404, 'Not found. Endpoints: / /run /run-form /log /ics/<id> /ics-batch/<id> /review /review/deck.json /review/decide /review/bear /review/verdict-conflicts.json /review/decisions.json /review/rejections /review/source-audit /review/source-audit.json /metrics /metrics.json /review/ask /review/friend-link /review/advice /advice/ /inbox/file/<name>');
+    return sendText(res, 404, 'Not found. Endpoints: / /run /run-form /log /ics/<id> /ics/series/<run>/<key> /ics-batch/<id> /review /review/deck.json /review/decide /review/bear /review/verdict-conflicts.json /review/decisions.json /review/rejections /review/source-audit /review/source-audit.json /metrics /metrics.json /review/ask /review/friend-link /review/advice /advice/ /inbox/file/<name>');
 }
 
 function parsePortFromArgv(argv) {
@@ -5452,6 +5597,7 @@ module.exports = {
     renderConfirmRunPage,
     parsePortFromArgv,
     lookupIcsEvent,
+    resolveSeriesSave,
     resolveReviewScriptName,
     buildScriptableExecuteLink,
     buildScriptableSnapshotLink,

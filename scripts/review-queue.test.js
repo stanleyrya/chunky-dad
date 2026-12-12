@@ -2364,3 +2364,173 @@ test('buildDeck: a removed night waits in the dropped pile with the removal as i
   assert.deepEqual(proposed.display.removedNight, { removedAt: '2029-12-30T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', proof: 'Furball\'s own calendar lists it on another night', statedBy: 'Furball', broughtBackAt: '' });
   assert.equal(deckOf(runPayload({ analyzedEvents: [newEvent()] })).cards[0].display.removedNight, null);
 });
+
+// ---------------------------------------------------------------------------
+// AN APPROVED SERIES REACHES THE CALENDAR BY A FILE (2026-12-11). BEEF at
+// Albatross was approved as a series card on 2026-10-02; the phone's series
+// mode is "report", so it wrote nothing, the card sat under Decided with no
+// mark and the party's nights stayed withheld as rows of the series. The
+// deck now keeps such a series waiting with a Save file until the calendar
+// holds it, and the file it hands over is recognised by the next run.
+// ---------------------------------------------------------------------------
+const W1211D_SERIES_CITIES = { nyc: { calendar: 'chunky-dad-nyc', timezone: 'America/New_York', patterns: ['nyc'] } };
+
+// The next `count` third Thursdays, 10 PM New York, as epoch ms.
+function w1211dSeriesThirdThursdays(count) {
+  const out = [];
+  const now = new Date();
+  for (let month = 0; out.length < count && month < count + 3; month++) {
+    const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + month, 1, 12));
+    const third = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1 + ((4 - first.getUTCDay() + 7) % 7) + 14, 22));
+    const offsetName = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'longOffset' }).formatToParts(third).find((part) => part.type === 'timeZoneName').value;
+    const offsetHours = Number(offsetName.replace('GMT', '').split(':')[0]) || -5;
+    const start = third.getTime() - offsetHours * 3600000;
+    if (start > Date.now() + 2 * 86400000) out.push(start);
+  }
+  return out;
+}
+
+function w1211dSeriesRows(nights) {
+  return nights.map((start) => ({
+    title: 'BEEF', city: 'nyc', timezone: 'America/New_York', bar: 'Albatross', address: '36-19 24th Ave, Astoria, NY',
+    location: '40.7701915, -73.9121803', description: 'A bear underwear party at Albatross.', cover: '$5',
+    startDate: new Date(start), endDate: new Date(start + 4 * 3600000),
+    recurrenceRule: 'FREQ=MONTHLY;BYDAY=3TH', _recurring: true, source: 'ai-web', website: 'https://gathr.example/',
+    _parserConfig: { name: 'Gathr', parser: 'ai-web', dryRun: false }
+  }));
+}
+
+// The published city file as the next run reads it: the real WebAdapter,
+// its real fetch → parse → expand path, answered with `icsText`.
+async function w1211dSeriesAnalyze(rows, icsText) {
+  const { WebAdapter } = require('./adapters/web-adapter');
+  const originalFetch = global.fetch;
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  global.fetch = async () => ({ ok: true, status: 200, headers: new Map(), text: async () => icsText });
+  console.log = () => {};
+  console.warn = () => {};
+  try {
+    const core = new ReviewSharedCore(W1211D_SERIES_CITIES, { eventSchema: ReviewEventSchema });
+    return await core.prepareEventsForCalendar(rows, new WebAdapter({ cities: W1211D_SERIES_CITIES }), {});
+  } finally {
+    global.fetch = originalFetch;
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+}
+
+const W1211D_SERIES_EMPTY_ICS = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'END:VCALENDAR'].join('\r\n');
+const w1211dSeriesPayload = (analyzedEvents, mode) => ({
+  summary: { runId: '20300101-051500' }, parserResults: [], bearDroppedEvents: [], analyzedEvents,
+  config: { cities: W1211D_SERIES_CITIES, config: mode ? { seriesWrites: { mode } } : {} }
+});
+
+test('series save: an approved series the phone does not write waits on the deck with its file — never under Decided with no mark', async () => {
+  const analyzed = await w1211dSeriesAnalyze(w1211dSeriesRows(w1211dSeriesThirdThursdays(3)), W1211D_SERIES_EMPTY_ICS);
+  assert.equal(analyzed.filter((event) => event._seriesWrite === true).length, 1, 'the calendar holds nothing of it: one series card');
+  assert.equal(analyzed.filter((event) => event._seriesWriteDuplicateOf).length, 2, 'its other nights are rows of that card');
+  const options = { curatedBars: {} };
+  const pending = rq.buildDeck(w1211dSeriesPayload(analyzed), rq.emptyDecisionStore(), options);
+  const card = pending.cards.find((candidate) => candidate.kind === 'series');
+  assert.ok(card, 'pending: the card is on the stack');
+  assert.equal(pending.cards.filter((candidate) => candidate.kind === 'new').length, 0, 'and its nights are not cards of their own');
+  assert.deepEqual(pending.seriesSave, { mode: 'report', waiting: [] }, 'nothing waits for a save before the approval');
+  const store = { version: 1, decisions: [rq.buildDecision({ key: card.key, kind: 'series', verdict: 'approve', snapshot: card.proposal })] };
+  // seriesWrites "report" (the default, stated or not): the approval waits for the owner's save.
+  for (const mode of ['report', '']) {
+    const deck = rq.buildDeck(w1211dSeriesPayload(analyzed, mode), store, options);
+    const row = deck.decided.find((entry) => entry.kind === 'series');
+    assert.equal(deck.cards.filter((candidate) => candidate.kind === 'series').length, 0);
+    assert.equal(row.pendingExecute, false, 'the phone will not write it: it is not counted as waiting for the phone');
+    assert.equal(row.seriesSave.uid, rq.seriesIcsUid(card.key, 'BEEF'));
+    assert.equal(row.seriesSave.saved, undefined);
+    assert.deepEqual(deck.seriesSave.waiting.map((entry) => [entry.key, entry.title, entry.city]), [[card.key, 'BEEF', 'nyc']], 'it waits, by name');
+  }
+  // "enforce": the phone writes it, so it waits for the phone as before.
+  const enforced = rq.buildDeck(w1211dSeriesPayload(analyzed, 'enforce'), store, options);
+  assert.equal(enforced.decided.find((entry) => entry.kind === 'series').seriesSave, undefined);
+  assert.equal(enforced.decided.find((entry) => entry.kind === 'series').pendingExecute, true);
+  assert.deepEqual(enforced.seriesSave, { mode: 'enforce', waiting: [] });
+  // The calendar answers for it: the row is marked saved and leaves the waiting list.
+  const held = rq.buildDeck(w1211dSeriesPayload(analyzed), store, { ...options, savedSeriesLookup: () => ({ via: 'notes key', identifier: 'CAL:x', title: 'BEEF' }) });
+  assert.deepEqual(held.decided.find((entry) => entry.kind === 'series').seriesSave.saved, { via: 'notes key', identifier: 'CAL:x', title: 'BEEF' });
+  assert.deepEqual(held.seriesSave.waiting, []);
+});
+
+test('series save: the file is one recurring event with a UID of its own, starting on the next night', async () => {
+  const nights = w1211dSeriesThirdThursdays(3);
+  const analyzed = await w1211dSeriesAnalyze(w1211dSeriesRows(nights), W1211D_SERIES_EMPTY_ICS);
+  const core = rq.createDeckCore(w1211dSeriesPayload(analyzed), {});
+  const event = analyzed.find((row) => row._seriesWrite === true);
+  const proposal = core.buildOwnerReviewProposal(event);
+  const built = rq.buildSeriesSaveIcs(event, proposal, W1211D_SERIES_CITIES, { now: new Date(nights[0] - 86400000) });
+  const lines = built.icsText.replace(/\r\n /g, '').split('\r\n');
+  assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1, 'one event');
+  assert.ok(lines.includes('RRULE:FREQ=MONTHLY;BYDAY=3TH'));
+  assert.ok(lines.includes(`UID:${built.uid}`));
+  assert.match(built.uid, /^beef-series-[0-9a-f]{12}@chunky\.dad$/);
+  assert.ok(lines.some((line) => /^DTSTART;TZID=America\/New_York:\d{8}T220000$/.test(line)), '10 PM in the city\'s own zone');
+  assert.ok(lines.some((line) => /^DESCRIPTION:.*recurrence: FREQ=MONTHLY.;BYDAY=3TH$/.test(line)), 'the notes key the next run reads');
+  assert.equal(built.fileName, 'beef-series.ics');
+  assert.ok(lines.includes('X-WR-CALNAME:chunky-dad-nyc'), 'the file names the calendar it is for');
+  assert.equal(built.startDate, new Date(nights[0]).toISOString());
+  // Saved a day after the first night: the file starts on the second, same clock, same length.
+  const later = rq.buildSeriesSaveIcs(event, proposal, W1211D_SERIES_CITIES, { now: new Date(nights[0] + 86400000) });
+  assert.equal(later.startDate, new Date(nights[1]).toISOString(), 'never a night already past');
+  assert.equal(later.uid, built.uid, 'the same series is the same UID on every download');
+  assert.notEqual(rq.seriesIcsUid(proposal.key.replace('3TH', '2TH'), 'BEEF'), built.uid, 'another rule is another series');
+  assert.equal(rq.buildSeriesSaveIcs(event, { ...proposal, kind: 'new' }, W1211D_SERIES_CITIES), null, 'only a series card has a series file');
+});
+
+test('series save: the exact file the deck hands over, read back as the published city calendar, resolves the card — nights fold in, no second series, nothing waits', async () => {
+  const nights = w1211dSeriesThirdThursdays(3);
+  const before = await w1211dSeriesAnalyze(w1211dSeriesRows(nights), W1211D_SERIES_EMPTY_ICS);
+  const payload = w1211dSeriesPayload(before);
+  const card = rq.buildDeck(payload, rq.emptyDecisionStore(), { curatedBars: {} }).cards.find((candidate) => candidate.kind === 'series');
+  const store = { version: 1, decisions: [rq.buildDecision({ key: card.key, kind: 'series', verdict: 'approve', snapshot: card.proposal })] };
+  const built = rq.buildSeriesSaveIcs(before.find((row) => row._seriesWrite === true), card.proposal, W1211D_SERIES_CITIES, {});
+  // The owner adds the file; the city's published calendar now carries that VEVENT.
+  const after = await w1211dSeriesAnalyze(w1211dSeriesRows(nights), built.icsText);
+  assert.equal(after.length, 3);
+  assert.equal(after.filter((event) => event._seriesWrite === true).length, 0, 'no second series is offered');
+  assert.equal(after.filter((event) => event._seriesWriteDuplicateOf || event._seriesWriteBlockedBy).length, 0, 'no night is parked behind a card that is not there');
+  for (const event of after) {
+    const matched = (event._existingEvent && event._existingEvent.identifier) || (event._seriesMatch && event._seriesMatch.identifier) || '';
+    assert.equal(matched, built.uid, `the night of ${new Date(event.startDate).toISOString().slice(0, 10)} is matched to the saved series by its own UID`);
+  }
+  assert.deepEqual(ReviewSharedCore.filterEventsForExecution(after), [], 'and none of them is written as a single');
+  const deck = rq.buildDeck(w1211dSeriesPayload(after), store, { curatedBars: {} });
+  assert.equal(deck.cards.filter((candidate) => candidate.kind === 'series' || candidate.kind === 'new').length, 0, 'no card, series or night');
+  assert.deepEqual(deck.seriesSave.waiting, [], 'the waiting entry is gone');
+  assert.equal(deck.decided.filter((entry) => entry.kind === 'series').length, 0);
+
+  // Before that next run, the deck itself sees it: the published file in the checkout, then the phone's snapshot.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-series-save-'));
+  try {
+    const core = rq.createDeckCore(payload, {});
+    const event = before.find((row) => row._seriesWrite === true);
+    const calendarsDir = path.join(root, 'calendars');
+    fs.mkdirSync(calendarsDir);
+    assert.equal(rq.createSavedSeriesLookup(root, core, { calendarsDir })(event, card.proposal), null, 'not seen anywhere: it waits');
+    fs.writeFileSync(path.join(calendarsDir, 'nyc.ics'), built.icsText);
+    assert.equal(rq.createSavedSeriesLookup(root, core, { calendarsDir })(event, card.proposal).via, 'published calendar (its own UID)');
+    fs.unlinkSync(path.join(calendarsDir, 'nyc.ics'));
+    // The phone's snapshot lists the imported series as occurrences: `<calendar id>:<the file's UID>`, the notes as imported.
+    const records = ReviewSharedCore.parsePublishedCalendarIcs(built.icsText);
+    const occurrence = (start) => ({ identifier: `CAL-1:${built.uid}`, title: 'BEEF', startDate: new Date(start).toISOString(), endDate: new Date(start + 4 * 3600000).toISOString(), location: records[0].location, notes: records[0].description, url: '', isAllDay: false });
+    fs.mkdirSync(path.join(root, 'calendar-snapshot'));
+    fs.writeFileSync(path.join(root, 'calendar-snapshot', 'nyc.json'), JSON.stringify({ version: 1, cityKey: 'nyc', capturedAt: new Date().toISOString(), events: nights.map(occurrence) }));
+    assert.equal(rq.createSavedSeriesLookup(root, core, { calendarsDir })(event, card.proposal).via, 'notes key');
+    // The notes were edited away on the phone: the identifier still says so.
+    fs.writeFileSync(path.join(root, 'calendar-snapshot', 'nyc.json'), JSON.stringify({ version: 1, cityKey: 'nyc', capturedAt: new Date().toISOString(), events: [{ ...occurrence(nights[0]), title: 'Renamed', notes: '' }] }));
+    assert.equal(rq.createSavedSeriesLookup(root, core, { calendarsDir })(event, card.proposal).via, 'identifier (its own UID)');
+    // A single night of another party at the same bar is not the series.
+    fs.writeFileSync(path.join(root, 'calendar-snapshot', 'nyc.json'), JSON.stringify({ version: 1, cityKey: 'nyc', capturedAt: new Date().toISOString(), events: [{ ...occurrence(nights[0]), identifier: 'CAL-1:OTHER', title: 'Drag Bingo', notes: 'bar: Albatross' }] }));
+    assert.equal(rq.createSavedSeriesLookup(root, core, { calendarsDir })(event, card.proposal), null);
+    const held = rq.buildDeck(payload, store, { curatedBars: {}, savedSeriesLookup: () => ({ via: 'notes key', identifier: `CAL-1:${built.uid}`, title: 'BEEF' }) });
+    assert.deepEqual(held.seriesSave.waiting, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
