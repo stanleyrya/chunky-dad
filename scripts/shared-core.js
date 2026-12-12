@@ -1816,7 +1816,7 @@ class SharedCore {
         if (!text) return { title: text, cover: '' };
         const amount = '(?:[$€£]\\s?\\d+(?:[.,]\\d{2})?|\\d+(?:[.,]\\d{2})?\\s?(?:[$€£]|usd|eur|gbp|dollars?|bucks))';
         const priceWord = '(?:cover|donation|door|entry|admission|suggested donation)';
-        const coverPart = new RegExp(`^(?:no cover(?: charge)?|free(?: entry| admission)?|never a cover|${amount}(?:\\s+cash)?(?:\\s+${priceWord})?(?:\\s+cash)?|\\d+(?:[.,]\\d{2})?(?:\\s+cash)?\\s+${priceWord}(?:\\s+cash)?|(?:cash\\s+)?${priceWord}:?\\s+${amount})$`, 'i');
+        const coverPart = new RegExp(`^(?:no cover(?: charge)?|free(?: entry| admission)?|never a cover|${amount}(?:\\s+cash)?(?:\\s+${priceWord})?(?:\\s+cash)?|\\d+(?:[.,]\\d{2})?(?:\\s+cash)?\\s+${priceWord}(?:\\s+cash)?|(?:cash\\s+)?${priceWord}:?\\s+${amount}|cash\\s+(?:only\\s+)?${priceWord})$`, 'i');
         // "NO COVER TILL 9PM", "$20 COVER AT 9PM": a door price that
         // changes at an hour is still the door price — both parts rode
         // every Sunday's title ("🍺 BEER BLAST | NO COVER TILL 9PM | $20
@@ -1844,10 +1844,30 @@ class SharedCore {
         // A tail opened by a money emoji ("… 💰 20 CASH COVER").
         let working = text;
         const moneyTail = /\s*(?:💰|💵|💲|🤑|🎟️?)\s*([^|•·]+)$/u.exec(working);
+        const tailNotes = [];
         if (moneyTail && moneyTail.index > 0 && coverPart.test(bare(moneyTail[1]))) {
-            note(moneyTail[1]);
+            tailNotes.unshift(moneyTail[1]);
             working = working.slice(0, moneyTail.index).trim();
         }
+        // …and the timed part before it, when the row is typed with emoji
+        // where its neighbours type bars ("🍺 BEER BLAST 🎧 MATTHEW J. 😊 NO
+        // COVER TILL 9PM 💰20 COVER AT 9PM" kept "😊 NO COVER TILL 9PM" as
+        // its name, 28 saved runs). Only a tail whose price changes at an
+        // hour: a bare "FREE" after an emoji can be the party's own word.
+        const emojiTail = /\s+(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)+([^|•·\p{Extended_Pictographic}]+)$/u.exec(working);
+        if (emojiTail && emojiTail.index > 0 && hourTail.test(bareWords(emojiTail[1])) && coverPart.test(bare(emojiTail[1]))) {
+            tailNotes.unshift(emojiTail[1]);
+            working = working.slice(0, emojiTail.index).trim();
+        }
+        // A price typed straight after the name with nothing between
+        // ("🎧 DJ STEVE CUNNINGHAM $10 CASH COVER"): an amount AND a price
+        // word, so "Early Bird: $150" and "Studio 54" keep every word.
+        const bareTail = new RegExp(`\\s+(${amount}(?:\\s+cash)?\\s+${priceWord})$`, 'i').exec(working);
+        if (bareTail && bareTail.index > 0 && /[\p{L}]/u.test(working.slice(0, bareTail.index))) {
+            tailNotes.push(bareTail[1]);
+            working = working.slice(0, bareTail.index).trim();
+        }
+        tailNotes.forEach(note);
         const pieces = working.split(/(\s+[|•·–—]\s+|\s+-\s+)/);
         if (pieces.length > 1) {
             const kept = [];
@@ -1860,6 +1880,11 @@ class SharedCore {
             if (kept.length > 0 && kept.join('').trim()) working = kept.join('').trim();
             else cover = working === text ? '' : cover;
         }
+        // Nothing was a price: the title is returned as typed. The
+        // separator trim below is for the gap a removed part leaves, and it
+        // used to run on every title — "Gift -14th anniversary-" lost its
+        // closing dash (whereto.party, 17 titles in 34 saved runs).
+        if (working === text) return { title: text, cover: '' };
         working = working.replace(/\s*[|•·–—-]\s*$/, '').trim();
         if (!working || working === text) return { title: text, cover: '' };
         return { title: working, cover };
@@ -28967,6 +28992,64 @@ Rules:
         return !(zone && this.isAllDaySpan(record.startDate, record.endDate, zone));
     }
 
+    // A SLOT IS HANDED OVER ONLY ON EVIDENCE (owner 2026-12-11). "Same bar,
+    // same start, rarer cadence" does not say the regular night is off:
+    // a leather club's monthly social runs INSIDE the Eagle's Sunday beer
+    // blast, a club's bar night inside the venue's Saturday party, and the
+    // venue's own calendar lists both rows for the night (34 saved runs:
+    // every one of the 31 slot decisions had both parties stated for the
+    // night). Reading those as "one replaces the other" froze the regular
+    // night's saved record (a door-price title two Sundays kept for a
+    // month), never proposed the club's night at all, and saved one week
+    // twice and the next week once.
+    //
+    // The evidence that a night is REPLACED is the special's own listing:
+    // it lists the regular party on its other nights and, on this night,
+    // only the special. So:
+    //   - the run states the special through a first-party source (an
+    //     aggregator's label for a night is not a listing of the room);
+    //   - that same source lists the regular party on another night;
+    //   - nothing states the regular party for THIS night: not that source,
+    //     and not any first-party source read this run (an aggregator's
+    //     cadence copy from another listing is not a statement).
+    // Anything less and both parties stand; the overlap chip reports.
+    // `batch` is the run's records (parse-time or analyzed). Returns null
+    // or { source, otherNights }.
+    getSlotReplacementEvidence(special, regular, batch) {
+        const records = Array.isArray(batch) ? batch.filter(record => record && typeof record === 'object') : [];
+        if (!special || !regular || records.length === 0) return null;
+        const sourceOf = (record) => {
+            const scraped = record._original && record._original.scraper;
+            const config = record._parserConfig || (scraped && scraped._parserConfig) || null;
+            return String((config && config.name) || '').trim();
+        };
+        const nightMs = this.toEpochMillis(regular.startDate) ?? this.toEpochMillis(special.startDate);
+        if (nightMs === null) return null;
+        const sameNight = (record) => {
+            const startMs = this.toEpochMillis(record.startDate);
+            return startMs !== null && Math.abs(startMs - nightMs) <= 6 * 60 * 60 * 1000;
+        };
+        const shapes = new Map();
+        const shapeOf = (record) => {
+            if (!shapes.has(record)) shapes.set(record, this.buildIdentityComparisonShape(record));
+            return shapes.get(record);
+        };
+        const isParty = (record, party) => record === party || (
+            this.areIdentityPlacesSimilar(shapeOf(record), shapeOf(party))
+            && (this.areIdentityNamesSimilar(shapeOf(record), shapeOf(party))
+                || Boolean(this.getCalendarTitleSubsetSignal(record, party) || this.getCalendarTitleSubsetSignal(party, record))));
+        // The special as this run states it (a saved special is found
+        // through the run's own record of it).
+        const stated = records.includes(special) ? special : records.find(record => sameNight(record) && isParty(record, special));
+        if (!stated || this.isAggregatorRecord(stated)) return null;
+        const source = sourceOf(stated);
+        if (!source) return null;
+        const regularRows = records.filter(record => record !== stated && isParty(record, regular) && !isParty(record, special));
+        if (regularRows.some(record => sameNight(record) && (sourceOf(record) === source || !this.isAggregatorRecord(record)))) return null;
+        const otherNights = regularRows.filter(record => !sameNight(record) && sourceOf(record) === source).length;
+        return otherNights > 0 ? { source, otherNights } : null;
+    }
+
     // The saved record that already holds this event's slot: same place,
     // start within an hour, a different party (the identity rungs and the
     // title-subset signal already said "not the same event") — and a
@@ -32326,14 +32409,20 @@ Rules:
             // a saved night's slot carries whose, and sheds that night's
             // cadence — the weekly's badge must not survive on the special
             // edition that replaced it.
+            const slotEvidenceText = (evidence) => (evidence
+                ? `; ${evidence.source} lists the regular night on ${evidence.otherNights} other date(s) and not on this one`
+                : '');
             if (analysis.slotYield) {
                 analyzedEvent._slotYield = analysis.slotYield;
-                console.log(`🪑 SLOT: "${analyzedEvent.title || 'Unknown'}" (${analysis.slotYield.cadence}) yields its slot to the saved ${analysis.slotYield.toCadence} party "${analysis.slotYield.to}" — same bar, same start; write withheld`);
+                console.log(`🪑 SLOT: "${analyzedEvent.title || 'Unknown'}" (${analysis.slotYield.cadence}) yields its slot to the saved ${analysis.slotYield.toCadence} party "${analysis.slotYield.to}" — same bar, same start${slotEvidenceText(analysis.slotYield.evidence)}; write withheld`);
             }
             if (analysis.slotTakeover) {
                 analyzedEvent._slotTakeover = analysis.slotTakeover;
                 if (!String(event.cadence || '').trim()) analyzedEvent.cadence = '';
-                console.log(`🪑 SLOT: "${analyzedEvent.title || 'Unknown'}" (${analysis.slotTakeover.cadence}) takes the slot of the saved ${analysis.slotTakeover.fromCadence} night "${analysis.slotTakeover.from}" — merging into it`);
+                console.log(`🪑 SLOT: "${analyzedEvent.title || 'Unknown'}" (${analysis.slotTakeover.cadence}) takes the slot of the saved ${analysis.slotTakeover.fromCadence} night "${analysis.slotTakeover.from}"${slotEvidenceText(analysis.slotTakeover.evidence)} — merging into it`);
+            }
+            if (analysis.slotStands) {
+                console.log(`🪑⚖️ SLOT: "${analyzedEvent.title || 'Unknown'}" (${analysis.slotStands.cadence}) and the saved ${analysis.slotStands.withCadence} party "${analysis.slotStands.with}" share a bar and a start, and nothing says either is off that night — both stand`);
             }
 
             // Final-stage field cleanups. Both run at the FINAL analyzed-event
@@ -33789,19 +33878,32 @@ Rules:
                     slotYield: { to: String(slotHost.title || slotHost.name || ''), toCadence: precedence.loserCadence, cadence: precedence.winnerCadence, source: 'calendar', aggregator: aggregatorName }
                 });
             }
+            // …and only on evidence that the regular night is off
+            // (getSlotReplacementEvidence). Without it both parties stand:
+            // the incoming one is a night of its own beside the saved one.
+            const slotEvidence = precedence
+                ? this.getSlotReplacementEvidence(precedence.winner, precedence.loser, this._preparingBatch)
+                : null;
+            if (precedence && !slotEvidence) {
+                return finalize({
+                    action: 'new',
+                    reason: 'Overlapping event with different title/venue',
+                    slotStands: { with: String(slotHost.title || slotHost.name || ''), withCadence: precedence.winner === event ? precedence.loserCadence : precedence.winnerCadence, cadence: precedence.winner === event ? precedence.winnerCadence : precedence.loserCadence }
+                });
+            }
             if (precedence && precedence.winner === event) {
                 return finalize({
                     action: 'merge',
                     reason: `Rarer party takes the slot of the saved ${precedence.loserCadence} night`,
                     existingEvent: slotHost,
-                    slotTakeover: { from: String(slotHost.title || slotHost.name || ''), fromCadence: precedence.loserCadence, cadence: precedence.winnerCadence }
+                    slotTakeover: { from: String(slotHost.title || slotHost.name || ''), fromCadence: precedence.loserCadence, cadence: precedence.winnerCadence, evidence: slotEvidence }
                 });
             }
             if (precedence && precedence.loser === event) {
                 return finalize({
                     action: 'new',
                     reason: 'Overlapping event with different title/venue',
-                    slotYield: { to: String(slotHost.title || slotHost.name || ''), toCadence: precedence.winnerCadence, cadence: precedence.loserCadence, source: 'calendar' }
+                    slotYield: { to: String(slotHost.title || slotHost.name || ''), toCadence: precedence.winnerCadence, cadence: precedence.loserCadence, source: 'calendar', evidence: slotEvidence }
                 });
             }
             return finalize({
@@ -36158,7 +36260,7 @@ Rules:
     // Two records of ONE run claim one slot (same bar, start within an
     // hour): the more frequent party yields — withheld, not written beside
     // the special night. Only records that would otherwise write take part.
-    applySlotPrecedenceToPair(eventA, eventB) {
+    applySlotPrecedenceToPair(eventA, eventB, batch = null) {
         if (!eventA || !eventB || eventA._slotYield || eventB._slotYield) return;
         if (SharedCore.isRecurringSeriesEvent(eventA) || SharedCore.isRecurringSeriesEvent(eventB)) return;
         if (!this.areDatesEqual(eventA.startDate, eventB.startDate, 60)) return;
@@ -36170,10 +36272,25 @@ Rules:
             return;
         }
         const { winner, loser } = precedence;
-        loser._slotYield = { to: String(winner.title || ''), toCadence: precedence.winnerCadence, cadence: precedence.loserCadence, source: 'run' };
+        // Two rows of one run, each stated for the night: both stand unless
+        // the special's own listing shows the regular night is off
+        // (getSlotReplacementEvidence).
+        const evidence = this.getSlotReplacementEvidence(winner, loser, Array.isArray(batch) ? batch : [eventA, eventB]);
+        if (!evidence) {
+            console.log(`🪑⚖️ SLOT: "${loser.title || 'Unknown'}" (${precedence.loserCadence}) and "${winner.title || 'Unknown'}" (${precedence.winnerCadence}) share a bar and a start on this run, and nothing says either is off that night — both stand`);
+            return;
+        }
+        // A yield keeps a night OFF the calendar. A night that is already
+        // on it is not taken off by this rule, and freezing it there only
+        // keeps its mistakes: its own corrections still go to the owner.
+        if (loser._action === 'merge' && loser._existingEvent) {
+            console.log(`🪑⚖️ SLOT: "${loser.title || 'Unknown'}" (${precedence.loserCadence}) shares its slot with "${winner.title || 'Unknown'}" (${precedence.winnerCadence}) and is already saved — nothing is withheld; its own corrections are still proposed`);
+            return;
+        }
+        loser._slotYield = { to: String(winner.title || ''), toCadence: precedence.winnerCadence, cadence: precedence.loserCadence, source: 'run', evidence };
         if (!Array.isArray(winner._slotWins)) winner._slotWins = [];
         winner._slotWins.push({ from: String(loser.title || ''), fromCadence: precedence.loserCadence });
-        console.log(`🪑 SLOT: "${loser.title || 'Unknown'}" (${precedence.loserCadence}) yields its slot to "${winner.title || 'Unknown'}" (${precedence.winnerCadence}) — same bar, same start on this run; write withheld`);
+        console.log(`🪑 SLOT: "${loser.title || 'Unknown'}" (${precedence.loserCadence}) yields its slot to "${winner.title || 'Unknown'}" (${precedence.winnerCadence}) — same bar, same start on this run; ${evidence.source} lists the regular night on ${evidence.otherNights} other date(s) and not on this one; write withheld`);
     }
 
     applyVenueOverlapFlags(entries) {
@@ -36212,7 +36329,7 @@ Rules:
                 stamp(eventA, finding, finding.titleB, finding.windowA, finding.windowB, 'run');
                 stamp(eventB, finding, finding.titleA, finding.windowB, finding.windowA, 'run');
                 logFinding(finding);
-                this.applySlotPrecedenceToPair(eventA, eventB);
+                this.applySlotPrecedenceToPair(eventA, eventB, entries.map(entry => entry && entry.event).filter(Boolean));
             }
         }
 

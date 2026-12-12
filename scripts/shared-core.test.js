@@ -26313,17 +26313,39 @@ function buildSavedTysNight(overrides = {}, notesLines = []) {
   };
 }
 
+// The venue's own listing, and the weekly night it lists on two other
+// Thursdays (the evidence getSlotReplacementEvidence asks for).
+const W1211D_SLOTS_VENUE = { name: 'Ty\'s', siteRole: 'venue', urls: ['https://tys.example/'] };
+function w1211dSlotsOtherNights(title = 'Fursdays at Ty\'s', config = W1211D_SLOTS_VENUE) {
+  return ['2026-11-20', '2026-12-04'].map((day) => buildTysNight({
+    title,
+    cadence: 'FREQ=WEEKLY;BYDAY=TH',
+    startDate: new Date(`${day}T00:00:00.000Z`),
+    endDate: new Date(`${day}T04:00:00.000Z`),
+    _parserConfig: config
+  }));
+}
+
 test('slot rule: an incoming monthly/one-off party takes the slot of the saved weekly night (merge); an incoming weekly night yields to a saved rarer party (withheld)', () => {
   const core = createCore();
-  const takeover = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight({}, ['cadence: FREQ=WEEKLY;BYDAY=TH'])]);
+  // The venue's own listing has the weekly night on its other Thursdays
+  // and, on this one, only the party: the evidence the slot rule needs.
+  const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [party].concat(w1211dSlotsOtherNights());
+  const takeover = core.analyzeEventAction(party, [buildSavedTysNight({}, ['cadence: FREQ=WEEKLY;BYDAY=TH'])]);
   assert.equal(takeover.action, 'merge');
   assert.match(takeover.reason, /takes the slot of the saved weekly night/);
   assert.equal(takeover.existingEvent.name, 'Fursdays at Ty\'s');
-  assert.deepEqual(takeover.slotTakeover, { from: 'Fursdays at Ty\'s', fromCadence: 'weekly', cadence: 'one-off' });
+  assert.deepEqual(takeover.slotTakeover, { from: 'Fursdays at Ty\'s', fromCadence: 'weekly', cadence: 'one-off', evidence: { source: 'Ty\'s', otherNights: 2 } });
 
-  const yielding = core.analyzeEventAction(buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH' }), [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
+  // An aggregator's cadence copy of the weekly night, on a night the
+  // venue's own listing gives to the party alone, yields.
+  const copy = buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH', _parserConfig: GATHR });
+  core._preparingBatch = [party, copy].concat(w1211dSlotsOtherNights());
+  const yielding = core.analyzeEventAction(copy, [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
   assert.equal(yielding.action, 'new');
-  assert.deepEqual(yielding.slotYield, { to: 'Leather Daddy at Ty\'s', toCadence: 'one-off', cadence: 'weekly', source: 'calendar' });
+  assert.deepEqual(yielding.slotYield, { to: 'Leather Daddy at Ty\'s', toCadence: 'one-off', cadence: 'weekly', source: 'calendar', evidence: { source: 'Ty\'s', otherNights: 2 } });
+  core._preparingBatch = [];
 
   const equal = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight()]);
   assert.equal(equal.action, 'new');
@@ -26341,13 +26363,19 @@ test('slot rule: an incoming monthly/one-off party takes the slot of the saved w
 
 test('slot rule on one run: the weekly night yields to the one-off at the same bar and start; the winner records whom it displaced', () => {
   const core = createCore();
-  const beerBust = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new' });
-  const onyx = buildOnyxEvent({ _action: 'new' });
+  // The weekly row is an aggregator's cadence copy; the venue's own listing
+  // has the beer bust on another Sunday and only ONYX on this one.
+  const beerBust = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new', _parserConfig: GATHR });
+  const onyx = buildOnyxEvent({ _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const otherSunday = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-20T23:00:00.000Z'), endDate: new Date('2026-09-21T03:00:00.000Z'), _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
   core.applyVenueOverlapFlags([
     { event: beerBust, existingEvents: [] },
-    { event: onyx, existingEvents: [] }
+    { event: onyx, existingEvents: [] },
+    { event: otherSunday, existingEvents: [] }
   ]);
   assert.equal(beerBust._slotYield.to, 'ONYX');
+  assert.deepEqual(beerBust._slotYield.evidence, { source: 'Eagle LA', otherNights: 1 });
+  assert.equal(otherSunday._slotYield, undefined);
   assert.equal(beerBust._slotYield.source, 'run');
   assert.equal(beerBust._slotYield.cadence, 'weekly');
   assert.equal(onyx._slotWins.length, 1);
@@ -34400,7 +34428,10 @@ test('slot rule: a slot is a place and a clock — a date-only row on either sid
   try {
     dateOnlyIncoming = core.analyzeEventAction(buildTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }), [buildSavedTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }, weekly)]);
     dateOnlySaved = core.analyzeEventAction(buildTysNight({ startDate: dayStart, endDate: new Date('2026-11-26T09:00:00.000Z') }), [buildSavedTysNight({ startDate: dayStart, endDate: dayEnd, isAllDay: true }, weekly)]);
-    timed = core.analyzeEventAction(buildTysNight(), [buildSavedTysNight({}, weekly)]);
+    const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+    core._preparingBatch = [party].concat(w1211dSlotsOtherNights());
+    timed = core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]);
+    core._preparingBatch = [];
   } finally {
     console.log = originalLog;
   }
@@ -35916,8 +35947,11 @@ test('slot rule: an aggregator\'s record never takes a saved night\'s slot — i
   assert.ok(logs.some((line) => /🪑🧭 SLOT: "Tonight at Animal" \(Gathr, one-off\).*never takes a saved night's slot/.test(line)));
   assert.equal(SharedCore.filterEventsForExecution([{ ...copy, _action: 'new', _slotYield: yielded.slotYield }]).length, 0, 'withheld from every write');
 
-  const own = w1210Quiet(() => core.analyzeEventAction(buildTysNight({ title: 'Tonight at Animal' }), saved)).result;
-  assert.equal(own.action, 'merge', 'a first-party one-off still takes the weekly slot');
+  const ownParty = buildTysNight({ title: 'Tonight at Animal', _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [ownParty].concat(w1211dSlotsOtherNights('Fuzzy Thursdays'));
+  const own = w1210Quiet(() => core.analyzeEventAction(ownParty, saved)).result;
+  core._preparingBatch = [];
+  assert.equal(own.action, 'merge', 'a first-party one-off still takes the weekly slot its own listing leaves empty');
   assert.ok(own.slotTakeover);
 });
 
@@ -37210,4 +37244,86 @@ test('meeting block: a whole fenced block on the saved side is never a notes dif
   const torn = `${clean}\nJoin with Google Meet: https://meet.google.com/fhz-eetn-vno\nhttps: //support.google.com/calendar?p=meeting_code_reuse\nPlease do not edit this section.`;
   assert.equal(core.notesProjectionsMatch(torn, clean), false, 'stored as fields by an earlier run: one notes rewrite takes them out');
   assert.equal(core.notesProjectionsMatch(`${clean}\n\n${block}`, `${clean}\ncover: $20`), false, 'a real difference beside the block is still a difference');
+});
+
+test('slot rule needs evidence: two parties each stated for the night both stand — nothing yields, nothing is taken, and it says so', () => {
+  const core = createCore();
+  const weekly = ['cadence: FREQ=WEEKLY;BYDAY=TH'];
+  // One listing, two rows for the night (Thotyssey: Fursdays and Leather
+  // Daddy at Ty's, 2027-01-28; the Eagle: Beer Blast and BLUF New York).
+  const party = buildTysNight({ _parserConfig: W1211D_SLOTS_VENUE });
+  const regular = buildTysNight({ title: 'Fursdays at Ty\'s', cadence: 'FREQ=WEEKLY;BYDAY=TH', _parserConfig: W1211D_SLOTS_VENUE });
+  core._preparingBatch = [party, regular].concat(w1211dSlotsOtherNights());
+  const incomingParty = core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]);
+  assert.equal(incomingParty.action, 'new', 'the party is a night of its own beside the saved weekly night');
+  assert.equal(incomingParty.slotTakeover, undefined);
+  assert.deepEqual(incomingParty.slotStands, { with: 'Fursdays at Ty\'s', withCadence: 'weekly', cadence: 'one-off' });
+  const incomingRegular = core.analyzeEventAction(regular, [buildSavedTysNight({ name: 'Leather Daddy at Ty\'s' })]);
+  assert.equal(incomingRegular.action, 'new');
+  assert.equal(incomingRegular.slotYield, undefined, 'the weekly night is stated for this night too: it is not withheld');
+  assert.deepEqual(incomingRegular.slotStands, { with: 'Leather Daddy at Ty\'s', withCadence: 'one-off', cadence: 'weekly' });
+  assert.equal(SharedCore.filterEventsForExecution([{ ...regular, _action: 'new', _parserConfig: { dryRun: false } }]).length, 1);
+
+  // No listing read this run knows the weekly night at all (an aggregator's
+  // one-off against a saved night nobody else states): no evidence either.
+  core._preparingBatch = [party];
+  assert.equal(core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]).action, 'new');
+  // The weekly night stated for this night by ANOTHER first-party source.
+  core._preparingBatch = [party, { ...regular, _parserConfig: { name: 'Fursdays', siteRole: 'promoter' } }].concat(w1211dSlotsOtherNights());
+  assert.equal(core.analyzeEventAction(party, [buildSavedTysNight({}, weekly)]).action, 'new');
+  // The special known only through an aggregator is no listing of the room.
+  const listed = buildTysNight({ _parserConfig: GATHR });
+  core._preparingBatch = [listed].concat(w1211dSlotsOtherNights('Fursdays at Ty\'s', GATHR));
+  assert.equal(core.getSlotReplacementEvidence(listed, buildSavedTysNight({}, weekly), core._preparingBatch), null);
+  core._preparingBatch = [];
+  assert.equal(core.getSlotReplacementEvidence(party, buildSavedTysNight({}, weekly), []), null);
+  assert.equal(core.getSlotReplacementEvidence(null, null, [party]), null);
+
+  // The same on one run, with the line that names the decision.
+  const beerBlast = buildBeerBustEvent({ title: 'BEER BLAST', cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const club = buildOnyxEvent({ cadence: 'FREQ=MONTHLY;BYDAY=2SU', _action: 'new', _parserConfig: { name: 'Eagle LA', siteRole: 'venue' } });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    core.applyVenueOverlapFlags([{ event: beerBlast, existingEvents: [] }, { event: club, existingEvents: [] }]);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(beerBlast._slotYield, undefined);
+  assert.equal(club._slotWins, undefined);
+  assert.ok(logs.some((line) => /🪑⚖️ SLOT: "BEER BLAST" \(weekly\) and "ONYX" \(monthly\) share a bar and a start on this run, and nothing says either is off that night — both stand/.test(line)));
+});
+
+test('slot rule: a night already on the calendar is never frozen by a yield — its own corrections are still proposed', () => {
+  const core = createCore();
+  const venue = { name: 'Eagle LA', siteRole: 'venue' };
+  const saved = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-13T23:00:00.000Z'), _action: 'merge', _existingEvent: { title: 'SUNDAY BEER BUST | NO COVER TILL 9PM' }, _parserConfig: GATHR });
+  const onyx = buildOnyxEvent({ _action: 'new', _parserConfig: venue });
+  const otherSunday = buildBeerBustEvent({ cadence: 'FREQ=WEEKLY;BYDAY=SU', startDate: new Date('2026-09-20T23:00:00.000Z'), endDate: new Date('2026-09-21T03:00:00.000Z'), _action: 'new', _parserConfig: venue });
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    core.applyVenueOverlapFlags([{ event: saved, existingEvents: [] }, { event: onyx, existingEvents: [] }, { event: otherSunday, existingEvents: [] }]);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(saved._slotYield, undefined, 'the saved night keeps receiving its own corrections');
+  assert.equal(onyx._slotWins, undefined);
+  assert.ok(logs.some((line) => /🪑⚖️ SLOT: "SUNDAY BEER BUST" \(weekly\) shares its slot with "ONYX" \(one-off\) and is already saved — nothing is withheld/.test(line)));
+});
+
+test('stripCoverPartsFromTitle: a title with no price is returned as typed; emoji-typed and unseparated door prices go', () => {
+  const core = createCore();
+  // The separator trim is for the gap a removed part leaves: a name that
+  // ends in its own dash keeps it (whereto.party, 17 titles in 34 runs).
+  for (const kept of ['Gift -14th anniversary-', 'CLUB80\'s -look back on the 90\'s-', '日本語ラップナイト – J-RAP NITE –', 'Early Bird: $150', 'Studio 54', 'FREE POOL 🎱 BILLIARD BOYS', 'SUNDAY FUNDAY - FREE HOT DOGS', 'DADDY NEXT DOOR', 'NO COVER : SHIRTLESS PARTY', 'Bears 🐻 FREE']) {
+    assert.deepEqual(core.stripCoverPartsFromTitle(kept), { title: kept, cover: '' }, kept);
+  }
+  assert.deepEqual(core.stripCoverPartsFromTitle('🍺 BEER BLAST 🎧 MATTHEW J. 😊 NO COVER TILL 9PM 💰20 COVER AT 9PM'),
+    { title: '🍺 BEER BLAST 🎧 MATTHEW J.', cover: 'No cover till 9PM, 20 cover at 9PM' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('🎧 DJ STEVE CUNNINGHAM $10 CASH COVER'), { title: '🎧 DJ STEVE CUNNINGHAM', cover: '$10 cash' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON | CASH COVER'), { title: '🎧 DJ JESUS MONTANEZ + 🎧 DJ BOBBY DURON', cover: 'cash' });
+  assert.deepEqual(core.stripCoverPartsFromTitle('$10 CASH COVER'), { title: '$10 CASH COVER', cover: '' }, 'never the last part standing');
 });

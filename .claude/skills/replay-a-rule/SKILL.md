@@ -31,6 +31,8 @@ A bear-check rule (keyword tier, poster rule: anything that changes a keep or a 
 
 `scripts/replay-door-rules.js <repo> [--runs N]` replays the curated-door rules with the tree's own bars: every record that names no venue and would take the name of the one curated bar at its address (read each pair: another business in the same building must not be there), records at a door two curated bars share (none is picked), records whose title carries a curated bar's name while their own address is another street door (no longer named by the title), and the saved nights gaining a bar, split into blank fills at the saved door (no card) and cards.
 
+`scripts/replay-slot-rules.js <base-repo> <new-repo> [--runs N]` replays the slot rule and the door-price title rule: every slot decision the saved runs made (a night that yielded its slot, a party that took a saved night's), asked again of the new tree's `SharedCore.getSlotReplacementEvidence` with the run's own records as the batch ("both stand", or the evidence that the regular night is off: read every pair it still replaces), then every distinct title `stripCoverPartsFromTitle` changes in either tree with the cover it notes (a party name cut in the new column is a loss).
+
 For a rule that is none of those, add a case to the script rather than eyeballing: a dedup rung is replayed by rebuilding the two records from the run file and calling `core.getSameEventIdentitySignal`; a withhold is replayed by counting what `filterEventsForExecution` would now hold back.
 
 ## Before and after
