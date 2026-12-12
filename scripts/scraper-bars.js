@@ -886,6 +886,13 @@ const scraperBars = {
       "address": "53 Christopher St, New York, NY 10014",
       "coordinates": "40.7338379, -74.0021637",
       "website": "https://thestonewallinnnyc.com"
+    },
+    {
+      "name": "Lodge NY",
+      "city": "nyc",
+      "address": "232 W 37th St, 2nd Fl, New York, NY 10018",
+      "coordinates": "40.753245138561, -73.990228725596",
+      "website": "https://lodgeny.com"
     }
   ],
   "orlando": [

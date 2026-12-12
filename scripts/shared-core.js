@@ -4006,9 +4006,42 @@ class SharedCore {
             const from = name === 'updated' ? entry.from : name === 'removed' ? entry.value : '';
             const to = name === 'updated' ? entry.to : name === 'added' ? entry.value : '';
             if (this.areBarValuesOneBar(String(from || ''), String(to || ''), event.city)) return null;
+            if (this.isBarNameForSavedDoor(event, from, to)) return null;
             return { from: SharedCore.serializeOwnerReviewValue(from), to: SharedCore.serializeOwnerReviewValue(to) };
         }
         return null;
+    }
+
+    // A saved night that names NO venue, given the name of the curated bar
+    // whose door the SAVED record already states (its own address, with its
+    // pin: isCuratedBarDoor, and the only curated bar there): the place did
+    // not change, the listed door gained its listed name. A blank filled,
+    // not another venue — housekeeping, never a card per night (the 56
+    // saved Lodge NY nights the day the loft was listed). Any other fill —
+    // a name nothing curated answers to, a bar whose door the saved record
+    // does not state, a saved record with no address — is still a change.
+    isBarNameForSavedDoor(event, from, to) {
+        if (String(from || '').trim() !== '' || String(to || '').trim() === '') return false;
+        const cityBars = this.getCuratedCityBars(event && event.city);
+        if (!Array.isArray(cityBars) || cityBars.length === 0) return false;
+        const named = this.findCuratedBarByExactName(cityBars, String(to));
+        if (!named) return false;
+        const saved = event._existingEvent && typeof event._existingEvent === 'object'
+            ? event._existingEvent
+            : (event._original && event._original.calendar && typeof event._original.calendar === 'object' ? event._original.calendar : null);
+        if (!saved) return false;
+        const savedFields = typeof saved.notes === 'string' && saved.notes ? this.parseNotesIntoFields(saved.notes) : {};
+        const savedAddress = String(savedFields.address || saved.address || '').trim();
+        if (!savedAddress) return false;
+        const atDoor = this.findCuratedBarsAtDoor(cityBars, savedAddress, typeof saved.location === 'string' ? saved.location : '');
+        if (atDoor.length !== 1 || atDoor[0] !== named) return false;
+        const logKey = `${String(event.city || '').toLowerCase()}|${this.normalizeBarNameKey(named.name)}`;
+        if (!this._barNameForSavedDoorLogged) this._barNameForSavedDoorLogged = new Map();
+        this._barNameForSavedDoorLogged.set(logKey, (this._barNameForSavedDoorLogged.get(logKey) || 0) + 1);
+        if (this._barNameForSavedDoorLogged.get(logKey) === 1) {
+            console.log(`🚪 DOOR NAMED: saved "${saved.title || event.title || 'Unknown'}" names no venue and already states "${savedAddress}", the door of ${String(event.city || '').toLowerCase()}'s curated "${named.name}" — the name fills the blank (notes only, never a card; said once per bar per run)`);
+        }
+        return true;
     }
 
     // THE one predicate for "does this update say anything the owner
@@ -7118,6 +7151,47 @@ class SharedCore {
             }
             return false;
         }) || null;
+    }
+
+    // IS THIS ADDRESS THE CURATED BAR'S OWN DOOR? The same house number and
+    // street line (areSameStreetLine: a floor typed with or without a comma,
+    // the city tail and a missing ZIP are free to differ), with no two
+    // stated floors or units that disagree. Two explicit ZIPs that disagree
+    // are settled by the pin alone: the same numbered street line whose pin
+    // lies on the curated pin (CURATED_BAR_SAME_PLACE_KM) is one door with
+    // a mistyped ZIP (Lodge NY's calendar writes "232 W 37th St … 10019"
+    // for its 10018 loft on some rows, run 20261211-165919). A pin with no
+    // matching street line is never enough — the next door down is as close.
+    // One answer for every place that asks whether a curated record's door
+    // is where an event is: the bar rung for an event that names no venue
+    // (BarDataNormalizer), the venue-site fill (LocationNormalizer
+    // .fillVenueFromCuratedSiteIdentity) and the bar row of a merge (getOwnerReviewBarChange).
+    isCuratedBarDoor(bar, address, coordinates = '') {
+        if (!bar || typeof bar !== 'object' || typeof bar.address !== 'string' || bar.address.trim() === '') return false;
+        if (typeof address !== 'string' || address.trim() === '') return false;
+        const unitOf = (value) => {
+            const match = String(value).toLowerCase().match(/\b(\d+)(?:st|nd|rd|th)?\s*(?:fl|floor)\b|\b(?:fl|floor|suite|ste|unit|apt|apartment|rm|room)\.?\s*#?\s*([a-z0-9-]+)\b|#\s*([a-z0-9-]+)\b/);
+            return match ? (match[1] || match[2] || match[3] || '') : '';
+        };
+        const unitA = unitOf(address);
+        const unitB = unitOf(bar.address);
+        if (unitA && unitB && unitA !== unitB) return false;
+        if (this.areSameStreetLine(address, bar.address)) return true;
+        const withoutZip = (value) => String(value).replace(/\b\d{5}(?:-\d{4})?\b/g, ' ');
+        if (!this.areSameStreetLine(withoutZip(address), withoutZip(bar.address))) return false;
+        const pin = typeof coordinates === 'string' && this.isCoordinatePair(coordinates) ? coordinates.trim() : '';
+        if (!pin || typeof bar.coordinates !== 'string') return false;
+        const km = this.coordinatePairDistanceKm(pin, bar.coordinates);
+        return km !== null && km <= CURATED_BAR_SAME_PLACE_KM;
+    }
+
+    // Every curated bar of the list whose door this address is (see
+    // isCuratedBarDoor). The caller names a bar from it only when the list
+    // holds exactly one: two curated bars behind one door name nothing.
+    findCuratedBarsAtDoor(cityBars, address, coordinates = '') {
+        if (!Array.isArray(cityBars)) return [];
+        return cityBars.filter(bar => bar && typeof bar.name === 'string' && bar.name.trim() !== ''
+            && this.isCuratedBarDoor(bar, address, coordinates));
     }
 
     // Cross-city curated-bar lookup for city backfill: when an event's city is
@@ -25481,7 +25555,11 @@ Rules:
             if (key === 'overrideUid' || key === 'overrideRecurrenceId') return true;
             return key === 'bearSource' && !this.isManualBearSource(line.slice(line.indexOf(':') + 1));
         };
-        const allLines = (value) => SharedCore.foldSoftHyphens(String(value === null || value === undefined ? '' : value))
+        // A WHOLE fenced meeting block is the calendar service's: it puts
+        // the block back on every save, so it is never a difference. Loose
+        // meeting lines an earlier run stored as fields still are — one
+        // notes rewrite takes them out.
+        const allLines = (value) => SharedCore.foldSoftHyphens(String(this.stripCalendarProviderBoilerplate(String(value === null || value === undefined ? '' : value), { intactBlocksOnly: true })))
             .replace(/\r\n?/g, '\n')
             .split('\n')
             .map(line => line.trim())
@@ -25554,6 +25632,14 @@ Rules:
     // Parse notes back into field/value pairs
     parseNotesIntoFields(notes) {
         return this.eventSchema.parseNotesIntoFields(notes);
+    }
+
+    // The calendar service's own video-meeting text, out of a description
+    // or a notes body (see EventSchema.stripCalendarProviderBoilerplate).
+    // Unchanged when nothing matches or the schema is not wired.
+    stripCalendarProviderBoilerplate(text, options = {}) {
+        if (!this.eventSchema || typeof this.eventSchema.stripCalendarProviderBoilerplate !== 'function') return text;
+        return this.eventSchema.stripCalendarProviderBoilerplate(text, options);
     }
     
     // Build notes from field/value pairs
@@ -27265,6 +27351,19 @@ Rules:
             if (!record || !record.uid || !record.recurrenceId) continue;
             if (!replacedByUid.has(record.uid)) replacedByUid.set(record.uid, []);
             replacedByUid.get(record.uid).push(record.recurrenceId);
+        }
+        // The calendar service's own video-meeting text is not the party's
+        // description (EventSchema.stripCalendarProviderBoilerplate): taken
+        // out here, at the door, for every iCalendar source.
+        let meetingBlocks = 0;
+        for (const record of current) {
+            const cleaned = this.stripCalendarProviderBoilerplate(record.description);
+            if (cleaned === record.description) continue;
+            record.description = cleaned;
+            meetingBlocks++;
+        }
+        if (meetingBlocks > 0) {
+            console.log(`📵 MEETING BLOCK: ${doorUrl} — ${meetingBlocks} of ${current.length} record(s) carried the calendar service's own video-meeting text (join link, help link, dial-in) in the description — removed, the party's own words kept`);
         }
         const rows = current.map(record => this.icsRecordToFeedRow(record, doorUrl, replacedByUid.get(record.uid) || [])).filter(Boolean);
         // Richness measures what a row says about its EVENT; the exception
@@ -33275,6 +33374,14 @@ Rules:
                 // correctly executed the UPDATE. Only a run recorded before
                 // this stamp existed leaves _mergeNoOp undefined.
                 analyzedEvent._mergeNoOp = changedBeyondNotes.length === 0 && notesIdentical;
+                if (!notesIdentical) {
+                    const savedNotes = String(analyzedEvent._existingEvent.notes || '');
+                    const withoutMeetingText = String(this.stripCalendarProviderBoilerplate(savedNotes));
+                    if (withoutMeetingText !== savedNotes && String(this.stripCalendarProviderBoilerplate(String(analyzedEvent.notes || ''))) === String(analyzedEvent.notes || '')) {
+                        const lineCount = (value) => value.split('\n').filter(line => line.trim() !== '').length;
+                        console.log(`📵 MEETING BLOCK: "${analyzedEvent.title || 'Unknown'}" — the saved notes carry ${lineCount(savedNotes) - lineCount(withoutMeetingText)} line(s) of the calendar service's video-meeting text stored as fields; the rewritten notes leave them out (notes only, never a card)`);
+                    }
+                }
                 if (analyzedEvent._mergeNoOp) {
                     console.log(`⏸️ MERGE: "${analyzedEvent.title || 'Unknown'}" produced no field changes — write skipped`);
                 } else {

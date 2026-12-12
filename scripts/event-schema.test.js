@@ -1019,3 +1019,44 @@ test('destination towns: scripts/scraper-cities.js carries exactly the flags js/
   assert.ok(stated.length > 0, 'at least one destination town is stated');
   assert.deepEqual(generated, stated);
 });
+
+// ---------------------------------------------------------------------------
+// Calendar-provider meeting text is not event text (wave 2026-12-11d, lodge)
+// ---------------------------------------------------------------------------
+
+const W1211D_LODGE_FENCE = '-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-';
+
+test('meeting block: the export tail, the fenced block and inline copies leave a description; an organiser\'s own link stays', () => {
+  const strip = EventSchema.stripCalendarProviderBoilerplate;
+  assert.equal(strip('For daddies and younger guys. More info at dadsnladsnyc.com.\n\nJoin with Google Meet: https://meet.google.com/myz-kxus-jag\n\nLearn more about Meet at: https://support.google.com/a/users/answer/9282720'),
+    'For daddies and younger guys. More info at dadsnladsnyc.com.');
+  const fenced = ['Party text', '', W1211D_LODGE_FENCE, 'Join with Google Meet: https://meet.google.com/abc-defg-hij', 'Or dial: (US) +1 555-555-5555 PIN: 123456789#',
+    'More phone numbers: https://tel.meet/abc-defg-hij?pin=1', 'Learn more about Meet at: https://support.google.com/a/users/answer/9282720', '', 'Please do not edit this section.', W1211D_LODGE_FENCE].join('\n');
+  assert.equal(strip(fenced), 'Party text');
+  assert.equal(strip(fenced, { intactBlocksOnly: true }), 'Party text');
+  // Flattened onto one line, colons escaped by the notes format.
+  assert.equal(strip('For daddies. Join with Google Meet\\: https\\://meet.google.com/myz-kxus-jag Learn more about Meet at\\: https\\://support.google.com/a/users/answer/9282720'), 'For daddies.');
+  // Dial-in lines of the export.
+  assert.equal(strip('Tea dance\n\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\nJoin by phone\n(US) +1 402-555-0100 PIN: 987 654 321#\nView more phone numbers: https://tel.meet/abc-defg-hij?pin=1&hs=7'), 'Tea dance');
+  // Not the provider's shape: untouched, byte for byte.
+  for (const own of ['We\'ll connect with ZOOM, using this link:\nhttps://zoom.us/j/332432165\nDoors: 9pm', 'Meet the bears at the bar.\n\nTickets: https://example.com/t', '____________________\n\nATTENTION!', '']) {
+    assert.equal(strip(own), own);
+  }
+  assert.equal(strip(null), null);
+  // Loose lines survive the intact-only reading (a comparison must still see them).
+  const loose = 'bar: X\nJoin with Google Meet: https://meet.google.com/abc-defg-hij';
+  assert.equal(strip(loose, { intactBlocksOnly: true }), loose);
+});
+
+test('meeting block: saved notes that stored the block as key: value lines parse to the event\'s own fields only', () => {
+  const notes = ['description: For daddies and younger guys. More info at dadsnladsnyc.com.', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA', 'bearSource: keyword',
+    'Join with Google Meet: https://meet.google.com/fhz-eetn-vno',
+    'The Google Meet link was automatically updated to keep the meeting private and secure. Learn more about Google Meet meeting codes at: ',
+    'https: //support.google.com/calendar?p=meeting_code_reuse', 'Please do not edit this section.',
+    W1211D_LODGE_FENCE.replace(/:/g, '\\:'),
+    'Learn more about Meet at: https://support.google.com/a/users/answer/9282720', 'pinSource: geocoded-exact'].join('\n');
+  const fields = EventSchema.parseNotesIntoFields(notes);
+  assert.deepEqual(Object.keys(fields).sort(), ['address', 'bearSource', 'description', 'pinSource']);
+  assert.equal(fields.description, 'For daddies and younger guys. More info at dadsnladsnyc.com.');
+  assert.equal(fields.bearSource, 'keyword');
+});

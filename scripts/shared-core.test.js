@@ -37115,3 +37115,99 @@ test('one night, one verdict: a machine-dropped copy of a night the owner kept i
   assert.equal(w1210Quiet(() => core.carryOwnerVerdictsAcrossCopies(machineKept, [fresh])).result.settled, 0);
   assert.equal(fresh.ownerVerdictVia, undefined);
 });
+
+// ---------------------------------------------------------------------------
+// Wave 2026-12-11d (lodge): a listed door names its bar; meeting text is not event text
+// ---------------------------------------------------------------------------
+
+const W1211D_LODGE_BAR = { name: 'Lodge NY', city: 'nyc', address: '232 W 37th St, 2nd Fl, New York, NY 10018', coordinates: '40.753245138561, -73.990228725596', website: 'https://lodgeny.com' };
+const W1211D_LODGE_FENCE = '-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-';
+
+function w1211dLodgeCore(extraBars = []) {
+  return new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] } },
+    { eventSchema: EventSchema, bars: { nyc: [{ name: 'Eagle NYC', city: 'nyc', address: '554 W 28th St, New York, NY 10001', coordinates: '40.7517, -74.0046' }, W1211D_LODGE_BAR, ...extraBars] } });
+}
+
+test('curated door: the same numbered street line is the bar\'s door however floor, city tail and ZIP are typed; a pin alone, another floor and another number are not', () => {
+  const core = w1211dLodgeCore();
+  const pin = '40.753245138561, -73.990228725596';
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St 2nd fl, New York, NY 10018, USA'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY, USA'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl between 7th and 8th Avenues'), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 West 37th Street'), true);
+  // Two ZIPs that disagree: one door only when the pin lies on the curated pin.
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA', pin), true);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 2nd Fl, New York, NY 10019, USA', '40.7675, -73.9884'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '232 W 37th St, 5th Fl, New York, NY 10018'), false, 'another floor of the building');
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '230 W 37th St, New York, NY 10018', pin), false, 'a pin never outranks another house number');
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '457 W 56th St 2nd fl, New York, NY 10019, USA'), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, 'Garment District, New York, NY, USA', pin), false);
+  assert.equal(core.isCuratedBarDoor(W1211D_LODGE_BAR, '', pin), false);
+  assert.equal(core.isCuratedBarDoor({ name: 'No Address' }, '232 W 37th St'), false);
+  assert.deepEqual(core.findCuratedBarsAtDoor(core.bars.nyc, '232 W 37th St 2nd fl, New York, NY 10018, USA').map(bar => bar.name), ['Lodge NY']);
+  assert.deepEqual(core.findCuratedBarsAtDoor(core.bars.nyc, '1 Nowhere Pl'), []);
+});
+
+test('curated door: a saved night with no venue that gains the name of the bar at its own saved door is no card; any other bar fill still is', () => {
+  const core = w1211dLodgeCore();
+  const merge = (to, savedNotes, extra = {}) => ({
+    _action: 'merge', city: 'nyc', title: 'Lodge NY: The Bear Party', bar: to,
+    _existingEvent: { title: 'Lodge NY: The Bear Party', notes: savedNotes, location: '40.753245138561, -73.990228725596' },
+    _mergeDiff: { added: [{ key: 'bar', value: to }], updated: [], removed: [] }, ...extra
+  });
+  const { result, logs } = w1210Quiet(() => ({
+    atDoor: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA\ntimezone: America/New_York')),
+    again: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St, 2nd Fl, New York, NY 10019, USA')),
+    visible: core.hasOwnerVisibleChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    otherDoor: core.getOwnerReviewBarChange(merge('Lodge NY', 'address: 457 W 56th St 2nd fl, New York, NY 10019, USA')),
+    noAddress: core.getOwnerReviewBarChange(merge('Lodge NY', 'timezone: America/New_York')),
+    uncurated: core.getOwnerReviewBarChange(merge('The Loft', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    otherBar: core.getOwnerReviewBarChange(merge('Eagle NYC', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA')),
+    renamed: core.getOwnerReviewBarChange({ _action: 'merge', city: 'nyc', _existingEvent: { notes: 'bar: The Loft\naddress: 232 W 37th St 2nd fl, New York, NY 10018, USA' },
+      _mergeDiff: { added: [], updated: [{ key: 'bar', from: 'The Loft', to: 'Lodge NY' }], removed: [] } })
+  }));
+  assert.equal(result.atDoor, null);
+  assert.equal(result.again, null, 'the saved pin settles a mistyped ZIP');
+  assert.equal(result.visible, false);
+  assert.deepEqual(result.otherDoor, { from: '', to: 'Lodge NY' });
+  assert.deepEqual(result.noAddress, { from: '', to: 'Lodge NY' });
+  assert.deepEqual(result.uncurated, { from: '', to: 'The Loft' });
+  assert.deepEqual(result.otherBar, { from: '', to: 'Eagle NYC' });
+  assert.deepEqual(result.renamed, { from: 'The Loft', to: 'Lodge NY' }, 'a saved name replaced is a change, never a fill');
+  assert.equal(logs.filter(line => line.startsWith('🚪 DOOR NAMED:')).length, 1, 'said once per bar per run');
+  // Two curated bars behind the saved door: the fill is a card.
+  const shared = w1211dLodgeCore([{ name: 'The Loft Upstairs', city: 'nyc', address: '232 W 37th St, New York, NY 10018' }]);
+  assert.deepEqual(w1210Quiet(() => shared.getOwnerReviewBarChange(merge('Lodge NY', 'address: 232 W 37th St 2nd fl, New York, NY 10018, USA'))).result, { from: '', to: 'Lodge NY' });
+});
+
+test('meeting block: an iCalendar door reads the party\'s words without the calendar service\'s join text, and says so once', () => {
+  const core = createCore();
+  const future = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const day = `${future.getUTCFullYear()}${String(future.getUTCMonth() + 1).padStart(2, '0')}${String(future.getUTCDate()).padStart(2, '0')}`;
+  const vevent = (uid, summary, description) => ['BEGIN:VEVENT', `DTSTART;TZID=America/New_York:${day}T180000`, `DTEND;TZID=America/New_York:${day}T210000`, `UID:${uid}`,
+    `DESCRIPTION:${description}`, 'LOCATION:232 W 37th St 2nd fl\\, New York\\, NY 10018\\, USA', `SUMMARY:${summary}`, 'END:VEVENT'];
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...vevent('a@google.com', 'Dads \'n\' Lads', 'For daddies and younger guys. More info at dadsnladsnyc.com.\\n\\nJoin with Google Meet: https://meet.google.com/myz-kxus-jag\\n\\nLearn more about Meet at: https://support.google.com/a/users/answer/9282720'),
+    ...vevent('b@google.com', 'The Bear Party', 'For bears\\, cubs and friends.'),
+    ...vevent('c@google.com', 'BearBustOnline', 'We will connect with ZOOM\\, using this link:\\nhttps://zoom.us/j/332432165'),
+    'END:VCALENDAR'].join('\r\n');
+  const { result: door, logs } = w1210Quiet(() => core.readMachineDoorBody(ics, 'https://calendar.example/public/basic.ics'));
+  const rows = JSON.parse(door.body).events;
+  assert.equal(rows.find(row => row.uid === 'a@google.com').description, 'For daddies and younger guys. More info at dadsnladsnyc.com.');
+  assert.equal(rows.find(row => row.uid === 'b@google.com').description, 'For bears, cubs and friends.');
+  assert.equal(rows.find(row => row.uid === 'c@google.com').description, 'We will connect with ZOOM, using this link:\nhttps://zoom.us/j/332432165', 'a link the organiser typed is the organiser\'s');
+  const said = logs.filter(line => line.startsWith('📵 MEETING BLOCK:'));
+  assert.equal(said.length, 1);
+  assert.ok(said[0].includes('1 of 3 record(s)'), said[0]);
+});
+
+test('meeting block: a whole fenced block on the saved side is never a notes difference; loose meeting lines stored as fields are', () => {
+  const core = createCore();
+  const clean = 'description: For daddies and younger guys.\naddress: 232 W 37th St 2nd fl, New York, NY 10018, USA\nbearSource: keyword\nkey: lodge-ny-dads-n-lads|2026-12-13|';
+  const block = [W1211D_LODGE_FENCE, 'Join with Google Meet: https://meet.google.com/fhz-eetn-vno', 'Learn more about Meet at: https://support.google.com/a/users/answer/9282720', '', 'Please do not edit this section.', W1211D_LODGE_FENCE].join('\n');
+  assert.equal(core.notesProjectionsMatch(`${clean}\n\n${block}`, clean), true, 'the service puts its block back on every save');
+  const torn = `${clean}\nJoin with Google Meet: https://meet.google.com/fhz-eetn-vno\nhttps: //support.google.com/calendar?p=meeting_code_reuse\nPlease do not edit this section.`;
+  assert.equal(core.notesProjectionsMatch(torn, clean), false, 'stored as fields by an earlier run: one notes rewrite takes them out');
+  assert.equal(core.notesProjectionsMatch(`${clean}\n\n${block}`, `${clean}\ncover: $20`), false, 'a real difference beside the block is still a difference');
+});

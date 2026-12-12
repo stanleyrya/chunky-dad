@@ -651,6 +651,10 @@ const scraperConfig = {
       // Not every party on the calendar is a bear party — bear check decides.
       // A curated promoter (data/promoters.json carries its website): its
       // feed's event names take the brand — "Lodge NY: The Bear Party".
+      // The feed states a street address and never a venue name. Its loft at
+      // 232 W 37th St is a curated bar ("Lodge NY", data/bars/nyc.json), so
+      // nights at that door take the name from the door; nights at its
+      // other addresses (457 W 56th St, West Babylon) stay unnamed.
       urls: ["https://calendar.google.com/calendar/ical/info%40lodgeny.com/public/basic.ics"],
     },
     {
