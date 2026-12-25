@@ -2,21 +2,10 @@
 // Per-city calendar summary; js/city-config.js reads it to delist cities
 // with nothing upcoming (see isCityActive there).
 window.CITY_ACTIVITY = {
- "generatedAt": "2026-12-12",
+ "generatedAt": "2026-12-25",
  "cities": {
   "nyc": {
    "dates": [
-    "2026-12-12",
-    "2026-12-13",
-    "2026-12-15",
-    "2026-12-16",
-    "2026-12-17",
-    "2026-12-18",
-    "2026-12-19",
-    "2026-12-20",
-    "2026-12-22",
-    "2026-12-23",
-    "2026-12-24",
     "2026-12-25",
     "2026-12-26",
     "2026-12-27",
@@ -84,7 +73,6 @@ window.CITY_ACTIVITY = {
   },
   "seattle": {
    "dates": [
-    "2026-12-13",
     "2026-12-27",
     "2027-01-10",
     "2027-02-14"
@@ -94,12 +82,6 @@ window.CITY_ACTIVITY = {
   },
   "la": {
    "dates": [
-    "2026-12-12",
-    "2026-12-13",
-    "2026-12-17",
-    "2026-12-18",
-    "2026-12-20",
-    "2026-12-24",
     "2026-12-25",
     "2026-12-26",
     "2026-12-27",
@@ -149,9 +131,6 @@ window.CITY_ACTIVITY = {
   },
   "toronto": {
    "dates": [
-    "2026-12-12",
-    "2026-12-13",
-    "2026-12-20",
     "2026-12-27",
     "2027-01-17",
     "2027-01-30",
@@ -168,7 +147,6 @@ window.CITY_ACTIVITY = {
   },
   "london": {
    "dates": [
-    "2026-12-19",
     "2026-12-31",
     "2027-08-29"
    ],
@@ -177,10 +155,6 @@ window.CITY_ACTIVITY = {
   },
   "chicago": {
    "dates": [
-    "2026-12-13",
-    "2026-12-18",
-    "2026-12-20",
-    "2026-12-24",
     "2026-12-25",
     "2026-12-27",
     "2027-01-01",
@@ -200,22 +174,17 @@ window.CITY_ACTIVITY = {
    "festivalUntil": null
   },
   "berlin": {
-   "dates": [
-    "2026-12-12"
-   ],
+   "dates": [],
    "recurring": 0,
    "festivalUntil": null
   },
   "palm-springs": {
-   "dates": [
-    "2026-12-24"
-   ],
+   "dates": [],
    "recurring": 1,
    "festivalUntil": "2027-02-22"
   },
   "denver": {
    "dates": [
-    "2026-12-19",
     "2026-12-31"
    ],
    "recurring": 0,
@@ -254,8 +223,6 @@ window.CITY_ACTIVITY = {
   },
   "sf": {
    "dates": [
-    "2026-12-13",
-    "2026-12-20",
     "2026-12-27",
     "2027-01-01",
     "2027-01-03",
@@ -276,7 +243,6 @@ window.CITY_ACTIVITY = {
   },
   "portland": {
    "dates": [
-    "2026-12-21",
     "2026-12-31",
     "2027-01-01",
     "2027-01-18",
@@ -296,17 +262,13 @@ window.CITY_ACTIVITY = {
   },
   "boston": {
    "dates": [
-    "2026-12-17",
-    "2026-12-20",
     "2026-12-26"
    ],
    "recurring": 0,
    "festivalUntil": null
   },
   "phoenix": {
-   "dates": [
-    "2026-12-12"
-   ],
+   "dates": [],
    "recurring": 0,
    "festivalUntil": null
   },
@@ -390,10 +352,6 @@ window.CITY_ACTIVITY = {
   },
   "fort-lauderdale": {
    "dates": [
-    "2026-12-12",
-    "2026-12-16",
-    "2026-12-18",
-    "2026-12-19",
     "2026-12-25",
     "2026-12-26",
     "2027-01-01",
@@ -447,9 +405,7 @@ window.CITY_ACTIVITY = {
    "festivalUntil": null
   },
   "manchester": {
-   "dates": [
-    "2026-12-12"
-   ],
+   "dates": [],
    "recurring": 0,
    "festivalUntil": null
   },
