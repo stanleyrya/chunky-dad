@@ -5,6 +5,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const { URL } = require('url');
+const iconGuard = require('./icon-guard');
 
 // Import shared filename utilities
 const { generateFilenameFromUrl, generateFaviconFilename, generateEventFilename, cleanImageUrl, getEventDirectoryPath, convertImageUrlToLocalPath, detectFileExtension, isLinktreeUrl, isWikipediaUrl, isInstagramProfileUrl, generateInstagramFaviconFilename, generateLinktreeFaviconFilename, generateWikipediaFaviconFilename, isImageUrl, isPlatformFaviconUrl, isSiteHostedImageUrl } = require('../js/filename-utils.js');
@@ -93,6 +94,7 @@ const CalendarCore = require('../js/calendar-core.js');
 const ROOT = path.resolve(__dirname, '..');
 const IMAGES_DIR = path.join(ROOT, 'img');
 const FAVICONS_DIR = path.join(IMAGES_DIR, 'favicons');
+const ICON_DECISIONS_PATH = path.join(ROOT, 'data', 'icon-decisions.json');
 const EVENTS_DIR = path.join(IMAGES_DIR, 'events');
 
 // ---------------------------------------------------------------------------
@@ -410,6 +412,19 @@ async function downloadFaviconWithFallback(imageUrl, size, missCache, stats) {
   recordFaviconMiss(missCache, domain, new Date().toISOString());
   console.error(`❌ Favicon unavailable for ${domain}: ${size}px request and all ${ladder.length} fallbacks failed`);
   return { success: false, error: 'Favicon fallback ladder exhausted', url: imageUrl, domain };
+}
+
+// Two icon files that decode to the same picture (the icon service re-encodes
+// now and then). Compared at 64px so a resize or a new compression level is
+// not a change. Anything that cannot be decoded counts as different.
+async function sameIconPicture(savedBytes, newBytes) {
+  const sharp = require('sharp');
+  const pixels = (bytes) => sharp(bytes).ensureAlpha().resize(64, 64, { fit: 'fill' }).raw().toBuffer();
+  const [a, b] = await Promise.all([pixels(savedBytes), pixels(newBytes)]);
+  if (a.length !== b.length) return false;
+  let total = 0;
+  for (let i = 0; i < a.length; i += 1) total += Math.abs(a[i] - b[i]);
+  return total / a.length < 2;
 }
 
 // Ensure directories exist
@@ -1544,6 +1559,10 @@ async function main() {
   ensureDir(path.join(ROOT, sampleRecurringDir));
   ensureDir(path.join(ROOT, sampleOneTimeDir));
   
+  // Every saved icon as it stands now. The job may only ADD icons on its
+  // own; a changed one is held for the owner (see tools/icon-guard.js).
+  const savedIcons = DRY_RUN ? null : iconGuard.snapshotIcons(FAVICONS_DIR);
+
   // Extract image URLs from calendar data
   const imageUrls = await extractImageUrls();
   
@@ -1711,6 +1730,18 @@ async function main() {
   // Persist the favicon negative cache (skipped in dry-run: no writes)
   if (!DRY_RUN) {
     saveFaviconMissCache(FAVICON_MISS_CACHE_PATH, faviconMissCache);
+  }
+
+  // Put back every saved icon the job replaced, hold the new picture for the
+  // owner's swipe, and refuse platform defaults.
+  if (savedIcons) {
+    const settled = await iconGuard.settleIconChanges({
+      dir: FAVICONS_DIR,
+      snapshot: savedIcons,
+      decisions: iconGuard.loadIconDecisions(ICON_DECISIONS_PATH),
+      samePicture: sameIconPicture
+    });
+    console.log(`🖼️ Icon guard: ${settled.held.length} held for review, ${settled.dropped.length} turned down before, ${settled.placeholders.length} platform defaults refused, ${settled.reencoded} re-encoded`);
   }
 
   // Summary
