@@ -15,6 +15,7 @@
     "city": "montreal",
     "address": "1315 St Catherine St E, Montreal, QC H2L 2H4",
     "coordinates": "45.519641, -73.555339",
+    "website": "https://www.aiglenoir.ca",
     "facebook": "https://www.facebook.com/Bar.Aigle.Noir/",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJEc7NGK4byUwR1QVPh5qsYCY",
     "gayCities": "https://montreal.gaycities.com/bars/710-aigle-noir",
@@ -25,12 +26,14 @@
     "name": "Bain Mathieu",
     "city": "montreal",
     "address": "2915 Rue Ontario E, Montréal, QC H2K 1X7",
-    "coordinates": "45.5374686, -73.5499132"
+    "coordinates": "45.5374686, -73.5499132",
+    "website": "https://bainmathieu.ca"
   },
   {
     "name": "District Video Lounge",
     "city": "montreal",
     "address": "1365 Rue Sainte-Catherine E, Montréal, QC H2L 2H7",
-    "coordinates": "45.5202030, -73.5547522"
+    "coordinates": "45.5202030, -73.5547522",
+    "website": "https://districtvideolounge.com/en"
   }
 ]

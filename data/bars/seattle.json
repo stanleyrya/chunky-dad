@@ -76,6 +76,7 @@
     "city": "seattle",
     "address": "1701 E Olive Wy, Seattle, WA 98102",
     "coordinates": "47.6196626, -122.3233158",
+    "website": "https://www.ccsseattle.com",
     "facebook": "https://www.facebook.com/ccsseattle",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJk-Ws_tFqkFQRc2h8MPRvv5I",
     "gayCities": "https://seattle.gaycities.com/bars/505-ccs-seattle",
@@ -87,6 +88,7 @@
     "city": "seattle",
     "address": "1315 E Madison St, Seattle, WA 98122",
     "coordinates": "47.6133619, -122.3149054",
+    "website": "http://www.madisonpub.com",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJB_-ecc5qkFQRS1xH4lgadrg",
     "gayCities": "https://seattle.gaycities.com/bars/508-madison-pub",
     "scene": "adjacent",
@@ -97,6 +99,7 @@
     "city": "seattle",
     "address": "1221 E Madison St, Seattle, WA 98122",
     "coordinates": "47.6130663, -122.3157243",
+    "website": "https://www.ponyseattle.com",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJRUOyfc5qkFQRDZLLFj1Q264",
     "gayCities": "https://seattle.gaycities.com/bars/2442-pony",
     "gayCitiesLastScrapedAt": "2026-06-13T15:19:22.288Z"
@@ -121,6 +124,7 @@
     "name": "Phoenix Comics & Games",
     "city": "seattle",
     "address": "113 Broadway E, Seattle, WA 98102",
-    "coordinates": "47.6191274, -122.3210517"
+    "coordinates": "47.6191274, -122.3210517",
+    "website": "https://shop.phoenixseattle.com"
   }
 ]
