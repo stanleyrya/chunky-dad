@@ -1,23 +1,33 @@
 {
   "akbarsilverlake.com": {
-    "misses": 4,
+    "misses": 5,
     "firstMiss": "2026-09-25T23:46:58.949Z",
-    "lastTried": "2026-12-07T18:06:15.060Z"
+    "lastTried": "2026-12-25T19:50:29.014Z"
+  },
+  "events.ticketleap.com": {
+    "misses": 1,
+    "firstMiss": "2026-12-25T19:50:23.223Z",
+    "lastTried": "2026-12-25T19:50:23.223Z"
   },
   "img.evbuc.com": {
-    "misses": 8,
+    "misses": 9,
     "firstMiss": "2026-08-23T01:41:04.914Z",
-    "lastTried": "2026-12-07T18:06:09.523Z"
+    "lastTried": "2026-12-25T19:50:20.364Z"
   },
   "noxsatvrn.carrd.co": {
-    "misses": 12,
+    "misses": 13,
     "firstMiss": "2026-07-23T18:05:57.542Z",
-    "lastTried": "2026-12-07T18:06:16.223Z"
+    "lastTried": "2026-12-25T19:50:33.070Z"
   },
   "redroom.club": {
-    "misses": 3,
+    "misses": 4,
     "firstMiss": "2026-09-27T22:06:50.055Z",
-    "lastTried": "2026-12-07T18:06:12.002Z"
+    "lastTried": "2026-12-25T19:50:22.775Z"
+  },
+  "shop.phoenixseattle.com": {
+    "misses": 1,
+    "firstMiss": "2026-12-25T19:50:31.664Z",
+    "lastTried": "2026-12-25T19:50:31.664Z"
   },
   "www.clubxhubusa.com": {
     "misses": 3,
@@ -25,13 +35,13 @@
     "lastTried": "2026-09-05T11:44:22.994Z"
   },
   "www.westernxposure.com": {
-    "misses": 4,
+    "misses": 5,
     "firstMiss": "2026-09-19T18:08:06.299Z",
-    "lastTried": "2026-12-07T18:06:10.694Z"
+    "lastTried": "2026-12-25T19:50:22.390Z"
   },
   "www.woof-berlin.com": {
-    "misses": 8,
+    "misses": 9,
     "firstMiss": "2026-08-23T17:26:09.871Z",
-    "lastTried": "2026-12-07T18:06:08.579Z"
+    "lastTried": "2026-12-25T19:50:19.460Z"
   }
 }

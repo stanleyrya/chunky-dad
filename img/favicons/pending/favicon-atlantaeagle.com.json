@@ -1,0 +1,19 @@
+{
+  "group": "favicon-atlantaeagle.com",
+  "sizes": {
+    "64": {
+      "file": "favicon-atlantaeagle.com-64px.ico",
+      "hash": "000865ad8f74",
+      "savedHash": "c3d2a22e7168",
+      "sourceUrl": "https://www.google.com/s2/favicons?domain=atlantaeagle.com&sz=64",
+      "foundAt": "2026-12-25T19:50:44.866Z"
+    },
+    "256": {
+      "file": "favicon-atlantaeagle.com-256px.ico",
+      "hash": "a87473a9477e",
+      "savedHash": "342c7095ee85",
+      "sourceUrl": "https://www.google.com/s2/favicons?domain=atlantaeagle.com&sz=256",
+      "foundAt": "2026-12-25T19:50:44.866Z"
+    }
+  }
+}
