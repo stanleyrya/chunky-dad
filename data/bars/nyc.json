@@ -82,14 +82,14 @@
     "facebook": "https://www.facebook.com/TysNYC",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJaVvpXJNZwokRT3p02KL_TrY",
     "gayCities": "https://newyork.gaycities.com/bars/388-tys-bar-nyc",
-    "scene": "bear",
-    "gayCitiesLastScrapedAt": "2026-06-14T16:38:20.711Z",
     "faviconBg": "#177c17",
     "faviconFg": "#072207",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#fefefe:32:0 #188218:30:17 #051705:13:4 #0a400a:9:10",
-    "accent": "#188218"
+    "accent": "#188218",
+    "faviconPlate": "#ffffff",
+    "scene": "bear",
+    "gayCitiesLastScrapedAt": "2026-06-14T16:38:20.711Z"
   },
   {
     "name": "Nowhere Bar",
@@ -101,13 +101,13 @@
     "facebook": "https://www.facebook.com/nowherebar",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJZ1fMFZ5ZwokRkYrV85CZorY",
     "gayCities": "https://newyork.gaycities.com/bars/415-nowhere-bar",
-    "scene": "adjacent",
-    "gayCitiesLastScrapedAt": "2026-06-14T16:38:22.742Z",
     "faviconBg": "#474747",
     "faviconFg": "#767676",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
-    "palette": "#545454:33:0 #3a3a3a:30:0 #787878:17:0"
+    "palette": "#545454:33:0 #3a3a3a:30:0 #787878:17:0",
+    "faviconPlate": "#ffffff",
+    "scene": "adjacent",
+    "gayCitiesLastScrapedAt": "2026-06-14T16:38:22.742Z"
   },
   {
     "name": "Albatross",
@@ -215,10 +215,10 @@
     "website": "https://phoenixbarnyc.com",
     "faviconBg": "#0d0a0b",
     "faviconFg": "#e4788f",
-    "faviconPlate": "#0a090a",
     "paletteSource": "favicon",
     "palette": "#0a090a:80:0 #ef2e5a:10:22 #fffcf3:6:1 #78192f:1:13 #f58a98:1:13",
-    "accent": "#ef2e5a"
+    "accent": "#ef2e5a",
+    "faviconPlate": "#0a090a"
   },
   {
     "name": "The Deep End",
@@ -228,10 +228,10 @@
     "website": "https://www.thedeepend.nyc",
     "faviconBg": "#d58a1e",
     "faviconFg": "#f3dcbe",
-    "faviconPlate": "#d68a1a",
     "paletteSource": "favicon",
     "palette": "#d68915:80:15 #fdf9f4:12:1 #e0aa6a:4:10 #6f3136:1:9 #ac620f:1:13",
-    "accent": "#d68915"
+    "accent": "#d68915",
+    "faviconPlate": "#d68a1a"
   },
   {
     "name": "Bareburger Hell's Kitchen",
@@ -259,9 +259,9 @@
     "website": "https://brassmonkeynyc.com",
     "faviconBg": "#2c2729",
     "faviconFg": "#edeceb",
-    "faviconPlate": "#fefefe",
     "paletteSource": "favicon",
-    "palette": "#241e20:50:1 #fefefe:33:0 #0d0a0b:4:1"
+    "palette": "#241e20:50:1 #fefefe:33:0 #0d0a0b:4:1",
+    "faviconPlate": "#fefefe"
   },
   {
     "name": "H0l0",
@@ -271,10 +271,10 @@
     "website": "https://h0l0.nyc",
     "faviconBg": "#ede435",
     "faviconFg": "#1b1a06",
-    "faviconPlate": "#f7ed37",
     "paletteSource": "favicon",
     "palette": "#f7ed37:64:18 #000000:25:0 #938d21:3:12 #d8cf30:2:17 #c3bb2b:1:15",
-    "accent": "#d8cf30"
+    "accent": "#d8cf30",
+    "faviconPlate": "#f7ed37"
   },
   {
     "name": "The Stonewall Inn",

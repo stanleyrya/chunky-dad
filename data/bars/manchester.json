@@ -20,9 +20,9 @@
     "website": "https://www.yes-manchester.com",
     "faviconBg": "#f8a501",
     "faviconFg": "#1e1400",
-    "faviconPlate": "#ffa901",
     "paletteSource": "favicon",
     "palette": "#ffa901:73:17 #000000:17:0 #d38c00:4:15 #644400:2:9 #9a6800:2:12",
-    "accent": "#ffa901"
+    "accent": "#ffa901",
+    "faviconPlate": "#ffa901"
   }
 ]

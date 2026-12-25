@@ -109,9 +109,9 @@
     "website": "http://www.feightsf.com",
     "faviconBg": "#f7f7f7",
     "faviconFg": "#646464",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
-    "palette": "#ffffff:79:0 #000000:7:0 #d3d3d3:3:0"
+    "palette": "#ffffff:79:0 #000000:7:0 #d3d3d3:3:0",
+    "faviconPlate": "#ffffff"
   },
   {
     "name": "Mr. S Leather",

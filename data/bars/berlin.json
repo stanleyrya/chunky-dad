@@ -26,12 +26,12 @@
     "address": "Nollendorfplatz 5, 10777 Berlin, BE",
     "coordinates": "52.4989787, 13.3529770",
     "website": "https://mikropol-berlin.de",
-    "scene": "bear",
     "faviconBg": "#88765a",
     "faviconFg": "#8f7c5f",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:81:0 #88765a:16:5 #d1cbc0:1:2",
-    "accent": "#88765a"
+    "accent": "#88765a",
+    "faviconPlate": "#ffffff",
+    "scene": "bear"
   }
 ]

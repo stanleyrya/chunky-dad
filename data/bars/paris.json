@@ -8,14 +8,14 @@
     "facebook": "https://www.facebook.com/Bearsden-Paris-306571042732756/",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJ3wmsgx5u5kcRX4l_NuRC3z0",
     "gayCities": "https://paris.gaycities.com/bars/1625-bears-den",
-    "scene": "bear",
-    "gayCitiesLastScrapedAt": "2026-06-13T16:37:22.662Z",
     "faviconBg": "#ef870f",
     "faviconFg": "#a84506",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:61:0 #fd9304:10:17 #c44a03:9:17 #e66b0b:9:18 #febb2c:3:16",
-    "accent": "#fd9304"
+    "accent": "#fd9304",
+    "faviconPlate": "#ffffff",
+    "scene": "bear",
+    "gayCitiesLastScrapedAt": "2026-06-13T16:37:22.662Z"
   },
   {
     "name": "El Hombre",

@@ -9,13 +9,13 @@
     "facebook": "https://www.facebook.com/TheRVT",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJuYgA--wEdkgRD-0ylWTyMkw",
     "gayCities": "https://london.gaycities.com/bars/1710-royal-vauxhall-tavern",
-    "gayCitiesLastScrapedAt": "2026-06-13T15:19:24.741Z",
     "faviconBg": "#f79501",
     "faviconFg": "#1d5589",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:20:0 #feed0c:16:20 #0e8531:15:16 #004dff:13:27 #e82a2a:10:22",
-    "accent": "#004dff"
+    "accent": "#004dff",
+    "faviconPlate": "#ffffff",
+    "gayCitiesLastScrapedAt": "2026-06-13T15:19:24.741Z"
   },
   {
     "name": "Duke of Wellington",
@@ -46,14 +46,14 @@
     "facebook": "https://www.facebook.com/kingsarms.soho",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJBUDtIZcEdkgR0k-Xw7rA8wM",
     "gayCities": "https://london.gaycities.com/bars/2046-the-kings-arms",
-    "scene": "bear",
-    "gayCitiesLastScrapedAt": "2026-06-13T16:37:29.296Z",
     "faviconBg": "#a85203",
     "faviconFg": "#fce081",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#fcdc5e:24:15 #d46300:24:17 #ffffff:20:0 #fde5b7:16:7 #623806:15:8",
-    "accent": "#d46300"
+    "accent": "#d46300",
+    "faviconPlate": "#ffffff",
+    "scene": "bear",
+    "gayCitiesLastScrapedAt": "2026-06-13T16:37:29.296Z"
   },
   {
     "name": "Eagle London",

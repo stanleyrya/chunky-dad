@@ -65,12 +65,12 @@
     "instagram": "https://www.instagram.com/wehogymbar",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJXxXPUMi_woARE46Y7WO-Ww0",
     "gayCities": "https://losangeles.gaycities.com/bars/309258-gym-bar-weho",
-    "gayCitiesLastScrapedAt": "2026-06-14T03:19:33.089Z",
     "faviconBg": "#fbfbfb",
     "faviconFg": "#727272",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
-    "palette": "#ffffff:79:0 #c2c2c2:5:0 #dadada:5:0"
+    "palette": "#ffffff:79:0 #c2c2c2:5:0 #dadada:5:0",
+    "faviconPlate": "#ffffff",
+    "gayCitiesLastScrapedAt": "2026-06-14T03:19:33.089Z"
   },
   {
     "name": "Falcon North",

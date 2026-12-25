@@ -7,9 +7,9 @@
     "website": "https://opheliasdenver.com",
     "faviconBg": "#fff8e7",
     "faviconFg": "#fffff4",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
-    "palette": "#ffffff:100:0"
+    "palette": "#ffffff:100:0",
+    "faviconPlate": "#ffffff"
   },
   {
     "name": "Trade",
@@ -26,9 +26,9 @@
     "website": "https://www.xbardenver.com",
     "faviconBg": "#969793",
     "faviconFg": "#bdbeb9",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
-    "palette": "#ffffff:56:0 #9b9c99:31:0 #c5c5c0:12:1"
+    "palette": "#ffffff:56:0 #9b9c99:31:0 #c5c5c0:12:1",
+    "faviconPlate": "#ffffff"
   },
   {
     "name": "SUMMIT",

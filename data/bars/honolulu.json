@@ -8,13 +8,13 @@
     "instagram": "https://www.instagram.com/hulaswaikiki",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJ58CUmHByAHwRx45RwUAMUzo",
     "gayCities": "https://hawaii.gaycities.com/bars/276-hulas-bar-lei-stand",
-    "gayCitiesLastScrapedAt": "2026-06-14T07:46:30.629Z",
     "faviconBg": "#5d4751",
     "faviconFg": "#eeb08b",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:31:0 #405755:14:3 #f69475:12:13 #fec95b:9:14 #e32179:7:23",
-    "accent": "#e32179"
+    "accent": "#e32179",
+    "faviconPlate": "#ffffff",
+    "gayCitiesLastScrapedAt": "2026-06-14T07:46:30.629Z"
   },
   {
     "name": "In Between",

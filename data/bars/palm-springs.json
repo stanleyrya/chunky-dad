@@ -30,9 +30,9 @@
     "website": "https://casaoliverhotel.com",
     "faviconBg": "#202020",
     "faviconFg": "#9e9e9e",
-    "faviconPlate": "#1b1b1b",
     "paletteSource": "favicon",
-    "palette": "#1b1b1b:88:0 #838383:3:0 #6a6a6a:3:0"
+    "palette": "#1b1b1b:88:0 #838383:3:0 #6a6a6a:3:0",
+    "faviconPlate": "#1b1b1b"
   },
   {
     "name": "Hotel ZOSO",

@@ -7,9 +7,9 @@
     "website": "https://rodephshalom.org",
     "faviconBg": "#f2d088",
     "faviconFg": "#163e8b",
-    "faviconPlate": "#143d8d",
     "paletteSource": "favicon",
     "palette": "#143d8d:40:14 #eaae2c:24:15 #fcf3e0:24:3 #f3d49a:11:8",
-    "accent": "#143d8d"
+    "accent": "#143d8d",
+    "faviconPlate": "#143d8d"
   }
 ]

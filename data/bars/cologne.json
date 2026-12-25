@@ -5,12 +5,12 @@
     "address": "22 Mathiasstraße, Köln, Nordrhein-Westfalen",
     "coordinates": "50.9332999, 6.9593916",
     "website": "https://pullermanns.de",
-    "scene": "adjacent",
     "faviconBg": "#a66d23",
     "faviconFg": "#3e280d",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:44:0 #a76817:23:12 #31200b:14:4 #d1b189:4:7",
-    "accent": "#a76817"
+    "accent": "#a76817",
+    "faviconPlate": "#ffffff",
+    "scene": "adjacent"
   }
 ]

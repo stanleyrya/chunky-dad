@@ -7,10 +7,10 @@
     "website": "https://thebrassrailsd.com",
     "faviconBg": "#181716",
     "faviconFg": "#dfddda",
-    "faviconPlate": "#0a0a0a",
     "paletteSource": "favicon",
     "palette": "#0a0a0a:64:0 #fefefe:23:0 #3c3c3c:4:0 #2645d2:2:22 #ff4d00:1:22",
-    "accent": "#2645d2"
+    "accent": "#2645d2",
+    "faviconPlate": "#0a0a0a"
   },
   {
     "name": "The Brass Rail",
@@ -20,10 +20,10 @@
     "website": "https://thebrassrailsd.com",
     "faviconBg": "#181716",
     "faviconFg": "#dfddda",
-    "faviconPlate": "#0a0a0a",
     "paletteSource": "favicon",
     "palette": "#0a0a0a:64:0 #fefefe:23:0 #3c3c3c:4:0 #2645d2:2:22 #ff4d00:1:22",
-    "accent": "#2645d2"
+    "accent": "#2645d2",
+    "faviconPlate": "#0a0a0a"
   },
   {
     "name": "House of Blues",
@@ -39,8 +39,8 @@
     "website": "https://www.eqsandiego.com",
     "faviconBg": "#040404",
     "faviconFg": "#dadada",
-    "faviconPlate": "#000000",
     "paletteSource": "favicon",
-    "palette": "#000000:83:0 #ffffff:12:0 #858585:2:0"
+    "palette": "#000000:83:0 #ffffff:12:0 #858585:2:0",
+    "faviconPlate": "#000000"
   }
 ]

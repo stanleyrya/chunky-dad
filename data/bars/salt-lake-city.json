@@ -5,12 +5,12 @@
     "address": "251 900 South, Salt Lake City, Utah",
     "coordinates": "40.7495344, -111.8985315",
     "website": "https://clubtryangles.com",
-    "scene": "adjacent",
     "faviconBg": "#f6f3ed",
     "faviconFg": "#684a38",
-    "faviconPlate": "#fdfcfc",
     "paletteSource": "favicon",
     "palette": "#fdfdfd:59:0 #020102:8:0 #d39e5a:7:11 #b52008:5:19",
-    "accent": "#b52008"
+    "accent": "#b52008",
+    "faviconPlate": "#fdfcfc",
+    "scene": "adjacent"
   }
 ]

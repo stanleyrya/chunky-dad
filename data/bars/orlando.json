@@ -7,9 +7,9 @@
     "website": "https://anthemorlando.com",
     "faviconBg": "#6e27f2",
     "faviconFg": "#c928d4",
-    "faviconPlate": "#ffffff",
     "paletteSource": "favicon",
     "palette": "#ffffff:75:0 #862bed:7:26 #bb2cdb:5:26 #4715f9:4:29 #f135c8:3:26",
-    "accent": "#862bed"
+    "accent": "#862bed",
+    "faviconPlate": "#ffffff"
   }
 ]
