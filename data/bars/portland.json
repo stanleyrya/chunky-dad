@@ -4,6 +4,7 @@
     "city": "portland",
     "address": "219 NW Davis St, Portland, OR 97209",
     "coordinates": "45.5246478, -122.6729183",
+    "website": "https://ccslaughterspdx.com",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJnfNLuwAKlVQRXZrfhfLp_i4",
     "gayCities": "https://portland.gaycities.com/bars/893-cc-slaughters-nightclub-and-lounge",
     "gayCitiesLastScrapedAt": "2026-06-13T22:29:01.943Z"
@@ -12,13 +13,15 @@
     "name": "Nova PDX",
     "city": "portland",
     "address": "722 East Burnside Street, Portland, Oregon, 97214",
-    "coordinates": "45.5228076, -122.6581521"
+    "coordinates": "45.5228076, -122.6581521",
+    "website": "https://www.novapdxevents.com"
   },
   {
     "name": "Sanctuary Club",
     "city": "portland",
     "address": "33 Northwest 9th Avenue",
-    "coordinates": "45.5235278, -122.6802991"
+    "coordinates": "45.5235278, -122.6802991",
+    "website": "https://pdxsanctuary.com"
   },
   {
     "name": "Hawks PDX",

@@ -77,6 +77,7 @@
     "city": "nyc",
     "address": "114 Christopher St, New York, NY 10014",
     "coordinates": "40.7330387, -74.0052985",
+    "website": "https://www.tys.nyc",
     "instagram": "https://www.instagram.com/tysbar",
     "facebook": "https://www.facebook.com/TysNYC",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJaVvpXJNZwokRT3p02KL_TrY",
@@ -89,6 +90,7 @@
     "city": "nyc",
     "address": "322 E 14th St, New York, NY 10003",
     "coordinates": "40.7316977, -73.9841737",
+    "website": "https://www.nowherebarnyc.com",
     "instagram": "https://www.instagram.com/nowherenyc",
     "facebook": "https://www.facebook.com/nowherebar",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJZ1fMFZ5ZwokRkYrV85CZorY",
@@ -198,13 +200,15 @@
     "name": "Phoenix Bar",
     "city": "nyc",
     "address": "447 E 13th St, New York, NY 10009, USA",
-    "coordinates": "40.7299744, -73.9811697"
+    "coordinates": "40.7299744, -73.9811697",
+    "website": "https://phoenixbarnyc.com"
   },
   {
     "name": "The Deep End",
     "city": "nyc",
     "address": "1080 Wyckoff Avenue, New York, New York",
-    "coordinates": "40.6944617, -73.9025245"
+    "coordinates": "40.6944617, -73.9025245",
+    "website": "https://www.thedeepend.nyc"
   },
   {
     "name": "Bareburger Hell's Kitchen",
@@ -228,13 +232,15 @@
     "name": "Brass Monkey",
     "city": "nyc",
     "address": "55 Little West 12th Street, New York, New York",
-    "coordinates": "40.7406797, -74.0084922"
+    "coordinates": "40.7406797, -74.0084922",
+    "website": "https://brassmonkeynyc.com"
   },
   {
     "name": "H0l0",
     "city": "nyc",
     "address": "1090 Wyckoff Avenue, Ridgewood, Queens, NY 11385",
-    "coordinates": "40.6942754, -73.9021778"
+    "coordinates": "40.6942754, -73.9021778",
+    "website": "https://h0l0.nyc"
   },
   {
     "name": "The Stonewall Inn",

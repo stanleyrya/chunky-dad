@@ -109,6 +109,7 @@ const scraperBars = {
       "city": "berlin",
       "address": "Nollendorfplatz 5, 10777 Berlin, BE",
       "coordinates": "52.4989787, 13.3529770",
+      "website": "https://mikropol-berlin.de",
       "scene": "bear"
     }
   ],
@@ -127,6 +128,7 @@ const scraperBars = {
       "city": "boston",
       "address": "14 Pi Alley, Boston, MA 02108",
       "coordinates": "42.358084, -71.0587317",
+      "website": "http://www.thealleybar.com",
       "facebook": "https://www.facebook.com/thealleybarboston",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJDzxFQ4Rw44kRAxo45UBkJKM",
       "gayCities": "https://boston.gaycities.com/bars/127-the-alley-bar",
@@ -226,6 +228,7 @@ const scraperBars = {
       "city": "chicago",
       "address": "3702 N Halsted St, Chicago, IL 60613",
       "coordinates": "41.9493268, -87.6498756",
+      "website": "https://cellblockchi.com",
       "instagram": "https://www.instagram.com/cellblockchi?fbclid=IwAR3LhbkA3SomCj4qvipwYyqsRpeFs6ANoAc4-LU8KvFOUKpRt_n2AyTHsqY",
       "facebook": "https://www.facebook.com/cellblockchi",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJP1xBx7DTD4gR1jLvMA_vZss",
@@ -262,6 +265,7 @@ const scraperBars = {
       "city": "cologne",
       "address": "22 Mathiasstraße, Köln, Nordrhein-Westfalen",
       "coordinates": "50.9332999, 6.9593916",
+      "website": "https://pullermanns.de",
       "scene": "adjacent"
     }
   ],
@@ -271,6 +275,7 @@ const scraperBars = {
       "city": "dallas",
       "address": "3911 Cedar Springs Rd, Dallas, TX 75219",
       "coordinates": "32.810535, -96.8110709",
+      "website": "https://station4dallas.com",
       "instagram": "https://www.instagram.com/s4dallas",
       "facebook": "https://www.facebook.com/S4Dallas",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJd6m0dcmeToYR3R7XzdFC07U",
@@ -302,6 +307,7 @@ const scraperBars = {
       "city": "dc",
       "address": "1335 Green Court Northwest, Washington, District of Columbia",
       "coordinates": "38.9044841, -77.0308673",
+      "website": "https://www.greenlanterndc.com",
       "scene": "leather"
     },
     {
@@ -316,7 +322,8 @@ const scraperBars = {
       "name": "Ophelia's",
       "city": "denver",
       "address": "1215 20th Street, Denver, Colorado, 80202",
-      "coordinates": "39.7526699, -104.9919830"
+      "coordinates": "39.7526699, -104.9919830",
+      "website": "https://opheliasdenver.com"
     },
     {
       "name": "Trade",
@@ -329,7 +336,8 @@ const scraperBars = {
       "name": "X BAR",
       "city": "denver",
       "address": "629 East Colfax Avenue, Denver, CO 80203",
-      "coordinates": "39.7402589, -104.9790106"
+      "coordinates": "39.7402589, -104.9790106",
+      "website": "https://www.xbardenver.com"
     },
     {
       "name": "SUMMIT",
@@ -432,6 +440,7 @@ const scraperBars = {
       "city": "honolulu",
       "address": "134 Kapahulu Ave, Honolulu, HI 96815",
       "coordinates": "21.2718488, -157.8216485",
+      "website": "https://hulas.com",
       "instagram": "https://www.instagram.com/hulaswaikiki",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJ58CUmHByAHwRx45RwUAMUzo",
       "gayCities": "https://hawaii.gaycities.com/bars/276-hulas-bar-lei-stand",
@@ -511,6 +520,7 @@ const scraperBars = {
       "city": "la",
       "address": "8919 Santa Monica Blvd, West Hollywood, CA 90069",
       "coordinates": "34.0847604, -118.3846815",
+      "website": "https://gymbarweho.com",
       "instagram": "https://www.instagram.com/wehogymbar",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJXxXPUMi_woARE46Y7WO-Ww0",
       "gayCities": "https://losangeles.gaycities.com/bars/309258-gym-bar-weho",
@@ -549,6 +559,7 @@ const scraperBars = {
       "city": "london",
       "address": "372 Kennington Ln, London, United Kingdom SE11 5HY",
       "coordinates": "51.4863391, -0.1217784",
+      "website": "https://www.rvt.org.uk",
       "instagram": "https://www.instagram.com/rvtofficial",
       "facebook": "https://www.facebook.com/TheRVT",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJuYgA--wEdkgRD-0ylWTyMkw",
@@ -573,6 +584,7 @@ const scraperBars = {
       "city": "london",
       "address": "23 Poland St, London, England W1F 8QL",
       "coordinates": "51.5151643, -0.1371827",
+      "website": "https://www.kingsarms-soho.co.uk",
       "instagram": "https://www.instagram.com/KingsArms.soho",
       "facebook": "https://www.facebook.com/kingsarms.soho",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJBUDtIZcEdkgR0k-Xw7rA8wM",
@@ -626,7 +638,8 @@ const scraperBars = {
       "name": "YES",
       "city": "manchester",
       "address": "38 Charles Street, Manchester M1 7DB",
-      "coordinates": "53.4740106, -2.2381584"
+      "coordinates": "53.4740106, -2.2381584",
+      "website": "https://www.yes-manchester.com"
     }
   ],
   "melbourne": [
@@ -634,7 +647,8 @@ const scraperBars = {
       "name": "New Guernica",
       "city": "melbourne",
       "address": "64-68 Smith Street, Melbourne",
-      "coordinates": "-37.8062453, 144.9833075"
+      "coordinates": "-37.8062453, 144.9833075",
+      "website": "https://www.newguernica.com"
     }
   ],
   "montreal": [
@@ -654,6 +668,7 @@ const scraperBars = {
       "city": "montreal",
       "address": "1315 St Catherine St E, Montreal, QC H2L 2H4",
       "coordinates": "45.519641, -73.555339",
+      "website": "https://www.aiglenoir.ca",
       "facebook": "https://www.facebook.com/Bar.Aigle.Noir/",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJEc7NGK4byUwR1QVPh5qsYCY",
       "gayCities": "https://montreal.gaycities.com/bars/710-aigle-noir",
@@ -664,13 +679,15 @@ const scraperBars = {
       "name": "Bain Mathieu",
       "city": "montreal",
       "address": "2915 Rue Ontario E, Montréal, QC H2K 1X7",
-      "coordinates": "45.5374686, -73.5499132"
+      "coordinates": "45.5374686, -73.5499132",
+      "website": "https://bainmathieu.ca"
     },
     {
       "name": "District Video Lounge",
       "city": "montreal",
       "address": "1365 Rue Sainte-Catherine E, Montréal, QC H2L 2H7",
-      "coordinates": "45.5202030, -73.5547522"
+      "coordinates": "45.5202030, -73.5547522",
+      "website": "https://districtvideolounge.com/en"
     }
   ],
   "nola": [
@@ -739,6 +756,7 @@ const scraperBars = {
       "city": "nyc",
       "address": "114 Christopher St, New York, NY 10014",
       "coordinates": "40.7330387, -74.0052985",
+      "website": "https://www.tys.nyc",
       "instagram": "https://www.instagram.com/tysbar",
       "facebook": "https://www.facebook.com/TysNYC",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJaVvpXJNZwokRT3p02KL_TrY",
@@ -751,6 +769,7 @@ const scraperBars = {
       "city": "nyc",
       "address": "322 E 14th St, New York, NY 10003",
       "coordinates": "40.7316977, -73.9841737",
+      "website": "https://www.nowherebarnyc.com",
       "instagram": "https://www.instagram.com/nowherenyc",
       "facebook": "https://www.facebook.com/nowherebar",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJZ1fMFZ5ZwokRkYrV85CZorY",
@@ -842,13 +861,15 @@ const scraperBars = {
       "name": "Phoenix Bar",
       "city": "nyc",
       "address": "447 E 13th St, New York, NY 10009, USA",
-      "coordinates": "40.7299744, -73.9811697"
+      "coordinates": "40.7299744, -73.9811697",
+      "website": "https://phoenixbarnyc.com"
     },
     {
       "name": "The Deep End",
       "city": "nyc",
       "address": "1080 Wyckoff Avenue, New York, New York",
-      "coordinates": "40.6944617, -73.9025245"
+      "coordinates": "40.6944617, -73.9025245",
+      "website": "https://www.thedeepend.nyc"
     },
     {
       "name": "Bareburger Hell's Kitchen",
@@ -872,13 +893,15 @@ const scraperBars = {
       "name": "Brass Monkey",
       "city": "nyc",
       "address": "55 Little West 12th Street, New York, New York",
-      "coordinates": "40.7406797, -74.0084922"
+      "coordinates": "40.7406797, -74.0084922",
+      "website": "https://brassmonkeynyc.com"
     },
     {
       "name": "H0l0",
       "city": "nyc",
       "address": "1090 Wyckoff Avenue, Ridgewood, Queens, NY 11385",
-      "coordinates": "40.6942754, -73.9021778"
+      "coordinates": "40.6942754, -73.9021778",
+      "website": "https://h0l0.nyc"
     },
     {
       "name": "The Stonewall Inn",
@@ -900,7 +923,8 @@ const scraperBars = {
       "name": "Anthem Orlando",
       "city": "orlando",
       "address": "100 North Orange Avenue, Orlando, Florida",
-      "coordinates": "28.5437437, -81.3792958"
+      "coordinates": "28.5437437, -81.3792958",
+      "website": "https://anthemorlando.com"
     }
   ],
   "ottawa": [
@@ -909,6 +933,7 @@ const scraperBars = {
       "city": "ottawa",
       "address": "323 Somerset Street West, Ottawa, Ontario",
       "coordinates": "45.4162040, -75.6951151",
+      "website": "https://www.tspub.ca",
       "scene": "adjacent"
     }
   ],
@@ -935,7 +960,8 @@ const scraperBars = {
       "name": "Casa Oliver",
       "city": "palm-springs",
       "address": "535 South Warm Sands Drive, Palm Springs, California",
-      "coordinates": "33.8147765, -116.5376249"
+      "coordinates": "33.8147765, -116.5376249",
+      "website": "https://casaoliverhotel.com"
     },
     {
       "name": "Hotel ZOSO",
@@ -972,6 +998,7 @@ const scraperBars = {
       "city": "paris",
       "address": "6 Rue des Lombards, Paris, IDF 75004",
       "coordinates": "48.8591657, 2.3500783",
+      "website": "https://bearsden.fr",
       "facebook": "https://www.facebook.com/Bearsden-Paris-306571042732756/",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJ3wmsgx5u5kcRX4l_NuRC3z0",
       "gayCities": "https://paris.gaycities.com/bars/1625-bears-den",
@@ -1000,7 +1027,8 @@ const scraperBars = {
       "name": "Congregation Rodeph Shalom",
       "city": "philly",
       "address": "615 North Broad Street, Philadelphia, Pennsylvania",
-      "coordinates": "39.9637089, -75.1604908"
+      "coordinates": "39.9637089, -75.1604908",
+      "website": "https://rodephshalom.org"
     }
   ],
   "phoenix": [
@@ -1035,6 +1063,7 @@ const scraperBars = {
       "city": "portland",
       "address": "219 NW Davis St, Portland, OR 97209",
       "coordinates": "45.5246478, -122.6729183",
+      "website": "https://ccslaughterspdx.com",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJnfNLuwAKlVQRXZrfhfLp_i4",
       "gayCities": "https://portland.gaycities.com/bars/893-cc-slaughters-nightclub-and-lounge",
       "gayCitiesLastScrapedAt": "2026-06-13T22:29:01.943Z"
@@ -1043,13 +1072,15 @@ const scraperBars = {
       "name": "Nova PDX",
       "city": "portland",
       "address": "722 East Burnside Street, Portland, Oregon, 97214",
-      "coordinates": "45.5228076, -122.6581521"
+      "coordinates": "45.5228076, -122.6581521",
+      "website": "https://www.novapdxevents.com"
     },
     {
       "name": "Sanctuary Club",
       "city": "portland",
       "address": "33 Northwest 9th Avenue",
-      "coordinates": "45.5235278, -122.6802991"
+      "coordinates": "45.5235278, -122.6802991",
+      "website": "https://pdxsanctuary.com"
     },
     {
       "name": "Hawks PDX",
@@ -1185,6 +1216,7 @@ const scraperBars = {
       "city": "salt-lake-city",
       "address": "251 900 South, Salt Lake City, Utah",
       "coordinates": "40.7495344, -111.8985315",
+      "website": "https://clubtryangles.com",
       "scene": "adjacent"
     }
   ],
@@ -1193,13 +1225,15 @@ const scraperBars = {
       "name": "The Rail",
       "city": "san-diego",
       "address": "3796 5th Avenue, San Diego, California, 92103",
-      "coordinates": "32.7468104, -117.1606487"
+      "coordinates": "32.7468104, -117.1606487",
+      "website": "https://thebrassrailsd.com"
     },
     {
       "name": "The Brass Rail",
       "city": "san-diego",
       "address": "3796 Fifth Avenue, San Diego, CA 92103",
-      "coordinates": "32.7468104, -117.1606487"
+      "coordinates": "32.7468104, -117.1606487",
+      "website": "https://thebrassrailsd.com"
     },
     {
       "name": "House of Blues",
@@ -1211,7 +1245,8 @@ const scraperBars = {
       "name": "EQ San Diego",
       "city": "san-diego",
       "address": "1271 University Avenue, San Diego, California",
-      "coordinates": "32.7481613, -117.1519331"
+      "coordinates": "32.7481613, -117.1519331",
+      "website": "https://www.eqsandiego.com"
     }
   ],
   "seattle": [
@@ -1269,6 +1304,7 @@ const scraperBars = {
       "city": "seattle",
       "address": "1701 E Olive Wy, Seattle, WA 98102",
       "coordinates": "47.6196626, -122.3233158",
+      "website": "https://www.ccsseattle.com",
       "facebook": "https://www.facebook.com/ccsseattle",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJk-Ws_tFqkFQRc2h8MPRvv5I",
       "gayCities": "https://seattle.gaycities.com/bars/505-ccs-seattle",
@@ -1280,6 +1316,7 @@ const scraperBars = {
       "city": "seattle",
       "address": "1315 E Madison St, Seattle, WA 98122",
       "coordinates": "47.6133619, -122.3149054",
+      "website": "http://www.madisonpub.com",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJB_-ecc5qkFQRS1xH4lgadrg",
       "gayCities": "https://seattle.gaycities.com/bars/508-madison-pub",
       "scene": "adjacent",
@@ -1290,6 +1327,7 @@ const scraperBars = {
       "city": "seattle",
       "address": "1221 E Madison St, Seattle, WA 98122",
       "coordinates": "47.6130663, -122.3157243",
+      "website": "https://www.ponyseattle.com",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJRUOyfc5qkFQRDZLLFj1Q264",
       "gayCities": "https://seattle.gaycities.com/bars/2442-pony",
       "gayCitiesLastScrapedAt": "2026-06-13T15:19:22.288Z"
@@ -1309,7 +1347,8 @@ const scraperBars = {
       "name": "Phoenix Comics & Games",
       "city": "seattle",
       "address": "113 Broadway E, Seattle, WA 98102",
-      "coordinates": "47.6191274, -122.3210517"
+      "coordinates": "47.6191274, -122.3210517",
+      "website": "https://shop.phoenixseattle.com"
     }
   ],
   "sf": [
@@ -1391,7 +1430,8 @@ const scraperBars = {
       "name": "F8 Nightclub & Bar",
       "city": "sf",
       "address": "1192 Folsom St, San Francisco, CA 94103, USA",
-      "coordinates": "37.7752814, -122.4099546"
+      "coordinates": "37.7752814, -122.4099546",
+      "website": "http://www.feightsf.com"
     },
     {
       "name": "Mr. S Leather",
@@ -1438,6 +1478,7 @@ const scraperBars = {
       "city": "tokyo",
       "address": "2 Chome-12-3 Shinjuku, Tokyo, Tōkyō-to 160-0022",
       "coordinates": "35.6904391, 139.7076017",
+      "website": "https://eagletokyo.com",
       "facebook": "https://www.facebook.com/eagletokyojp",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJAQCrt9yMGGARObx5wDPQtAA",
       "gayCities": "https://tokyo.gaycities.com/bars/307927-eagle-tokyo",
@@ -1449,6 +1490,7 @@ const scraperBars = {
       "city": "tokyo",
       "address": "2 Chome−11−2 Casa Verde, 1階、地下1階, Shinjuku City, Tokyo 160-0022",
       "coordinates": "35.690086, 139.7077713",
+      "website": "https://eagletokyo.com",
       "instagram": "https://www.instagram.com/eagletokyojp",
       "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJVVvvklSNGGAR4pCosef9zpQ",
       "gayCities": "https://tokyo.gaycities.com/bars/312380-eagle-tokyo-blue",

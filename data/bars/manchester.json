@@ -16,6 +16,7 @@
     "name": "YES",
     "city": "manchester",
     "address": "38 Charles Street, Manchester M1 7DB",
-    "coordinates": "53.4740106, -2.2381584"
+    "coordinates": "53.4740106, -2.2381584",
+    "website": "https://www.yes-manchester.com"
   }
 ]
