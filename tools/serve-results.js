@@ -1426,25 +1426,30 @@ function renderReviewManualCard(entry, ctx = {}) {
     const changes = p.action === 'edit' && p.changes && typeof p.changes === 'object'
         ? `<table class="manual-changes"><tbody>${Object.keys(p.changes).map((field) => `<tr><th>${escapeHtmlText(fieldLabel[field] || field)}</th><td class="from">${showValue(field, p.changes[field].from)}</td><td class="arrow">→</td><td class="to">${showValue(field, p.changes[field].to)}</td></tr>`).join('')}</tbody></table>`
         : '';
+    // Two pictures to choose between (an icon change): each sits inside its
+    // own option, on a checked backdrop so a white or clear icon still shows.
+    const optionImages = p.action === 'choose' && Array.isArray(p.optionImages) && p.optionImages.length === 2 ? p.optionImages : null;
+    const optionPicture = (index) => optionImages ? `<img class="opt-img" src="${escapeHtmlText(optionImages[index])}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
     const options = p.action === 'choose' && Array.isArray(p.options)
-        ? `<div class="manual-options"><div class="opt a"><span class="twin-tag">→ swipe right</span>${escapeHtmlText(p.options[0])}</div><div class="opt b"><span class="twin-tag">← swipe left</span>${escapeHtmlText(p.options[1])}</div></div>`
+        ? `<div class="manual-options${optionImages ? ' with-pictures' : ''}"><div class="opt a"><span class="twin-tag">→ swipe right</span>${optionPicture(0)}${escapeHtmlText(p.options[0])}</div><div class="opt b"><span class="twin-tag">← swipe left</span>${optionPicture(1)}${escapeHtmlText(p.options[1])}</div></div>`
         : '';
     const record = p.uid || p.bar || p.address
         ? `<div class="line muted">${calendarName ? `📱 ${escapeHtmlText(calendarName)} · ` : ''}${p.uid ? `saved event ${escapeHtmlText(String(p.uid).slice(0, 8))}… · ` : ''}${escapeHtmlText(p.city || '')}</div>`
         : '';
     const pageChip = reviewChip(ctx, 'website', '🔗', p.url);
     return `<div class="card-body manual">
-  <div class="manual-band">✍️ Manual card · a one-off from the assistant${p.createdAt ? ` · ${escapeHtmlText(String(p.createdAt).slice(0, 10))}` : ''}</div>
+  <div class="manual-band">${optionImages ? '🖼️ Icon change' : '✍️ Manual card · a one-off from the assistant'}${p.createdAt ? ` · ${escapeHtmlText(String(p.createdAt).slice(0, 10))}` : ''}</div>
   ${renderReviewThumb({}, p.image)}
-  <div class="kind-row"><span class="kind kind-manual">✍️ ${action}</span><span class="muted reason">${hint}</span></div>
+  <div class="kind-row"><span class="kind kind-manual">✍️ ${action}</span><span class="muted reason">${optionImages ? `← ${escapeHtmlText(p.options[1])} · ${escapeHtmlText(p.options[0])} →` : hint}</span></div>
   <h2>${escapeHtmlText(p.title)}</h2>
+  ${optionImages ? options : ''}
   ${dateLine ? `<div class="line">📅 ${escapeHtmlText(dateLine)}</div>` : ''}
   ${p.bar || p.address ? renderReviewRouteLine(ctx, { bar: p.bar, address: p.address, city: p.city, coordinates: '' }) : ''}
   ${record}
   ${pageChip ? `<div class="chips">${pageChip}</div>` : ''}
   <div class="line manual-why">${escapeHtmlText(p.why || '')}</div>
   ${changes}
-  ${options}
+  ${optionImages ? '' : options}
 </div>`;
 }
 
@@ -2359,6 +2364,11 @@ body { overscroll-behavior-y:none; }
 .manual-options .opt { border-radius:10px; padding:10px 12px; border:1px solid rgba(0,140,140,.45); font-weight:600; }
 .manual-options .opt .twin-tag { display:block; color:#0a7f7f; margin-bottom:4px; }
 .manual-options .opt.b { border-style:dashed; }
+.manual-options.with-pictures { grid-template-columns:1fr 1fr; }
+/* Side by side, each option sits on the side its swipe goes to. */
+.manual-options.with-pictures .opt.a { order:2; }
+.manual-options.with-pictures .opt.b { order:1; }
+.manual-options .opt-img { display:block; width:96px; height:96px; object-fit:contain; margin:4px auto 8px; border-radius:12px; image-rendering:auto; background:repeating-conic-gradient(#d9d9d9 0% 25%, #f4f4f4 0% 50%) 50% / 16px 16px; }
 /* Calendar twins: a hand-kept record to clear, never a source proposal — its own colour family (amber), a band across the top and a tinted body. */
 .kind-twin { background:rgba(214,122,0,.18); color:#b35c00; }
 .card-body.twin { background:linear-gradient(180deg, rgba(214,122,0,.10), rgba(214,122,0,.03) 120px, transparent 200px); }

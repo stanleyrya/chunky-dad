@@ -174,6 +174,10 @@ function normalizeManualCard(input, options = {}) {
         const options2 = Array.isArray(input.options) ? input.options.map((o) => String(o || '').trim()).filter(Boolean) : [];
         if (options2.length !== 2) throw new Error('a choose card needs exactly two options');
         card.options = options2;
+        // A picture per option (the saved icon beside the one offered):
+        // shown inside each option, never executed. Both or neither.
+        const pictures = Array.isArray(input.optionImages) ? input.optionImages.map((u) => String(u || '').trim()) : [];
+        if (pictures.length === 2 && pictures.every((u) => /^https?:\/\/\S+$/i.test(u))) card.optionImages = pictures;
     }
     return card;
 }

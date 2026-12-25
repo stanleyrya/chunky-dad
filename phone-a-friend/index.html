@@ -156,6 +156,11 @@ body { overscroll-behavior-y:none; }
 .manual-options .opt { border-radius:10px; padding:10px 12px; border:1px solid rgba(0,140,140,.45); font-weight:600; }
 .manual-options .opt .twin-tag { display:block; color:#0a7f7f; margin-bottom:4px; }
 .manual-options .opt.b { border-style:dashed; }
+.manual-options.with-pictures { grid-template-columns:1fr 1fr; }
+/* Side by side, each option sits on the side its swipe goes to. */
+.manual-options.with-pictures .opt.a { order:2; }
+.manual-options.with-pictures .opt.b { order:1; }
+.manual-options .opt-img { display:block; width:96px; height:96px; object-fit:contain; margin:4px auto 8px; border-radius:12px; image-rendering:auto; background:repeating-conic-gradient(#d9d9d9 0% 25%, #f4f4f4 0% 50%) 50% / 16px 16px; }
 /* Calendar twins: a hand-kept record to clear, never a source proposal — its own colour family (amber), a band across the top and a tinted body. */
 .kind-twin { background:rgba(214,122,0,.18); color:#b35c00; }
 .card-body.twin { background:linear-gradient(180deg, rgba(214,122,0,.10), rgba(214,122,0,.03) 120px, transparent 200px); }

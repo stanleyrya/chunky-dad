@@ -263,4 +263,15 @@ module.exports = { planBarPromotions, buildCuratedBar, writeAdditions, normalize
 
 if (require.main === module) {
     process.exitCode = main(process.argv.slice(2));
+    // The daily job's one "deck answers → pull requests" step. Icon answers
+    // ride along here so the installed launchd job needs no change: held icon
+    // changes become cards, answered ones become their own PR
+    // (tools/icon-review.js). A failure there never fails the bars.
+    if (process.argv.includes('--pr')) {
+        try {
+            require('./icon-review').main(['--pr']);
+        } catch (error) {
+            console.error(`icon-review: failed (${error.message}) — held icons stay held until the next run`);
+        }
+    }
 }
