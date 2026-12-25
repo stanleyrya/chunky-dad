@@ -75,7 +75,12 @@
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJP1xBx7DTD4gR1jLvMA_vZss",
     "gayCities": "https://chicago.gaycities.com/bars/145-cell-block",
     "scene": "leather",
-    "gayCitiesLastScrapedAt": "2026-06-14T01:14:36.735Z"
+    "gayCitiesLastScrapedAt": "2026-06-14T01:14:36.735Z",
+    "faviconBg": "#0a0909",
+    "faviconFg": "#9f9f9f",
+    "faviconPlate": "#000000",
+    "paletteSource": "favicon",
+    "palette": "#000000:63:0 #8c8c8c:8:0 #251c1c:7:1"
   },
   {
     "name": "Metro",

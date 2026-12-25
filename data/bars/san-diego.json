@@ -4,14 +4,26 @@
     "city": "san-diego",
     "address": "3796 5th Avenue, San Diego, California, 92103",
     "coordinates": "32.7468104, -117.1606487",
-    "website": "https://thebrassrailsd.com"
+    "website": "https://thebrassrailsd.com",
+    "faviconBg": "#181716",
+    "faviconFg": "#dfddda",
+    "faviconPlate": "#0a0a0a",
+    "paletteSource": "favicon",
+    "palette": "#0a0a0a:64:0 #fefefe:23:0 #3c3c3c:4:0 #2645d2:2:22 #ff4d00:1:22",
+    "accent": "#2645d2"
   },
   {
     "name": "The Brass Rail",
     "city": "san-diego",
     "address": "3796 Fifth Avenue, San Diego, CA 92103",
     "coordinates": "32.7468104, -117.1606487",
-    "website": "https://thebrassrailsd.com"
+    "website": "https://thebrassrailsd.com",
+    "faviconBg": "#181716",
+    "faviconFg": "#dfddda",
+    "faviconPlate": "#0a0a0a",
+    "paletteSource": "favicon",
+    "palette": "#0a0a0a:64:0 #fefefe:23:0 #3c3c3c:4:0 #2645d2:2:22 #ff4d00:1:22",
+    "accent": "#2645d2"
   },
   {
     "name": "House of Blues",
@@ -24,6 +36,11 @@
     "city": "san-diego",
     "address": "1271 University Avenue, San Diego, California",
     "coordinates": "32.7481613, -117.1519331",
-    "website": "https://www.eqsandiego.com"
+    "website": "https://www.eqsandiego.com",
+    "faviconBg": "#040404",
+    "faviconFg": "#dadada",
+    "faviconPlate": "#000000",
+    "paletteSource": "favicon",
+    "palette": "#000000:83:0 #ffffff:12:0 #858585:2:0"
   }
 ]

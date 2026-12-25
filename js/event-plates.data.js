@@ -2,7 +2,7 @@
 // faviconPlate per event-website domain; the homepage reads it to tint
 // each bear-run icon's plate (see js/compact-card-renderer.js).
 window.EVENT_PLATES = {
- "generatedAt": "2026-12-12",
+ "generatedAt": "2026-12-25",
  "domains": {
   "furball.nyc": "#ffffff",
   "atlantaeagle.com": "#ffffff",

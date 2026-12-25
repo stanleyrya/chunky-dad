@@ -5,6 +5,11 @@
     "address": "323 Somerset Street West, Ottawa, Ontario",
     "coordinates": "45.4162040, -75.6951151",
     "website": "https://www.tspub.ca",
-    "scene": "adjacent"
+    "scene": "adjacent",
+    "faviconBg": "#020202",
+    "faviconFg": "#ececec",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#000000:64:0 #ffffff:31:0 #7b7b7b:2:0"
   }
 ]

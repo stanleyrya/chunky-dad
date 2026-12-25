@@ -9,7 +9,12 @@
     "facebook": "https://www.facebook.com/S4Dallas",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJd6m0dcmeToYR3R7XzdFC07U",
     "gayCities": "https://dallas.gaycities.com/bars/213-station",
-    "gayCitiesLastScrapedAt": "2026-06-26T15:16:43.357Z"
+    "gayCitiesLastScrapedAt": "2026-06-26T15:16:43.357Z",
+    "faviconBg": "#4f4d4b",
+    "faviconFg": "#e3e3e3",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:47:0 #464442:35:0 #c2c1c1:7:0"
   },
   {
     "name": "Dallas Eagle",

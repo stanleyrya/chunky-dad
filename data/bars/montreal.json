@@ -20,20 +20,36 @@
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJEc7NGK4byUwR1QVPh5qsYCY",
     "gayCities": "https://montreal.gaycities.com/bars/710-aigle-noir",
     "scene": "leather",
-    "gayCitiesLastScrapedAt": "2026-06-14T01:14:34.423Z"
+    "gayCitiesLastScrapedAt": "2026-06-14T01:14:34.423Z",
+    "faviconBg": "#e0a955",
+    "faviconFg": "#edbc60",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:77:0 #e3b269:19:11 #f2dbb0:4:6",
+    "accent": "#e3b269"
   },
   {
     "name": "Bain Mathieu",
     "city": "montreal",
     "address": "2915 Rue Ontario E, Montréal, QC H2K 1X7",
     "coordinates": "45.5374686, -73.5499132",
-    "website": "https://bainmathieu.ca"
+    "website": "https://bainmathieu.ca",
+    "faviconBg": "#f3f3f3",
+    "faviconFg": "#262626",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:57:0 #000000:30:0 #b2b2b2:3:0"
   },
   {
     "name": "District Video Lounge",
     "city": "montreal",
     "address": "1365 Rue Sainte-Catherine E, Montréal, QC H2L 2H7",
     "coordinates": "45.5202030, -73.5547522",
-    "website": "https://districtvideolounge.com/en"
+    "website": "https://districtvideolounge.com/en",
+    "faviconBg": "#040404",
+    "faviconFg": "#6d6c6c",
+    "faviconPlate": "#000000",
+    "paletteSource": "favicon",
+    "palette": "#000100:63:0 #7a7476:27:1 #0a0b0b:5:0"
   }
 ]

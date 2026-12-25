@@ -81,7 +81,13 @@
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJk-Ws_tFqkFQRc2h8MPRvv5I",
     "gayCities": "https://seattle.gaycities.com/bars/505-ccs-seattle",
     "scene": "bear",
-    "gayCitiesLastScrapedAt": "2026-06-13T15:14:51.206Z"
+    "gayCitiesLastScrapedAt": "2026-06-13T15:14:51.206Z",
+    "faviconBg": "#323141",
+    "faviconFg": "#c6502a",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:61:0 #272c40:22:4 #dd5126:11:18 #a04532:2:13 #d5cd80:1:10",
+    "accent": "#dd5126"
   },
   {
     "name": "Madison Pub",
@@ -92,7 +98,13 @@
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJB_-ecc5qkFQRS1xH4lgadrg",
     "gayCities": "https://seattle.gaycities.com/bars/508-madison-pub",
     "scene": "adjacent",
-    "gayCitiesLastScrapedAt": "2026-06-13T15:19:20.182Z"
+    "gayCitiesLastScrapedAt": "2026-06-13T15:19:20.182Z",
+    "faviconBg": "#180709",
+    "faviconFg": "#b52737",
+    "faviconPlate": "#030404",
+    "paletteSource": "favicon",
+    "palette": "#020302:39:1 #ee283b:15:23 #b12a3c:13:17 #892131:9:14 #5f141b:5:11",
+    "accent": "#ee283b"
   },
   {
     "name": "Pony",
@@ -102,7 +114,12 @@
     "website": "https://www.ponyseattle.com",
     "googleMaps": "https://www.google.com/maps/place/?q=place_id:ChIJRUOyfc5qkFQRDZLLFj1Q264",
     "gayCities": "https://seattle.gaycities.com/bars/2442-pony",
-    "gayCitiesLastScrapedAt": "2026-06-13T15:19:22.288Z"
+    "gayCitiesLastScrapedAt": "2026-06-13T15:19:22.288Z",
+    "faviconBg": "#282425",
+    "faviconFg": "#efefef",
+    "faviconPlate": "#231f20",
+    "paletteSource": "favicon",
+    "palette": "#231f20:67:1 #ffffff:24:0 #4c494a:3:0"
   },
   {
     "name": "Massive",

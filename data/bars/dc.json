@@ -12,7 +12,13 @@
     "address": "1335 Green Court Northwest, Washington, District of Columbia",
     "coordinates": "38.9044841, -77.0308673",
     "website": "https://www.greenlanterndc.com",
-    "scene": "leather"
+    "scene": "leather",
+    "faviconBg": "#050404",
+    "faviconFg": "#695b34",
+    "faviconPlate": "#000000",
+    "paletteSource": "favicon",
+    "palette": "#000100:70:0 #8b9f58:8:10 #13150b:8:2 #d92c2d:5:21 #7a1d16:3:13",
+    "accent": "#d92c2d"
   },
   {
     "name": "Icon DC",

@@ -106,7 +106,12 @@
     "city": "sf",
     "address": "1192 Folsom St, San Francisco, CA 94103, USA",
     "coordinates": "37.7752814, -122.4099546",
-    "website": "http://www.feightsf.com"
+    "website": "http://www.feightsf.com",
+    "faviconBg": "#f7f7f7",
+    "faviconFg": "#646464",
+    "faviconPlate": "#ffffff",
+    "paletteSource": "favicon",
+    "palette": "#ffffff:79:0 #000000:7:0 #d3d3d3:3:0"
   },
   {
     "name": "Mr. S Leather",
