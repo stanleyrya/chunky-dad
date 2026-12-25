@@ -1440,7 +1440,7 @@ function renderReviewManualCard(entry, ctx = {}) {
     return `<div class="card-body manual">
   <div class="manual-band">${optionImages ? '🖼️ Icon change' : '✍️ Manual card · a one-off from the assistant'}${p.createdAt ? ` · ${escapeHtmlText(String(p.createdAt).slice(0, 10))}` : ''}</div>
   ${renderReviewThumb({}, p.image)}
-  <div class="kind-row"><span class="kind kind-manual">✍️ ${action}</span><span class="muted reason">${hint}</span></div>
+  <div class="kind-row"><span class="kind kind-manual">✍️ ${action}</span><span class="muted reason">${optionImages ? `← ${escapeHtmlText(p.options[1])} · ${escapeHtmlText(p.options[0])} →` : hint}</span></div>
   <h2>${escapeHtmlText(p.title)}</h2>
   ${optionImages ? options : ''}
   ${dateLine ? `<div class="line">📅 ${escapeHtmlText(dateLine)}</div>` : ''}
@@ -2365,6 +2365,9 @@ body { overscroll-behavior-y:none; }
 .manual-options .opt .twin-tag { display:block; color:#0a7f7f; margin-bottom:4px; }
 .manual-options .opt.b { border-style:dashed; }
 .manual-options.with-pictures { grid-template-columns:1fr 1fr; }
+/* Side by side, each option sits on the side its swipe goes to. */
+.manual-options.with-pictures .opt.a { order:2; }
+.manual-options.with-pictures .opt.b { order:1; }
 .manual-options .opt-img { display:block; width:96px; height:96px; object-fit:contain; margin:4px auto 8px; border-radius:12px; image-rendering:auto; background:repeating-conic-gradient(#d9d9d9 0% 25%, #f4f4f4 0% 50%) 50% / 16px 16px; }
 /* Calendar twins: a hand-kept record to clear, never a source proposal — its own colour family (amber), a band across the top and a tinted body. */
 .kind-twin { background:rgba(214,122,0,.18); color:#b35c00; }
