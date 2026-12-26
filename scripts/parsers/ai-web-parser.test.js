@@ -19562,6 +19562,56 @@ test('a page\'s own hyperlinks are evidence for URL-valued fields', () => {
   assert.equal(parser.hasUrlEvidence(context, 'https://sickening.events/e/some-other-party'), false, 'a link the page does not carry is still uncorroborated');
 });
 
+test('a price string is read as written: thousands, one currency, no dates or percentages', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const cover = (price, extra = {}) => parser.formatJsonApiPriceCover({ price, ...extra });
+  try {
+    assert.equal(cover('$1,400 (up to two people)'), '$1400', 'a comma before three digits groups thousands');
+    assert.equal(cover('$2,006–$7,886 per person'), '$2006-$7886');
+    assert.equal(cover('$30 USD / 500 MXN'), '$30', 'one price restated in pesos is not a range');
+    assert.equal(cover('$149 USD / 2,500 MXN through Nov 30, then $169 USD'), '$149-$169', 'the day of the month is not an amount');
+    assert.equal(cover('$30 USD / 500 MXN', { currency: 'MXN' }), '500 MXN', 'the row\'s own currency picks the side');
+    assert.equal(cover('10% discount on selected cabin categories'), '', 'a percentage is not a price');
+    assert.equal(cover('$10 BEFORE 10:30PM / $15 AFTER'), '$10-$15', 'a clock is not an amount');
+    assert.equal(cover('from 1214 € / 1424 $'), '1214 €');
+    // What already worked still does.
+    assert.equal(cover('A$29-59'), '29-59 AUD');
+    assert.equal(cover('29-59 AUD'), '29-59 AUD');
+    assert.equal(cover('$20 / $25 door'), '$20-$25');
+    assert.equal(cover('20 / 25 door'), '$20-$25');
+    assert.equal(cover('12,50 €'), '12.50 €');
+    assert.equal(cover('Free'), 'Free');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
+test('an AggregateOffer with no tiers inside is priced beside the plain offers', () => {
+  const parser = createParser();
+  assert.equal(parser.formatJsonLdOffersCover([
+    { '@type': 'AggregateOffer', name: 'Weekend Pass', lowPrice: 60, highPrice: 140, priceCurrency: 'USD' },
+    { '@type': 'Offer', name: 'Pool Cabana', price: 800, priceCurrency: 'USD' },
+    { '@type': 'AggregateOffer', name: 'Pool Party', lowPrice: 25, highPrice: 50, priceCurrency: 'USD' }
+  ]), '$25-$800', 'never the add-on alone');
+  // An aggregate that wraps its tiers is still read through them.
+  assert.equal(parser.formatJsonLdOffersCover({
+    '@type': 'AggregateOffer', lowPrice: 5, highPrice: 99, priceCurrency: 'USD',
+    offers: [{ '@type': 'Offer', price: 20, priceCurrency: 'USD' }, { '@type': 'Offer', price: 25, priceCurrency: 'USD' }]
+  }), '$20-$25');
+});
+
+test('a venue name is not a price: "3 Dollar Bill" is not a $3 cover', () => {
+  const parser = createParser();
+  const html = '<html><body><h1>BEARRACUDA: Palm Springs</h1><p>Friday February 19, 2027</p><p>3 DOLLAR BILL / 2100 N. Canyon Drive, Palm Springs, CA</p><p>ADV TIX AT BEARRACUDA.COM</p></body></html>';
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['3 Dollar Bill'], { html }), true);
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['Hotel Zoso'], { html }), false, 'only a name that carries the number');
+  assert.equal(parser.coverAmountReadsAsVenueName('$10-$20', ['3 Dollar Bill'], { html }), false, 'only a bare single amount');
+  const priced = html.replace('ADV TIX AT BEARRACUDA.COM', 'Happy hour: $3 wells until 10');
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['3 Dollar Bill'], { html: priced }), false, 'stated as money outside the name stands');
+});
+
 test('a prize is not a price: an amount the page states only as a prize is dropped from cover', () => {
   const parser = createParser();
   const html = '<html><body><p>Doors 9pm. Tickets $20 advance, $25 no costume.</p><p>For the first time, a silent costume contest with $500 IN CASH PRIZES.</p></body></html>';

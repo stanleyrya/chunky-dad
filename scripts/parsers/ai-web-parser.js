@@ -16823,6 +16823,20 @@ class AiWebParser {
                     soldOut: /soldout/i.test(String(offer.availability || ''))
                 }))
                 .filter(entry => entry.amount !== null);
+            // AN AGGREGATE WITH NO TIERS INSIDE IS AN OFFER TOO. A listing
+            // may state some tickets as plain offers and others as
+            // AggregateOffers carrying only lowPrice/highPrice (sickening.events
+            // Bear Jamboree 2027: "Weekend Pass" 60-140 and three pool
+            // parties 25-50 as aggregates, three $800 cabanas as offers).
+            // Reading aggregates only when no plain offer was priced carded
+            // the weekend as "$800" (deck audit 2026-12-26).
+            for (const aggregate of aggregateOffers) {
+                if (aggregate.offers) continue;
+                const soldOut = /soldout/i.test(String(aggregate.availability || ''));
+                for (const amount of [parsePrice(aggregate.lowPrice), parsePrice(aggregate.highPrice)]) {
+                    if (amount !== null) priced.push({ amount, currency: aggregate.priceCurrency, soldOut });
+                }
+            }
             let selected = priced.filter(entry => !entry.soldOut);
             if (selected.length === 0) selected = priced;
             if (selected.length === 0) {
@@ -18840,6 +18854,8 @@ class AiWebParser {
             let currency = '';
             let statedFree = false;
             let statedText = '';
+            let keyCurrency = '';
+            const priceStrings = [];
             // `pricing` is a price key too (whereto.party rows: "A$29-59",
             // "From 30 AUD", "Free before midnight / 5 AUD online").
             const priceKeyPattern = /(^|_)(price|prices|pricing|cost|costs)(_|$)/;
@@ -18868,8 +18884,9 @@ class AiWebParser {
                     // currency_symbol "$" before currency_code "CAD").
                     if (/(^|_)currency(_|$)/.test(normalizedKey)
                         && typeof value === 'string' && /^[A-Za-z]{3}$|^[$€£¥]$/.test(value.trim())
-                        && (!currency || (/^[$€£¥]$/.test(currency) && /^[A-Za-z]{3}$/.test(value.trim())))) {
+                        && (!keyCurrency || (/^[$€£¥]$/.test(currency) && /^[A-Za-z]{3}$/.test(value.trim())))) {
                         currency = value.trim().toUpperCase();
+                        keyCurrency = currency;
                         continue;
                     }
                     if (!priceKeyPattern.test(normalizedKey)) continue;
@@ -18909,12 +18926,10 @@ class AiWebParser {
                                 statedText = phrase;
                             }
                         }
-                        for (const found of decoded.match(/\d+(?:[.,]\d{1,2})?/g) || []) {
-                            const parsedAmount = Number(found.replace(',', '.'));
-                            if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
-                                (unavailable ? unavailableAmounts : amounts).push(parsedAmount);
-                            }
-                        }
+                        // Read once the whole row has been walked, so a
+                        // currency KEY listed after the price still picks
+                        // the side of a two-currency string.
+                        priceStrings.push({ decoded, unavailable });
                         continue;
                     }
                     const amount = Number(String(value === null || value === undefined ? '' : value).trim());
@@ -18924,6 +18939,15 @@ class AiWebParser {
                 }
             };
             visit(obj, 0);
+            let statedCurrency = '';
+            for (const { decoded, unavailable } of priceStrings) {
+                const stated = this.readStatedPriceAmounts(decoded, keyCurrency);
+                if (!statedCurrency && stated.currency) statedCurrency = stated.currency;
+                for (const parsedAmount of stated.amounts) {
+                    (unavailable ? unavailableAmounts : amounts).push(parsedAmount);
+                }
+            }
+            if (!keyCurrency && statedCurrency) currency = statedCurrency;
             // Buyable tiers define the cover; with none left, every stated
             // price backs it (same fallback as formatJsonLdOffersCover).
             const selected = amounts.length > 0 ? amounts : unavailableAmounts;
@@ -18936,6 +18960,79 @@ class AiWebParser {
             console.warn(`🤖 AI Web: JSON API price→cover mapping failed: ${error && error.message ? error.message : error}`);
             return '';
         }
+    }
+
+    // The amounts a PRICE STRING states, and the currency they are in.
+    // Until 2026-12-26 every run of digits in the string was an amount and
+    // a comma was always a decimal point, so The Bear Calendar's price
+    // texts carded as nonsense (deck audit, run 20261226-094648):
+    //   "$1,400 (up to two people)"            -> "$1.40"
+    //   "$2,006–$7,886 per person"             -> "$2-$7.88"
+    //   "$30 USD / 500 MXN"                    -> "$30-$500"
+    //   "$149 USD / 2,500 MXN through Nov 30, then $169 USD" -> "$2.50-$169"
+    //   "10% discount on selected cabin categories"          -> "$10"
+    // Read as written instead:
+    //   - a separator followed by exactly three digits groups thousands;
+    //     followed by one or two it is the decimal point ("12,50 €");
+    //   - a percentage, a clock ("10:30PM") is never an amount;
+    //   - when the string marks ANY amount with a currency, only marked
+    //     amounts (and the other end of a marked range, "A$29-59") count —
+    //     a bare number beside them is a date or a headcount;
+    //   - one price restated in a second currency is not a range: the
+    //     amounts of one currency are kept — the row's own when it names
+    //     one, else the first the string states.
+    // A string that marks nothing ("25.00 – 35.00", "20 / 25 door") keeps
+    // every amount, as before.
+    readStatedPriceAmounts(text, preferredCurrency = '') {
+        const source = String(text || '');
+        const codes = 'AUD|USD|EUR|GBP|CAD|NZD|MXN|JPY|CHF|SEK|NOK|DKK|PLN|CZK|HUF|BRL|ARS|THB|SGD|HKD|TWD|KRW|PHP|IDR|INR|ZAR|ILS|TRY|COP|CLP|PEN|MYR|VND';
+        const prefixCodes = { 'US$': 'USD', 'A$': 'AUD', 'AU$': 'AUD', 'C$': 'CAD', 'CA$': 'CAD', 'NZ$': 'NZD', 'HK$': 'HKD', 'S$': 'SGD', 'MX$': 'MXN' };
+        const pattern = new RegExp(
+            `(US\\$|AU\\$|A\\$|CA\\$|C\\$|NZ\\$|HK\\$|MX\\$|S\\$|[$€£¥])?\\s?`
+            + `(\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d{1,2})?(?!\\d)|\\d+(?:[.,]\\d{1,2})?(?!\\d))`
+            + `(\\s?%)?(?:\\s?(${codes})\\b|\\s?([€£¥]))?`, 'g');
+        const tokens = [];
+        let match;
+        while ((match = pattern.exec(source)) !== null) {
+            const [whole, prefix, digits, percent, code, trailingSymbol] = match;
+            const numberStart = match.index + whole.indexOf(digits);
+            const numberEnd = numberStart + digits.length;
+            const before = source.slice(Math.max(0, numberStart - 2), numberStart);
+            const after = source.slice(numberEnd, numberEnd + 4);
+            const isClock = /\d:$/.test(before) || /^:\d/.test(after) || /^\s?[ap]\.?m\b/i.test(after);
+            let amount;
+            if (/^\d{1,3}(?:[.,]\d{3})+/.test(digits)) {
+                const grouped = digits.match(/^(\d{1,3}(?:[.,]\d{3})+)(?:[.,](\d{1,2}))?$/);
+                amount = Number(grouped[1].replace(/[.,]/g, '') + (grouped[2] ? `.${grouped[2]}` : ''));
+            } else {
+                amount = Number(digits.replace(',', '.'));
+            }
+            const currency = code ? code.toUpperCase() : (prefix ? (prefixCodes[prefix] || prefix) : (trailingSymbol || ''));
+            tokens.push({ amount, currency, start: match.index, numberStart, end: match.index + whole.length, skip: Boolean(percent) || isClock });
+        }
+        // The other end of a marked range shares its mark.
+        const joinsRange = (left, right) => /^\s*(?:[-–—]|to)\s*$/i.test(source.slice(left.end, right.start));
+        for (let i = 0; i < tokens.length; i++) {
+            if (tokens[i].currency || tokens[i].skip) continue;
+            const previous = tokens[i - 1];
+            const next = tokens[i + 1];
+            if (previous && previous.currency && !previous.skip && joinsRange(previous, tokens[i])) tokens[i].currency = previous.currency;
+            else if (next && next.currency && !next.skip && joinsRange(tokens[i], next)) tokens[i].currency = next.currency;
+        }
+        let counted = tokens.filter(token => !token.skip && Number.isFinite(token.amount) && token.amount > 0);
+        if (counted.some(token => token.currency)) counted = counted.filter(token => token.currency);
+        // A bare "$" beside "$30 USD" is the same dollar.
+        const dollarCode = (counted.find(token => /^(USD|CAD|AUD|NZD|HKD|SGD|MXN)$/.test(token.currency)) || {}).currency || '';
+        const keyOf = (token) => (token.currency === '$' && dollarCode ? dollarCode : token.currency);
+        const keys = [...new Set(counted.map(keyOf))];
+        let chosen = keys[0] || '';
+        if (keys.length > 1) {
+            const preferred = String(preferredCurrency || '').trim().toUpperCase();
+            if (preferred && keys.includes(preferred)) chosen = preferred;
+            console.log(`🤖 AI Web: 💱 ONE PRICE, TWO CURRENCIES: "${source.slice(0, 80)}" states ${keys.join(' and ')} — kept the ${chosen} amounts, not a range across both`);
+            counted = counted.filter(token => keyOf(token) === chosen);
+        }
+        return { amounts: counted.map(token => token.amount), currency: chosen };
     }
 
     // Is this JSON-API object a ticket tier nobody can buy any more? Pure
@@ -19031,6 +19128,34 @@ class AiWebParser {
             }
         }
         return mentions > 0 && prizeOnly === mentions;
+    }
+
+    // Does the page state this cover amount only inside the venue's own
+    // name? Applies to a bare single amount ("$3") and a venue name that
+    // carries that number ("3 Dollar Bill", "The $5 Room"). With every
+    // mention of the name taken out of the page text, the amount must still
+    // be stated as money — a currency sign before it or a currency word
+    // after it — for the cover to stand.
+    coverAmountReadsAsVenueName(cover, names, htmlData) {
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const single = String(cover || '').trim().match(/^[$€£]?\s?(\d+)(?:\.00)?$/);
+        if (!html || !single) return false;
+        const amount = single[1];
+        const asToken = new RegExp(`(?:^|[^\\d.,])${amount}(?![\\d]|[.,:]\\d)`);
+        const carrying = [...new Set((Array.isArray(names) ? names : [])
+            .map(name => this.normalizeWhitespace(String(name || '')))
+            .filter(name => name.length >= 3 && asToken.test(name)))];
+        if (carrying.length === 0) return false;
+        let text = this.extractBodyParts(html).join(' ');
+        if (!text) return false;
+        let found = 0;
+        for (const name of carrying) {
+            const namePattern = new RegExp(name.split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'gi');
+            text = text.replace(namePattern, () => { found++; return ' '; });
+        }
+        if (found === 0) return false;
+        const asMoney = new RegExp(`[$€£]\\s?${amount}(?![\\d]|[.,]\\d{3})|(?:^|[^\\d.,])${amount}(?:\\.00)?\\s?(?:dollars?|bucks|usd|eur|gbp|cad|aud|euros?|pounds?)\\b`, 'i');
+        return !asMoney.test(text);
     }
 
     // A JSON API row that names its event by slug but publishes no page link
@@ -29974,6 +30099,12 @@ TEXT:
         // ticket/cover/door wording beside it, the cover is dropped.
         if (cover && cover === aiEvent.cover && this.coverAmountReadsAsPrize(cover, htmlData)) {
             console.log(`🤖 AI Web: Dropping cover "${cover}" — the page states that amount as a prize, not a price`);
+            cover = '';
+        }
+        // A venue's name is not a price either: "3 DOLLAR BILL" shipped as a
+        // "$3" cover (bearracuda.com Palm Springs, deck audit 2026-12-26).
+        if (cover && cover === aiEvent.cover && this.coverAmountReadsAsVenueName(cover, [bar, aiEvent.bar, aiEvent.venue], htmlData)) {
+            console.log(`🤖 AI Web: Dropping cover "${cover}" — the page states that amount only inside the venue's name "${bar || aiEvent.bar || ''}"`);
             cover = '';
         }
         const shortName = this.firstNonEmpty(
