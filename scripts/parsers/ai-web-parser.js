@@ -20195,6 +20195,8 @@ class AiWebParser {
             (value) => typeof value === 'string' && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(value.trim()));
         if (timezoneValue) {
             event.timezone = timezoneValue.trim();
+            // The row's own words, not a zone inferred from a city (same check).
+            event._timezoneStated = true;
         } else if (start.timezone && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(start.timezone)) {
             // Epoch-millis date members carry their own IANA tzid (Tockify
             // when.start.tzid) — same authority as a payload timezone key.
@@ -20212,6 +20214,9 @@ class AiWebParser {
         const placeRegion = clean(venueField(/^(region|state|province|state_province)$/) || placeName(firstValue(/(^|_)(region|state|province)$/, isNamedPlace)));
         const placeCountry = clean(venueField(/^(country|country_name)$/) || placeName(firstValue(/(^|_)country$/, isNamedPlace)));
         const placeText = [placeCity, placeRegion, placeCountry].filter(Boolean).join(', ');
+        // The locality the row itself states, kept for the title-word
+        // check (LocationNormalizer.settleNameWordCity). Internal field.
+        if (placeCity) event._statedLocality = placeCity;
         if (cityConfig) {
             // …else from the GROUP the payload files the row under: an
             // aggregator sorts its rows by gathering ("Provincetown Bear Week",

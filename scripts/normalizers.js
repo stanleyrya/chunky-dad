@@ -1833,6 +1833,26 @@ class LocationNormalizer extends BaseNormalizer {
         const where = read.source === 'title' ? 'its title' : `its venue name "${String(event.bar || '').trim()}"`;
         const barName = typeof event.bar === 'string' ? event.bar.trim() : '';
 
+        // 0. THE ROW'S OWN PLACE (title words only). A feed row states where
+        //    it is — a zone, a locality — in fields of its own, and a word of
+        //    its title is a theme or a destination as often as a place (deck
+        //    audit 2026-12-26: "BearFest 2027: Hunk: Miami Heat" at The
+        //    Laird, Collingwood, Australia/Melbourne was filed under Miami;
+        //    "Western Europe – Barcelona to Amsterdam Cruise" stating
+        //    Barcelona under Amsterdam). The title word does not stand when
+        //    the row's stated zone keeps a different clock than the named
+        //    city's, or when the title also names the row's own locality and
+        //    that locality is not the named city. The city goes back to
+        //    unknown; the rungs after this one still get their turn.
+        if (read.source === 'title') {
+            const contradiction = this.titleCityContradictsStatedPlace(event, named);
+            if (contradiction) {
+                event.city = 'unknown';
+                console.log(`🗺️ LocationNormalizer: "${title}" names ${named} in its title, but ${contradiction} — the title word is not the place, city left unknown`);
+                return true;
+            }
+        }
+
         if (barName && typeof this.core.findCuratedBarCityByDoor === 'function') {
             const door = this.core.findCuratedBarCityByDoor(barName, event.address);
             if (door && !door.ambiguousCities && door.city && door.city !== named) {
@@ -1875,6 +1895,35 @@ class LocationNormalizer extends BaseNormalizer {
         event._citySource = 'page-home';
         console.log(`🗺️ LocationNormalizer: "${title}" names ${named} in its venue name "${barName}", but without that word the name is the curated "${homeBar.name}" in ${home.city}, where ${share} are — the word is part of the bar's name, not its city; filed under ${home.city}`);
         return true;
+    }
+
+    // Why a city named by a title word cannot be this row's place, in
+    // words, or '' when the row's own fields do not contradict it. Reads
+    // only what the source stated: `_timezoneStated` + `timezone` (the
+    // row's own zone key) and `_statedLocality` (its own city key).
+    titleCityContradictsStatedPlace(event, namedCity) {
+        if (!event || !namedCity || !this.core || !this.core.cities) return '';
+        const cityConfig = this.core.cities[namedCity] || this.core.cities[this.foldDiacritics(namedCity)];
+        const Core = this.core.constructor;
+        const cityZone = cityConfig && typeof cityConfig.timezone === 'string' ? cityConfig.timezone : '';
+        const statedZone = event._timezoneStated === true && typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        if (cityZone && statedZone && cityZone !== statedZone && Core && typeof Core.zonedWallParts === 'function') {
+            const at = event.startDate || Date.now();
+            const here = Core.zonedWallParts(at, statedZone);
+            const there = Core.zonedWallParts(at, cityZone);
+            if (here && there && (here.day !== there.day || here.hour !== there.hour || here.minute !== there.minute)) {
+                return `the row states its own zone ${statedZone}, which keeps a different clock than ${namedCity}'s ${cityZone}`;
+            }
+        }
+        const locality = typeof event._statedLocality === 'string' ? event._statedLocality.trim() : '';
+        if (locality && locality.length >= 3 && this.matchCityInText(locality) !== namedCity) {
+            const foldedTitle = ` ${this.foldDiacritics(String(event.title || '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+            const foldedLocality = this.foldDiacritics(locality).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+            if (foldedLocality && foldedTitle.includes(` ${foldedLocality} `)) {
+                return `the row states its own locality "${locality}", which the title names too`;
+            }
+        }
+        return '';
     }
 
     // The curated bar of homeCity whose full name is this venue name with
