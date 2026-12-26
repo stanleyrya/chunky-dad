@@ -19562,6 +19562,47 @@ test('a page\'s own hyperlinks are evidence for URL-valued fields', () => {
   assert.equal(parser.hasUrlEvidence(context, 'https://sickening.events/e/some-other-party'), false, 'a link the page does not carry is still uncorroborated');
 });
 
+test('a feed row whose own header names another place is not filed at its venue slot', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const venue = { venue: 'Eagle Wilton Manors', address: '2209 Wilton Dr', city: 'Wilton Manors', state: 'FL', zip: '33305' };
+  const build = (row) => parser.buildEventFromJsonApiObject({ venue, ...row }, 'https://bar.example/wp-json/tribe/events/v1/events', null);
+  try {
+    const offSite = build({
+      title: 'LTBW &#8211; BEAR FAMILY COOK-OUT', start_date: '2027-03-24 12:00:00', end_date: '2027-03-24 14:00:00',
+      description: '<h2><strong>LTBW &#8211; BEAR FAMILY COOK-OUT</strong></h2>\n<h3>Grand Resort &#038; Spa</h3>\n<h6>12:00PM &#8211; 2:00PM</h6>\n<h3>Gather at the host hotel for a relaxed afternoon cookout.</h3>'
+    });
+    assert.equal(offSite.bar, 'Grand Resort & Spa');
+    assert.equal(offSite.address, '', 'the slot\'s street belonged to the slot\'s venue');
+    // The header naming the venue itself changes nothing.
+    const atHome = build({
+      title: 'LTBW – MEGAWOOF', start_date: '2027-03-26 21:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h2>LTBW – MEGAWOOF</h2><h3>Eagle Wilton Manors</h3><h6>9:00PM – 2:00AM</h6>'
+    });
+    assert.equal(atHome.bar, 'Eagle Wilton Manors');
+    assert.match(atHome.address, /2209 Wilton Dr/);
+    // No time line restating the row = no proof the middle line is a place.
+    const music = build({
+      title: 'HARNESS NIGHT', start_date: '2027-03-26 21:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>HARNESS NIGHT</h1><h2>Music By: Trevor Oldroyd</h2><h3>HAPPY HOUR ALL NIGHT</h3>'
+    });
+    assert.equal(music.bar, 'Eagle Wilton Manors');
+    const price = build({
+      title: 'JOCK STRAP NIGHT', start_date: '2027-03-26 19:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>JOCK STRAP NIGHT</h1><h3>$2.50</h3><h5>7:00PM – 2:00AM</h5>'
+    });
+    assert.equal(price.bar, 'Eagle Wilton Manors', 'a price between the title and the time is not a place');
+    const otherClock = build({
+      title: 'BEAR NIGHT', start_date: '2027-03-26 19:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>BEAR NIGHT</h1><h3>The Back Patio</h3><h5>9:00PM – 11:00PM</h5>'
+    });
+    assert.equal(otherClock.bar, 'Eagle Wilton Manors', 'a clock that is not the row\'s own proves nothing');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
 test('a price string is read as written: thousands, one currency, no dates or percentages', () => {
   const parser = createParser();
   const originalLog = console.log;

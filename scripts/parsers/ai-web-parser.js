@@ -18962,6 +18962,37 @@ class AiWebParser {
         }
     }
 
+    // The place a row's own text states in a WHAT / WHERE / WHEN header:
+    // the description's first three lines are the row's title, one short
+    // line, and a clock range that restates the row's own start and end.
+    // The third line is the proof — it is the row describing itself, field
+    // by field — and the line between a title and its time is the place.
+    // Anything else between them (a price, "Music By: …", a sentence) is
+    // not read: the middle line must be short, carry no price, colon,
+    // clock or link. Only wall-clock rows are read (the feed's own local
+    // time), so the comparison needs no zone. Empty string otherwise.
+    jsonApiStatedHeaderPlace(descriptionHtml, title, start, end, clean) {
+        const raw = String(descriptionHtml || '');
+        if (!raw || !start || !end || !start.date || !end.date) return '';
+        if (start.timezoneUnresolved !== true || end.timezoneUnresolved !== true) return '';
+        const tidy = typeof clean === 'function' ? clean : (value) => this.normalizeWhitespace(this.stripTags(String(value || '')));
+        const lines = raw.replace(/<\/(?:h[1-6]|p|div|li|tr)>|<br\s*\/?>/gi, '\n').split('\n')
+            .map(line => tidy(line)).filter(Boolean).slice(0, 3);
+        if (lines.length < 3) return '';
+        const key = (value) => String(value || '').toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, '');
+        if (!key(title) || key(lines[0]) !== key(title)) return '';
+        const range = lines[2].match(/^(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?$/i);
+        if (!range) return '';
+        const minutes = (hour, minute, meridiem) => ((Number(hour) % 12) + (/p/i.test(meridiem) ? 12 : 0)) * 60 + Number(minute || 0);
+        const wall = (date) => date.getUTCHours() * 60 + date.getUTCMinutes();
+        if (minutes(range[1], range[2], range[3]) !== wall(start.date) || minutes(range[4], range[5], range[6]) !== wall(end.date)) return '';
+        const place = lines[1];
+        if (place.length > 60 || key(place) === key(title)) return '';
+        if (/[$€£:@]|https?|www\.|\d\s?[ap]\.?m\b/i.test(place) || !/\p{L}{3,}/u.test(place)) return '';
+        if (/[.!?]$/.test(place) || place.split(/\s+/).length > 8) return '';
+        return place;
+    }
+
     // The amounts a PRICE STRING states, and the currency they are in.
     // Until 2026-12-26 every run of digits in the string was an amount and
     // a comma was always a decimal point, so The Bear Calendar's price
@@ -19945,6 +19976,27 @@ class AiWebParser {
             image,
             source: this.config.source
         };
+        // THE ROW'S OWN WORDS OUTRANK ITS VENUE SLOT. A venue's feed files
+        // every row under the venue itself, including the nights of a
+        // festival it hosts at other places (eaglebarwm.com, deck audit
+        // 2026-12-26: nine Lauderdale Bear Week rows carded at the Eagle
+        // while each row's text opened "LTBW – BEAR FAMILY COOK-OUT / Grand
+        // Resort & Spa / 12:00PM – 2:00PM"). See jsonApiStatedHeaderPlace
+        // for the shape that counts. The slot's street address belonged to
+        // the slot's venue, so it goes with it; the place is resolved by
+        // name like any other.
+        const headerPlace = this.jsonApiStatedHeaderPlace(descriptionSource, title, start, end, clean);
+        if (headerPlace && bar) {
+            const placeKey = (value) => String(value || '').toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, '');
+            const stated = placeKey(headerPlace);
+            const slot = placeKey(bar);
+            if (stated && slot && !stated.includes(slot) && !slot.includes(stated)) {
+                console.log(`🤖 AI Web: 📍 STATED PLACE: "${title}" — the row's own header names "${headerPlace}", its venue slot says "${bar}"; the stated place is kept and the slot's address dropped`);
+                event.bar = headerPlace;
+                event.address = '';
+                event._barFromStatedHeader = true;
+            }
+        }
         // The row named a day and no time (see namesDayOnly above).
         if (namesDayOnly) event._noTimeStated = true;
         // Surviving description chunks, for the feed-level repetition pass in
