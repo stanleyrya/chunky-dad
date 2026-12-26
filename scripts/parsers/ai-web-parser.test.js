@@ -7991,6 +7991,25 @@ test('an all-day feed row stays a day: local midnight in its own zone, never mid
   assert.equal(event.startDate.toISOString(), '2026-10-08T04:00:00.000Z', 'midnight in Toronto, not midnight UTC');
   assert.equal(event.endDate.toISOString(), '2026-10-13T03:59:59.000Z');
 
+  // The other way feeds write a day: its LOCAL midnight as a UTC instant
+  // beside the row's zone. East of Greenwich that instant falls on the
+  // previous UTC day, west of it the end falls on the next one.
+  const amsterdam = parser.buildEventFromJsonApiObject({
+    title: 'Amsterdam Bear Pride', start: '2027-06-16T22:00:00+00:00', end: '2027-06-20T21:59:59+00:00',
+    all_day: true, city: 'Amsterdam', country: 'Netherlands', tz: 'Europe/Amsterdam'
+  }, 'https://thebearcalendar.example/feed.json', FEED_CITY_CONFIG);
+  assert.equal(amsterdam.startDate.toISOString(), '2027-06-17T00:00:00.000Z', 'the 17th, as its own .ics says');
+  assert.equal(amsterdam.endDate.toISOString(), '2027-06-20T23:59:59.000Z');
+  parser.core.resolveWallClockDates(amsterdam);
+  assert.equal(amsterdam.startDate.toISOString(), '2027-06-16T22:00:00.000Z', 'the instant the feed stated');
+  assert.equal(amsterdam.endDate.toISOString(), '2027-06-20T21:59:59.000Z');
+  const cruise = parser.buildEventFromJsonApiObject({
+    title: 'Caribbean Cruise', start: '2027-02-14T05:00:00+00:00', end: '2027-02-22T04:59:59+00:00',
+    all_day: true, city: 'Fort Lauderdale', region: 'FL', country: 'United States', tz: 'America/New_York'
+  }, 'https://thebearcalendar.example/feed.json', FEED_CITY_CONFIG);
+  assert.equal(cruise.startDate.toISOString(), '2027-02-14T00:00:00.000Z');
+  assert.equal(cruise.endDate.toISOString(), '2027-02-21T23:59:59.000Z', 'ends the 21st, not a day late');
+
   // The flag is read wherever the row puts it, including inside a
   // when-container, and only a literal true counts.
   const nested = parser.buildEventFromJsonApiObject({

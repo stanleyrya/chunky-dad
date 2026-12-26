@@ -19635,7 +19635,31 @@ class AiWebParser {
         // wall-clock channel every offset-less value already uses: midnight
         // local through 23:59:59 local, never midnight UTC.
         if (start.date && this.jsonApiRowStatesAllDay(view)) {
-            const zone = start.timezone || '';
+            // WHICH day the instant names is read off the instant itself. A
+            // feed writes an all-day row one of two ways: the day's label at
+            // midnight UTC (above), or the day's LOCAL midnight as a UTC
+            // instant beside the row's own zone — The Bear Calendar since
+            // 2026-12: Amsterdam Bear Pride { start: "2027-06-16T22:00:00+00:00",
+            // tz: "Europe/Amsterdam" } is the 17th (its own .ics says
+            // DTSTART;VALUE=DATE:20270617), and read as a UTC label it was
+            // carded a day early while every American row ended a day late
+            // (deck audit 2026-12-26: 28 of 29 all-day cards). An instant
+            // that IS midnight in the zone the row states names that zone's
+            // day; anything else keeps the label reading.
+            const statedRowZone = (() => {
+                const value = firstValue(/^tz$|time_?zone/,
+                    (candidate) => typeof candidate === 'string' && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(candidate.trim()));
+                return value ? value.trim() : '';
+            })();
+            let zone = start.timezone || '';
+            if (!zone && statedRowZone && this.core && typeof this.core.getZonedWallParts === 'function') {
+                const wall = this.core.getZonedWallParts(start.date, statedRowZone);
+                const utcMidnight = start.date.getUTCHours() === 0 && start.date.getUTCMinutes() === 0;
+                if (wall && wall.hour === 0 && wall.minute === 0 && !utcMidnight) {
+                    zone = statedRowZone;
+                    console.log(`🤖 AI Web: 📅 ALL-DAY IN ITS ZONE: "${title}" — ${start.date.toISOString()} is midnight in ${statedRowZone}; the day is read there, not in UTC`);
+                }
+            }
             const startDay = this.jsonApiCalendarDayParts(start.date, zone);
             if (startDay) {
                 start.date = new Date(Date.UTC(startDay.year, startDay.month - 1, startDay.day, 0, 0, 0));
