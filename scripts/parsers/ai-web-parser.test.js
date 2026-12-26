@@ -21292,6 +21292,41 @@ test('expandElfsightSeriesEvent turns a repeating widget entry into dated nights
   assert.deepEqual(parser.expandElfsightSeriesEvent(single, {}, now), [single], 'a one-off passes through untouched');
 });
 
+test('a widget label that is nothing but a clock is the time, and a price label is the cover', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const row = (tags, extra = {}) => ({
+    name: 'STACHE', isAllDay: true, start: { date: '2027-01-29', time: '00:00' }, end: { date: '2027-01-29', time: '00:00' },
+    timeZone: 'America/Toronto', tags: tags.map(tagName => ({ tagName })), ...extra
+  });
+  try {
+    const night = parser.buildEventFromElfsightRow(row(['• • •', 'HOSTED BY: DAVID KRAFT', '9PM', '$10 BEFORE 10:30PM / $15 AFTER']), 'https://bar.example/');
+    assert.equal(night.startDate.toISOString(), '2027-01-30T02:00:00.000Z', '9 PM in Toronto');
+    assert.equal(night.endDate, null, 'no end stated is no end');
+    assert.equal(night._noTimeStated, undefined);
+    assert.equal(night.cover, '$10 BEFORE 10:30PM / $15 AFTER');
+    const ranged = parser.buildEventFromElfsightRow(row(['9PM – 2AM', 'NO COVER']), 'https://bar.example/');
+    assert.equal(ranged.startDate.toISOString(), '2027-01-30T02:00:00.000Z');
+    assert.equal(ranged.endDate.toISOString(), '2027-01-30T07:00:00.000Z', '2 AM the next morning');
+    assert.equal(ranged.cover, 'NO COVER');
+    assert.equal(parser.elfsightLabelCover(row(['9PM • $10 BEFORE 10PM / $15 AFTER 10PM'])), '$10 BEFORE 10PM / $15 AFTER 10PM', 'the door time in front is not the price');
+    assert.equal(parser.elfsightLabelCover(row(['CLOTHES-CHECK: $6'])), '', 'a named fee is not the cover');
+    assert.equal(parser.elfsightLabelCover(row(['COVER: $10'])), 'COVER: $10');
+    // Two different clocks say nothing; neither does a clock inside a sentence.
+    const two = parser.buildEventFromElfsightRow(row(['9PM', '11PM']), 'https://bar.example/');
+    assert.equal(two._noTimeStated, true);
+    const prose = parser.buildEventFromElfsightRow(row(['SHOW AT 9PM SHARP']), 'https://bar.example/');
+    assert.equal(prose._noTimeStated, true);
+    assert.equal(prose.cover, undefined);
+    // A weekend that carries a clock label stays a weekend.
+    const weekend = parser.buildEventFromElfsightRow(row(['9PM'], { end: { date: '2027-01-31', time: '00:00' } }), 'https://bar.example/');
+    assert.equal(weekend._noTimeStated, true);
+  } finally {
+    console.log = originalLog;
+  }
+});
+
 test('an all-day flag yields to a clock the entry\'s own text states — same-day entries only', () => {
   const parser = createParser();
   const typed = { name: 'POWER HOUSE', isAllDay: true, start: { date: '2026-10-02', time: '21:00' }, end: { date: '2026-10-02', time: '23:45' }, timeZone: 'America/Toronto', tags: [{ tagName: '9PM / $10 BEFORE 10:30PM / $15 AFTER' }] };

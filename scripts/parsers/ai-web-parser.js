@@ -11634,9 +11634,26 @@ class AiWebParser {
         // Same-day entries only: a multi-day weekend that mentions "9PM" is
         // naming one party inside it, not the weekend's own start.
         const spansDays = Boolean(end.date) && end.date !== start.date;
-        const isAllDay = flaggedAllDay && (spansDays || !this.elfsightTextStatesClock(row, start.time));
+        let isAllDay = flaggedAllDay && (spansDays || !this.elfsightTextStatesClock(row, start.time));
         if (flaggedAllDay && !isAllDay) {
             console.log(`🗓️ ELFSIGHT: "${String(row.name || '').trim()}" is flagged all-day but its own text states ${start.time} — read as a timed night`);
+        }
+        // A LABEL THAT IS NOTHING BUT A CLOCK IS THE TIME. The same venue
+        // leaves the time field at midnight on other entries and types the
+        // door time as a label of its own ("9PM" beside "HOSTED BY: …" and
+        // "$10 BEFORE 10:30PM / $15 AFTER" — STACHE, deck audit 2026-12-26:
+        // four nights carded as whole days with no time). One such label,
+        // on a same-day entry, is read; two different ones say nothing.
+        let labelEndStated = true;
+        if (isAllDay && !spansDays) {
+            const labelClock = this.elfsightLabelClock(row);
+            if (labelClock) {
+                console.log(`🗓️ ELFSIGHT: "${String(row.name || '').trim()}" is flagged all-day but one of its labels is the clock "${labelClock.label}" — read as a timed night at ${labelClock.start}`);
+                start.time = labelClock.start;
+                if (end && typeof end === 'object') end.time = labelClock.end || '';
+                labelEndStated = Boolean(labelClock.end);
+                isAllDay = false;
+            }
         }
         if (isAllDay) {
             start.time = '00:00';
@@ -11652,6 +11669,8 @@ class AiWebParser {
         if (endDate instanceof Date && endDate.getTime() < startDate.getTime()) {
             endDate = this.rollWallClockToNextDay(endDate, end.date || start.date, end.time || start.time || '00:00', timezone);
         }
+        // A label clock with no end states no end (one end contract).
+        if (!labelEndStated) endDate = null;
         const description = this.normalizeWhitespace(
             this.decodeEntitiesFully(this.stripTags(String(row.description || '')))
         );
@@ -11668,6 +11687,9 @@ class AiWebParser {
         // Flagged all-day by the widget, or carrying no start time at all:
         // the entry names a day (SharedCore.applyAllDayConvention).
         if (isAllDay || !start.time) event._noTimeStated = true;
+        // The widget has no price field, so a venue types it as a label.
+        const labelCover = this.elfsightLabelCover(row);
+        if (labelCover) event.cover = labelCover;
         const image = this.pickElfsightImage(row);
         if (image) event.image = image;
         const rrule = this.buildElfsightRecurrenceRule(row, startDate, timezone);
@@ -11752,6 +11774,60 @@ class AiWebParser {
             new RegExp(`(^|[^\\d:])0?${hour24}\\s*h\\s*${minute === '00' ? '(?:00)?' : minute}(?![\\da-z])`)
         ];
         return patterns.some(pattern => pattern.test(text));
+    }
+
+    // The entry's label texts (tags), trimmed.
+    elfsightLabels(row) {
+        const tags = row && Array.isArray(row.tags) ? row.tags : [];
+        return tags.map(tag => (tag && typeof tag === 'object' ? (tag.tagName || tag.name) : tag))
+            .filter(value => typeof value === 'string')
+            .map(value => this.normalizeWhitespace(value))
+            .filter(Boolean);
+    }
+
+    // The one label that is nothing but a clock ("9PM", "9:30 pm",
+    // "DOORS 9PM", "9PM – 2AM"): { label, start: "21:00", end: "02:00"|"" },
+    // or null when no label is one or two labels state different clocks.
+    elfsightLabelClock(row) {
+        const pattern = /^(?:doors?(?:\s+(?:at|open))?:?\s+)?(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?(?:\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?)?$/i;
+        const clock = (hour, minute, meridiem) => {
+            const h = Number(hour);
+            if (!(h >= 1 && h <= 12)) return '';
+            return `${String((h % 12) + (/p/i.test(meridiem) ? 12 : 0)).padStart(2, '0')}:${minute || '00'}`;
+        };
+        const found = new Map();
+        for (const label of this.elfsightLabels(row)) {
+            const match = label.match(pattern);
+            if (!match) continue;
+            const start = clock(match[1], match[2], match[3]);
+            if (!start) continue;
+            const end = match[4] ? clock(match[4], match[5], match[6]) : '';
+            found.set(`${start}|${end}`, { label, start, end });
+        }
+        return found.size === 1 ? [...found.values()][0] : null;
+    }
+
+    // The one label that states the price: it carries a currency amount
+    // ("$10 BEFORE 10:30PM / $15 AFTER") or is "FREE" / "NO COVER". Kept
+    // in the venue's own words; '' when none or several differ.
+    elfsightLabelCover(row) {
+        const found = new Set();
+        for (const rawLabel of this.elfsightLabels(row)) {
+            if (rawLabel.length > 60) continue;
+            // The door time typed in front of the price is not part of it.
+            const label = rawLabel.replace(/^\d{1,2}(?::\d{2})?\s?[ap]\.?m\.?\s*[•·|/–—-]\s*/i, '').trim();
+            if (/^(?:free(?: entry| admission)?|no cover)[!.]?$/i.test(label)) {
+                found.add(label);
+                continue;
+            }
+            if (!/[$€£]\s?\d/.test(label) || this.readStatedPriceAmounts(label).amounts.length === 0) continue;
+            // "CLOTHES-CHECK: $6" prices something else; only an entry word
+            // may name the amount.
+            const named = label.match(/^([^$€£\d]*\p{L}[^$€£\d]*):\s*[$€£]/u);
+            if (named && !/^(?:cover|door|doors|entry|admission|tickets?|tix)$/i.test(named[1].trim())) continue;
+            found.add(label);
+        }
+        return found.size === 1 ? [...found][0] : '';
     }
 
     pickElfsightImage(row) {
