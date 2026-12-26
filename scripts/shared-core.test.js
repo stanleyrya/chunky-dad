@@ -37482,3 +37482,25 @@ test('w1211d city: a city label the model read is not a place — the venue on i
   // The venue's name on somebody else's site is no venue-site fact.
   assert.deepEqual(core.readCityPlaceFacts({ title: 'x', bar: 'The Cuff Complex', city: 'nyc', website: 'https://thebearcalendar.example/e/1' }), []);
 });
+
+// A followed link that answers with a file is not a page (run
+// 20261225-155805: an avatar JPEG was read as page text). Feeds, data and
+// unlabelled answers are still read.
+test('nonDocumentContentType names files and leaves pages, feeds and unlabelled answers alone', () => {
+  const core = new SharedCore({}, { eventSchema: EventSchema });
+  const type = (value) => core.nonDocumentContentType({ headers: value === undefined ? {} : { 'Content-Type': value } });
+  assert.equal(type('image/jpeg'), 'image/jpeg');
+  assert.equal(type('application/javascript; charset=utf-8'), 'application/javascript');
+  assert.equal(type('text/css'), 'text/css');
+  assert.equal(type('font/woff2'), 'font/woff2');
+  assert.equal(type('video/mp4'), 'video/mp4');
+  assert.equal(type('text/html; charset=UTF-8'), '');
+  assert.equal(type('application/json'), '');
+  assert.equal(type('text/calendar'), '');
+  assert.equal(type('application/xml'), '');
+  assert.equal(type('text/plain'), '');
+  assert.equal(type(''), '');
+  assert.equal(type(undefined), '');
+  assert.equal(core.nonDocumentContentType(null), '');
+  assert.equal(core.nonDocumentContentType({ headers: { 'content-type': 'image/png' } }), 'image/png');
+});

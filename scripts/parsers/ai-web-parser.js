@@ -10476,12 +10476,25 @@ class AiWebParser {
                 const normalizedHint = this.stripTrackingParams(this.normalizeUrl(hintHref, sourceUrl));
                 if (normalizedHint) resourceHintUrls.add(this.getUrlDedupeKey(normalizedHint));
             }
+            // The same goes for what the page LOADS rather than links to:
+            // the src of its scripts, images and media, and its stylesheet
+            // and icon <link>s (see collectSubresourceUrls).
+            const subresourceUrls = new Set();
+            for (const resourceUrl of this.collectSubresourceUrls(html)) {
+                const normalizedResource = this.stripTrackingParams(this.normalizeUrl(resourceUrl, sourceUrl));
+                if (normalizedResource) subresourceUrls.add(this.getUrlDedupeKey(normalizedResource));
+            }
             for (const candidate of rawUrlCandidates) {
                 const candidateUrl = candidate.url || candidate;
-                if (resourceHintUrls.size > 0) {
+                if (resourceHintUrls.size > 0 || subresourceUrls.size > 0) {
                     const normalizedCandidate = this.stripTrackingParams(this.normalizeUrl(candidateUrl, sourceUrl));
-                    if (normalizedCandidate && resourceHintUrls.has(this.getUrlDedupeKey(normalizedCandidate))) {
+                    const candidateKey = normalizedCandidate ? this.getUrlDedupeKey(normalizedCandidate) : '';
+                    if (candidateKey && resourceHintUrls.has(candidateKey)) {
                         this.recordRejectedCandidate(discoveryStats, 'resource-hint-origin', candidateUrl, normalizedCandidate);
+                        continue;
+                    }
+                    if (candidateKey && subresourceUrls.has(candidateKey)) {
+                        this.recordRejectedCandidate(discoveryStats, 'page-subresource', candidateUrl, normalizedCandidate);
                         continue;
                     }
                 }
@@ -14788,6 +14801,10 @@ class AiWebParser {
         // collectResourceHintHrefs. The generic href scan below has no tag
         // context, so they are collected first and kept out of the pool.
         const resourceHintHrefs = this.collectResourceHintHrefs(html);
+        // Stylesheet, icon and manifest <link>s are files the page loads
+        // (see collectSubresourceUrls). An <a> to the same address is
+        // already in the pool from the anchor pass above the generic one.
+        const loadedHrefs = this.collectSubresourceUrls(html);
         const anchorRegex = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
         let match;
         while ((match = anchorRegex.exec(html)) !== null) {
@@ -14799,7 +14816,7 @@ class AiWebParser {
 
         const hrefRegex = /href\s*=\s*["']([^"']+)["']/gi;
         while ((match = hrefRegex.exec(html)) !== null) {
-            if (resourceHintHrefs.has(match[1])) continue;
+            if (resourceHintHrefs.has(match[1]) || loadedHrefs.has(match[1])) continue;
             candidates.push({ url: match[1], context: match[0] });
         }
         return candidates;
@@ -14855,6 +14872,52 @@ class AiWebParser {
             if (hrefMatch) hrefs.add(hrefMatch[1]);
         }
         return hrefs;
+    }
+
+    // The URLs a page LOADS as parts of itself — the src of <script>, <img>,
+    // <source>, <video>, <audio>, <track> and <embed> tags, every srcset
+    // entry, and the href of stylesheet / icon / manifest <link>s. A browser
+    // fetches these to draw the page; nobody navigates to them. The raw-HTML
+    // URL scan sees them as plain URLs, and run 20261225-155805 followed
+    // three from one contact page: an analytics script whose path carries no
+    // file extension at its end (timed out, run error), a comment avatar
+    // whose JPEG bytes went to the model as page text, and a tracking pixel.
+    // Read from the tag that names the role, so no host or path shape is
+    // listed. <iframe src> is deliberately NOT collected — an embedded
+    // widget can be the page's real event listing. <a href> is never here:
+    // a link the page offers to people stays a link.
+    collectSubresourceUrls(html) {
+        const urls = new Set();
+        if (!html || typeof html !== 'string') return urls;
+        const attr = (tag, name) => {
+            const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+            return match ? (match[1] || match[2] || match[3] || '').trim() : '';
+        };
+        const loadingTagRegex = /<(?:script|img|source|video|audio|track|embed)\b[^>]*>/gi;
+        let tagMatch;
+        while ((tagMatch = loadingTagRegex.exec(html)) !== null) {
+            const tag = tagMatch[0];
+            for (const name of ['src', 'data-src', 'poster']) {
+                const value = attr(tag, name);
+                if (value && !/^data:/i.test(value)) urls.add(value);
+            }
+            for (const name of ['srcset', 'data-srcset']) {
+                const value = attr(tag, name);
+                if (!value) continue;
+                for (const entry of value.split(',')) {
+                    const first = entry.trim().split(/\s+/)[0];
+                    if (first && !/^data:/i.test(first)) urls.add(first);
+                }
+            }
+        }
+        const linkTagRegex = /<link\b[^>]*>/gi;
+        while ((tagMatch = linkTagRegex.exec(html)) !== null) {
+            const rel = attr(tagMatch[0], 'rel');
+            if (!/(?:^|\s)(?:stylesheet|icon|apple-touch-icon|apple-touch-icon-precomposed|mask-icon|manifest)(?:\s|$)/i.test(rel)) continue;
+            const href = attr(tagMatch[0], 'href');
+            if (href) urls.add(href);
+        }
+        return urls;
     }
 
     // The page's <link rel="alternate" hreflang="…"> family: every entry
