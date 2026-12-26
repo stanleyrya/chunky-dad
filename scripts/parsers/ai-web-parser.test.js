@@ -16923,6 +16923,35 @@ test('buildEventFromJsonLdNode re-anchors an explicit offset that disagrees with
   assert.equal(event._startDateRawText, '2025-12-06T10:00:00-04:00');
 });
 
+test('an offset that disagrees with the zone is kept when the page prints the instant\'s local clock', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const cityConfig = { berlin: { timezone: 'Europe/Berlin', patterns: ['berlin'] }, toronto: { timezone: 'America/Toronto', patterns: ['toronto'] } };
+  const node = {
+    '@type': 'Event', name: 'GAMES NIGHT!',
+    startDate: '2026-12-26T16:00:00+00:00', endDate: '2026-12-26T22:59:00+00:00',
+    location: { '@type': 'Place', name: 'Segunda Casa Berlin', address: 'Eisenacher Str. 2, 10777 Berlin' }
+  };
+  const jsonLd = `<script type="application/ld+json">${JSON.stringify(node)}</script>`;
+  const build = (body) => parser.buildEventFromJsonLdNode(node, 'https://club.example/en/events/games-night', cityConfig, null,
+    `<html><head>${jsonLd}</head><body>${body}</body></html>`);
+  try {
+    // True UTC: the page prints 17:00, the instant's Berlin clock.
+    const printed = build('<p>When Saturday, December 26 17:00–23:59</p>');
+    assert.equal(printed.startDate.toISOString(), '2026-12-26T16:00:00.000Z');
+    assert.equal(printed.endDate.toISOString(), '2026-12-26T22:59:00.000Z');
+    assert.equal(build('<p>Saturday, December 26, 5 PM</p>').startDate.toISOString(), '2026-12-26T16:00:00.000Z', '12-hour print counts');
+    // The page prints the digits: they are the wall clock, re-anchored as before.
+    assert.equal(build('<p>Saturday, December 26 16:00</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+    // The page prints neither, or both: nothing is confirmed, re-anchored as before.
+    assert.equal(build('<p>Saturday, December 26</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+    assert.equal(build('<p>Doors 16:00, games from 17:00</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
 test('buildEventFromJsonLdNode trusts correct offsets and Z instants verbatim', () => {
   const parser = createParser();
   const cityConfig = { toronto: { timezone: 'America/Toronto', patterns: ['toronto'] } };

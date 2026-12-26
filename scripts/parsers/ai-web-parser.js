@@ -16438,7 +16438,21 @@ class AiWebParser {
         // wall clock and re-anchor it in the event timezone. 'Z' instants and
         // matching offsets are trusted verbatim; without a resolved timezone
         // nothing changes (fail open).
-        if (event.timezone) {
+        // …UNLESS THE PAGE PRINTS THE INSTANT. An offset that disagrees with
+        // the zone is not always wrong: a site may publish true UTC
+        // ("2026-12-26T16:00:00+00:00") and print the local time beside it
+        // ("Saturday, December 26 17:00–23:59" — bearhood.de, deck audit
+        // 2026-12-26: five Berlin events carded an hour early because the
+        // "16:00" digits were re-anchored as a Berlin wall clock). The page
+        // decides: when its visible text prints the clock the INSTANT has in
+        // the event's zone and never the offset's own digits, the offset is
+        // true and both dates are kept as stated.
+        const offsetConfirmedByPage = event.timezone
+            && this.pagePrintsInstantNotDigits(html, startDateRawText, event.startDate, event.timezone);
+        if (offsetConfirmedByPage) {
+            console.log(`🤖 AI Web: 🕒 TRUE OFFSET: "${event.title}" — JSON-LD startDate ${startDateRawText} disagrees with ${event.timezone}, but the page prints the instant's local clock (${offsetConfirmedByPage}) and not the offset's digits; kept as an instant`);
+        }
+        if (event.timezone && !offsetConfirmedByPage) {
             const startReanchor = this.reanchorMismatchedJsonLdOffset(startDateRawText, event.startDate, event.timezone);
             if (startReanchor) {
                 console.log(`🤖 AI Web: JSON-LD startDate offset ${startReanchor.claimedOffsetText} disagrees with ${event.timezone} (${startReanchor.zoneOffsetText} on that date) — kept wall clock ${startReanchor.wallClockText}: ${event.startDate.toISOString()} → ${startReanchor.date.toISOString()}`);
@@ -16510,6 +16524,39 @@ class AiWebParser {
             }
         }
         return Array.from(ends);
+    }
+
+    // Does the page's visible text settle what an offset-bearing datetime
+    // means? Returns the local clock text ("17:00") when the page prints
+    // the clock the INSTANT has in `timezone` and nowhere prints the clock
+    // the raw digits spell; '' otherwise (the digits are printed, neither
+    // is, both are the same clock, or anything fails to parse). Scripts
+    // and styles are not visible text — the JSON-LD itself spells the
+    // digits. Clocks are matched in 24-hour ("17:00", "17h00", "17.00")
+    // and 12-hour ("5 PM", "5:00pm") form.
+    pagePrintsInstantNotDigits(html, rawText, parsedDate, timezone) {
+        try {
+            const source = String(html || '');
+            const digits = String(rawText || '').trim().match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})(?::\d{2})?(?:\.\d+)?\s*[+-]\d{2}:?\d{2}$/);
+            if (!source || !digits || !timezone || !parsedDate || !this.core || typeof this.core.getZonedWallParts !== 'function') return '';
+            const local = this.core.getZonedWallParts(parsedDate, timezone);
+            if (!local) return '';
+            const stated = { hour: Number(digits[1]), minute: Number(digits[2]) };
+            if (stated.hour === local.hour && stated.minute === local.minute) return '';
+            const text = source.replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ');
+            const prints = ({ hour, minute }) => {
+                const mm = String(minute).padStart(2, '0');
+                const twentyFour = new RegExp(`(?<![\\d:.])${String(hour).padStart(2, '0')}[:.h]${mm}(?![\\d]|\\s?[ap]\\.?m)`, 'i');
+                const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+                const meridiem = hour < 12 ? 'a' : 'p';
+                const twelve = new RegExp(`(?<![\\d:.])0?${hour12}${minute === 0 ? `(?:[:.]00)?` : `[:.]${mm}`}\\s?${meridiem}\\.?m`, 'i');
+                return twentyFour.test(text) || twelve.test(text);
+            };
+            if (!prints(local) || prints(stated)) return '';
+            return `${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`;
+        } catch (_) {
+            return '';
+        }
     }
 
     // A raw ISO datetime whose explicit NUMERIC offset does not match
