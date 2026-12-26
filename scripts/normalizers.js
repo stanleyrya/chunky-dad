@@ -2492,9 +2492,19 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
     // asks a question no geocoder can answer precisely — whatever it returns
     // (even an exact-grade POI) is an arbitrary same-named candidate, never
     // proposal material. Street-specific = a house number OR a street-type word.
+    // …or a house number written AFTER the street's name, the order most of
+    // Europe and Latin America use ("Holbergs gate 19", "Lázaro Cárdenas
+    // 525", "Eisenacher Str. 2"). Read only from the street line — the first
+    // comma segment — so a postcode after a town is never a house number.
+    // Until 2026-12-26 such an address counted as vague and a map place
+    // found by the venue's name replaced it: norwaybears.com stated
+    // "Ophelia Bar, Holbergs gate 19" and four cards shipped "Sven Bruns
+    // gate, Oslo" (deck audit, run 20261226-094648).
     isStreetSpecificAddress(address) {
         const text = String(address || '');
-        return GEOCODE_HOUSE_NUMBER_RE.test(text) || GEOCODE_STREET_TYPE_WORD_RE.test(text);
+        if (GEOCODE_HOUSE_NUMBER_RE.test(text) || GEOCODE_STREET_TYPE_WORD_RE.test(text)) return true;
+        const streetLine = text.split(',')[0].trim();
+        return /\p{L}{3,}\.?\s+\d{1,4}\s?[a-z]?$/iu.test(streetLine);
     }
 
     // Usable geocode payload: a non-empty array (forward search) or an object

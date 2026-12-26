@@ -5382,3 +5382,16 @@ test('LocationNormalizer: a title word does not outrank the place the row itself
     title: 'Miami Bear Night', bar: 'The Den', address: 'Somewhere', startDate: new Date('2027-01-23T02:00:00Z'), timezone: 'America/Los_Angeles'
   }).city, 'miami');
 });
+
+test('OpenStreetMapNormalizer: a house number written after the street name is a street address', () => {
+  const normalizer = createOsmNormalizer();
+  for (const address of ['Holbergs gate 19', 'Holbergs gate 19, Oslo', 'Lázaro Cárdenas 525, Zona Romántica', 'Eisenacher Str. 2, 10777 Berlin', 'Osterhaus’ gate 3D, Oslo', 'Calle Bonaire 12, Sitges']) {
+    assert.equal(normalizer.isStreetSpecificAddress(address), true, address);
+  }
+  // Still vague: a place and nothing else; a postcode after a town is not a house number.
+  for (const address of ['Poconos, PA', 'LA NOGALERA, Torremolinos', 'Sven Bruns gate, Oslo', 'Berlin 10997', 'Wilton Manors, FL 33305', 'Oslo']) {
+    assert.equal(normalizer.isStreetSpecificAddress(address), false, address);
+  }
+  // The number-first order reads as before.
+  assert.equal(normalizer.isStreetSpecificAddress('2209 Wilton Dr'), true);
+});
