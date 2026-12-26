@@ -16965,6 +16965,35 @@ test('URL discovery never promotes resource-hint link origins to crawl candidate
   assert.ok(!urls.some(url => url.includes('stats.wp.com')), 'dns-prefetch origin never becomes a crawl page');
 });
 
+// What a page LOADS is not what it links to. Run 20261225-155805 followed
+// three such URLs from bearsevents.com's contact page: the analytics script
+// (its path ends in a build id, so no extension rule saw it; timed out, run
+// error), a commenter's avatar (JPEG bytes sent to the model as page text)
+// and nothing a person could click.
+test('URL discovery never promotes what the page loads (script, image, stylesheet) to crawl candidates', () => {
+  const parser = createParser();
+  const html = `<html><head>
+      <link rel="stylesheet" href="https://fonts.example-cdn.net/css2?family=Inter" />
+      <link rel="icon" href="https://www.bearsevents.com/favicon-build/abc123" />
+    </head><body>
+      <a href="https://www.bearsevents.com/event/bears-sunset-tea-dance/">Tea dance</a>
+      <a href="https://tickets.example.org/e/bears-sunset-tea-dance">Tickets</a>
+      <img alt="" src="https://secure.gravatar.com/avatar/080034d8067a45e5?s=96&d=mm&r=g"
+           srcset="https://secure.gravatar.com/avatar/080034d8067a45e5?s=192&d=mm&r=g 2x" />
+      <iframe src="https://widgets.example.org/calendar/bears-events"></iframe>
+      <script defer src='https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092'></script>
+    </body></html>`;
+  const urls = parser.extractAdditionalUrls(html, 'https://www.bearsevents.com/contact-us-2/', {});
+  assert.ok(urls.includes('https://www.bearsevents.com/event/bears-sunset-tea-dance/'), 'anchors keep flowing');
+  assert.ok(urls.some(url => url.includes('tickets.example.org')), 'an outbound link a person can click still flows');
+  assert.ok(!urls.some(url => url.includes('cloudflareinsights.com')), 'a script src is never a crawl page');
+  assert.ok(!urls.some(url => url.includes('gravatar.com')), 'an image src or srcset entry is never a crawl page');
+  assert.ok(!urls.some(url => url.includes('fonts.example-cdn.net')), 'a stylesheet link is never a crawl page');
+  assert.ok(!urls.some(url => url.includes('favicon-build')), 'an icon link is never a crawl page');
+  const loaded = parser.collectSubresourceUrls(html);
+  assert.ok(![...loaded].some(url => url.includes('widgets.example.org')), 'an iframe is left alone: it can be the listing itself');
+});
+
 // ===========================================================================
 // Flyer-vs-page time-conflict flag (report-only; proposed in #1681).
 // THE fixture is Playground Toronto (bearitmtl.com, run 20260814-195026): the

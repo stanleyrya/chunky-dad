@@ -14583,6 +14583,17 @@ Rules:
                 const fetchedHtmlData = shouldUseInlineInput
                     ? { html: '', url, statusCode: 200, headers: {}, input: parserConfig.input }
                     : await httpAdapter.fetchData(url);
+                // A followed link that answered with a picture, a script or a
+                // stylesheet is a file, not a page: its bytes are never read
+                // as page text (see nonDocumentContentType). The configured
+                // URL itself is left alone — its feeds have their own doors.
+                const fileType = currentDepth > 0 && !shouldUseInlineInput
+                    ? this.nonDocumentContentType(fetchedHtmlData)
+                    : '';
+                if (fileType) {
+                    await displayAdapter.logInfo(`SYSTEM: 🧱 NOT A PAGE: ${url} answered as ${fileType} — a file the page loads, not a page; not read`);
+                    continue;
+                }
                 // A page of the configured site one hop down: the window
                 // opens AFTER its own, robots-governed fetch — for its doors
                 // and its parse.
@@ -27842,6 +27853,25 @@ Rules:
     // literals then surfaced as an extracted field at confidence 100).
     // Path-SHAPE only — no vendor or host is named. Kept in sync with
     // ai-web-parser's copy in validateEventUrl (parsers are standalone).
+    // The media type of a response that cannot be a page: an image, audio,
+    // video or font, a script, a stylesheet or a wasm module. Returns '' for
+    // HTML, for feeds and data (JSON, XML, calendar, plain text — doors read
+    // those), and when the server named no type at all (fail open: an
+    // unlabelled answer is still parsed as before).
+    nonDocumentContentType(response) {
+        const headers = response && response.headers && typeof response.headers === 'object' ? response.headers : null;
+        if (!headers) return '';
+        let raw = '';
+        for (const key of Object.keys(headers)) {
+            if (String(key).toLowerCase() === 'content-type') { raw = String(headers[key] || ''); break; }
+        }
+        const type = raw.split(';')[0].trim().toLowerCase();
+        if (!type) return '';
+        if (/^(?:image|audio|video|font)\//.test(type)) return type;
+        if (/^(?:text|application)\/(?:javascript|x-javascript|ecmascript|css|wasm)$/.test(type)) return type;
+        return '';
+    }
+
     isScriptBundleUrl(url) {
         const match = String(url || '').match(/^https?:\/\/[^/?#]+([^?#]*)/i);
         const path = String(match ? match[1] : '').toLowerCase().replace(/\/+$/, '');
