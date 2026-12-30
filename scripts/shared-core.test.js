@@ -37504,3 +37504,51 @@ test('nonDocumentContentType names files and leaves pages, feeds and unlabelled 
   assert.equal(core.nonDocumentContentType(null), '');
   assert.equal(core.nonDocumentContentType({ headers: { 'content-type': 'image/png' } }), 'image/png');
 });
+
+// Run 20261226: two saved events of one festival Friday still carried the
+// festival's pass page as their ticket link (written by earlier runs), and a
+// third party's record wearing the same link was matched to the first of
+// them by the ticket-url rung — a rename, a new venue and a new link
+// proposed onto a boat cruise.
+test('analyzeEventAction: a ticket link two differently named saved events share that day is no identity — the incoming record matches neither by it', () => {
+  const core = new SharedCore({ pv: { timezone: 'America/Mexico_City', patterns: ['puerto vallarta'] } }, { eventSchema: EventSchema });
+  const saved = (identifier, title, start, bar, ticket) => ({
+    identifier, title,
+    startDate: new Date(start), endDate: new Date(new Date(start).getTime() + 45 * 60 * 1000),
+    location: '', url: '', isAllDay: false,
+    notes: [`bar: ${bar}`, `ticketUrl: ${ticket}`, 'website: https://festival.example/'].join('\n')
+  });
+  const cruise = saved('cal:cruise', 'BOOZE CRUISE', '2027-01-29T15:00:00.000Z', 'The Pier by Hotel Delfin', 'http://festival.example/tags/');
+  const foam = saved('cal:foam', 'MAD.BEAR FOAM POOL PARTY', '2027-01-29T18:00:00.000Z', 'Blue Chairs Resort', 'https://festival.example/tags/');
+  const incoming = () => ({
+    title: 'FURBALL @ BEEF DIP 2027', description: 'GEAR & JOCKSTRAP NIGHT',
+    startDate: new Date('2027-01-29T06:00:00.000Z'), endDate: new Date('2027-01-30T05:59:59.000Z'),
+    bar: 'CC Slaughters', address: 'Lázaro Cárdenas 254', city: 'pv', timezone: 'America/Mexico_City',
+    ticketUrl: 'https://festival.example/tags/', website: 'https://promoter.example'
+  });
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  let both;
+  let alone;
+  let copies;
+  try {
+    both = core.analyzeEventAction(incoming(), [cruise, foam]);
+    // One saved event carrying the link: the rung reads as before.
+    alone = core.analyzeEventAction(incoming(), [cruise]);
+    // Two saved copies of ONE event (similar names) sharing their own ticket
+    // page: the link still names one event.
+    copies = core.analyzeEventAction(incoming(), [cruise, { ...cruise, identifier: 'cal:cruise-2', title: 'Booze Cruise!' }]);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(both.action, 'new', 'matched to neither saved event');
+  assert.equal(lines.filter(line => line.includes('🎟️ SHARED TICKET')).length, 1, 'one line when the rule fires');
+  assert.match(lines.find(line => line.includes('🎟️ SHARED TICKET')), /"BOOZE CRUISE" and "MAD\.BEAR FOAM POOL PARTY"/);
+  assert.equal(alone.action, 'merge');
+  assert.equal(alone.reason, 'Same event identity (ticket-url)');
+  assert.equal(copies.action, 'merge');
+  assert.equal(copies.reason, 'Same event identity (ticket-url)');
+  assert.deepEqual([...core.getSharedSavedTicketLinks([cruise, foam]).keys()], ['festival.example/tags']);
+  assert.equal(core.getSharedSavedTicketLinks([cruise]).size, 0);
+});

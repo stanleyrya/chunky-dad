@@ -34126,8 +34126,29 @@ Rules:
         // Identity-based match: catches renamed events ("FURBALL" vs "DALLAS FREEDOM TEA")
         // and zero-duration or hour-shifted records that the interval-overlap check below
         // misses (a start==end range can never satisfy doDatesOverlap).
+        //
+        // A TICKET LINK TWO DIFFERENTLY NAMED SAVED EVENTS BOTH CARRY NAMES
+        // NEITHER. The batch fan-in rule (_ticketUrlFanIn) counts the
+        // records of THIS run; a pass link saved on the calendar by earlier
+        // runs is invisible to it. Run 20261226: the saved "BOOZE CRUISE"
+        // and "MAD.BEAR FOAM POOL PARTY" of one Friday both still carried
+        // the festival's pass page as their ticket link, a third party's
+        // record arrived wearing the same link, and the ticket-url rung
+        // handed it the first saved event it met — a rename, a new venue
+        // and a new link proposed onto a boat cruise. The saved calendar
+        // itself says the link is no identity: counted here over the saved
+        // events of this search window, and the ticket-url rung is
+        // switched off for that link (every other rung still runs).
+        const sharedSavedTicketLinks = this.getSharedSavedTicketLinks(existingEventsData);
+        const identityOptions = sharedSavedTicketLinks.size > 0 ? { sharedSavedTicketLinks } : {};
+        if (sharedSavedTicketLinks.size > 0) {
+            const ownTicket = this.buildIdentityComparisonShape(event).ticketUrl;
+            if (ownTicket && sharedSavedTicketLinks.has(ownTicket)) {
+                console.log(`🎟️ SHARED TICKET: "${event.title || 'event'}" carries ${ownTicket}, a ticket link ${sharedSavedTicketLinks.get(ownTicket).map(title => `"${title}"`).join(' and ')} already share on the calendar that day — a pass or listing page, not an event's identity; not matched by ticket link`);
+            }
+        }
         for (const existing of existingEventsData) {
-            const identitySignal = this.getSameEventIdentitySignal(event, existing);
+            const identitySignal = this.getSameEventIdentitySignal(event, existing, identityOptions);
             if (!identitySignal) continue;
             const recurringMergeDecision = this.resolveRecurringMergeCandidate(existingEventsData, existing);
             if (recurringMergeDecision) {
@@ -35088,6 +35109,7 @@ Rules:
         // site and its street address on the ticket site).
         if (incoming.ticketUrl && existing.ticketUrl && incoming.ticketUrl === existing.ticketUrl
             && !this.isFanInTicketUrl(newEvent, existingEvent, options)
+            && !(options.sharedSavedTicketLinks instanceof Map && options.sharedSavedTicketLinks.has(incoming.ticketUrl))
             && !(this.recordsShareSourcePage(newEvent, existingEvent)
                 && this.haveContradictingPlaceEvidence(incoming, existing, newEvent, existingEvent))) {
             return 'ticket-url';
@@ -35630,6 +35652,30 @@ Rules:
         const keyOf = (event) => this.getUrlDedupeKey(String((event && event._sourcePageUrl) || '').trim());
         const keyA = keyOf(eventA);
         return Boolean(keyA && keyA === keyOf(eventB));
+    }
+
+    // The ticket links (identity form) that two or more DIFFERENTLY NAMED
+    // saved events of one calendar search window carry, each with the
+    // titles that carry it. Two saved copies of one event (similar names)
+    // sharing their own ticket page are not counted: that link still names
+    // one event. Series occurrences share an identifier and a name.
+    getSharedSavedTicketLinks(savedEvents) {
+        const shared = new Map();
+        if (!Array.isArray(savedEvents) || savedEvents.length < 2) return shared;
+        const holders = new Map();
+        for (const saved of savedEvents) {
+            if (!saved || typeof saved !== 'object') continue;
+            const ticket = this.buildIdentityComparisonShape(saved).ticketUrl;
+            const title = String(saved.title || saved.name || '').trim();
+            if (!ticket || !title) continue;
+            if (!holders.has(ticket)) holders.set(ticket, []);
+            const titles = holders.get(ticket);
+            if (!titles.some(other => other === title || this.areTitlesSimilar(other, title))) titles.push(title);
+        }
+        for (const [ticket, titles] of holders) {
+            if (titles.length >= 2) shared.set(ticket, titles);
+        }
+        return shared;
     }
 
     // A ticket link that is a pass page: shared by 3+ records on 2+ nights of
