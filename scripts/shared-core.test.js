@@ -37504,3 +37504,53 @@ test('nonDocumentContentType names files and leaves pages, feeds and unlabelled 
   assert.equal(core.nonDocumentContentType(null), '');
   assert.equal(core.nonDocumentContentType({ headers: { 'content-type': 'image/png' } }), 'image/png');
 });
+
+// Deck audit 2026-12-26, "Bear Belly": an aggregator's row said 6:00 PM –
+// 10:30 PM (the same hours on every row of that party) and its ticket link,
+// the venue's own listing, said 10 PM – 4 AM. The crawl-out opened the page
+// and the ordinary merge kept the row's hours as the listing's own.
+test('crawl-out: the hours the event\'s own page states replace the aggregator row\'s; a page that names only the day changes nothing', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const own = 'https://party.example/bear-belly';
+  const dayOnly = 'https://party.example/day-only';
+  const noEnd = 'https://party.example/no-end';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Belly', startDate: at(18), endDate: at(22, 30), timezone: 'UTC', bar: 'The Den', ticketUrl: own, isBearEvent: true },
+      { title: 'Bear Picnic', startDate: at(13), endDate: at(17), timezone: 'UTC', bar: 'The Park', website: dayOnly, isBearEvent: true },
+      { title: 'Bear Late', startDate: at(19), endDate: at(21), timezone: 'UTC', bar: 'The Loft', website: noEnd, isBearEvent: true }
+    ] },
+    [own]: { events: [{ title: 'Bear Belly • The Bear Bash', startDate: at(22), endDate: at(4, 0, 1), timezone: 'UTC', bar: 'The Den', address: '12 Main St, Springfield' }] },
+    [dayOnly]: { events: [{ title: 'Bear Picnic', startDate: at(0), timezone: 'UTC', bar: 'The Park', address: '1 Park Rd, Springfield' }] },
+    [noEnd]: { events: [{ title: 'Bear Late', startDate: at(23), timezone: 'UTC', bar: 'The Loft', address: '3 Loft Ln, Springfield' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+  const ms = (value) => SharedCore.toEpochMillis(value);
+
+  const belly = byTitle('Bear Belly');
+  assert.equal(ms(belly.startDate), at(22).getTime(), 'the page\'s start');
+  assert.equal(ms(belly.endDate), at(4, 0, 1).getTime(), 'the page\'s end');
+  assert.equal(belly.address, '12 Main St, Springfield');
+  assert.ok(logs.some(line => line.includes('🧭🕘 CRAWL-OUT CLOCK: "Bear Belly"') && line.includes('22:00') && line.includes('18:00')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+
+  const picnic = byTitle('Bear Picnic');
+  assert.equal(ms(picnic.startDate), at(13).getTime(), 'a page that names only the day leaves the row\'s clock');
+  assert.equal(ms(picnic.endDate), at(17).getTime());
+
+  const late = byTitle('Bear Late');
+  assert.equal(ms(late.startDate), at(23).getTime(), 'the page\'s start');
+  assert.notEqual(ms(late.endDate), at(21).getTime(), 'the row\'s end belonged to the row\'s start');
+  assert.equal(logs.filter(line => line.includes('🧭🕘 CRAWL-OUT CLOCK')).length, 2);
+});

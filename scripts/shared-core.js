@@ -21674,6 +21674,29 @@ Rules:
         return firstParty.concat(aggregators);
     }
 
+    // Does the page a crawl-out opened state the CLOCK of the row's night?
+    // { statesEnd } when the page's record carries a start time of its own
+    // (not a day alone, not a midnight placeholder) within twelve hours of
+    // the row's start; null otherwise, and for every record whose date is
+    // not the page's statement about this night.
+    getCrawlOutPageClock(row, pageRecord, flags = {}) {
+        if (!row || !pageRecord || flags.standing || flags.umbrella || flags.computed) return null;
+        if (pageRecord._dateOrigin && pageRecord._dateOrigin.kind === 'rrule-fallback') return null;
+        if (pageRecord._noTimeStated === true || pageRecord._timezoneUnresolved) return null;
+        const pageStart = SharedCore.toEpochMillis(pageRecord.startDate);
+        const rowStart = SharedCore.toEpochMillis(row.startDate);
+        if (!Number.isFinite(pageStart) || !Number.isFinite(rowStart)) return null;
+        if (Math.abs(pageStart - rowStart) > 12 * 60 * 60 * 1000) return null;
+        const zone = pageRecord.timezone || row.timezone || this.getCityTimezone(pageRecord.city || row.city) || null;
+        if (!zone) return null;
+        const wall = this.getZonedWallParts(pageRecord.startDate, zone);
+        if (!wall || (wall.hour === 0 && wall.minute === 0)) return null;
+        const pageEnd = SharedCore.toEpochMillis(pageRecord.endDate);
+        const statesEnd = Number.isFinite(pageEnd) && pageEnd > pageStart
+            && pageRecord._endDateDefaulted !== true && pageRecord.endUnknown !== true && !pageRecord._endDateMissing;
+        return { statesEnd };
+    }
+
     // AN AGGREGATOR'S RECORD IS A POINTER: FOLLOW IT TO THE EVENT'S OWN PAGE.
     //
     // An aggregator's card is a summary. The Bear Calendar's feed gives a
@@ -21860,7 +21883,7 @@ Rules:
             return Number.isFinite(start) && Number.isFinite(end) && end - start > 36 * 60 * 60 * 1000;
         };
         const blank = (value) => value === null || value === undefined || value === '';
-        for (const { child: rawChild, parent, url, pageParties } of keptCollector) {
+        for (const { child: rawChild, parent, url, pageParties, standing } of keptCollector) {
             if (!list.includes(parent)) continue;
             const before = current.get(parent) || parent;
             // A row that spans several days is a programme's umbrella, and
@@ -21910,10 +21933,45 @@ Rules:
                     else delete merged[field];
                 }
             }
+            // The hours are the page's. The row is an aggregator's and the
+            // page is the event's own, reached through the row's own link:
+            // when the page states a clock for the row's night, the row's
+            // clock is a copy that went stale or a template (deck audit
+            // 2026-12-26: an aggregator's "6:00 PM - 10:30 PM", the same
+            // on every one of its rows for that party, stood on the card
+            // whose ticket link — the venue's own listing — said 10 PM to
+            // 4 AM; the ordinary merge had kept the row's hours as "the
+            // configured listing's own value"). Not for a standing page's
+            // cadence, a computed date, a programme item, or a page that
+            // names only the day; and only within the row's own night.
+            const pageClock = this.getCrawlOutPageClock(before, child, { standing, umbrella: umbrellaRow && oneNightRecord, computed: child !== rawChild });
+            let rowEndDropped = false;
+            if (pageClock) {
+                const ms = (value) => SharedCore.toEpochMillis(value);
+                const startMoved = ms(before.startDate) !== ms(child.startDate);
+                const endMoved = pageClock.statesEnd && ms(before.endDate) !== ms(child.endDate);
+                if (startMoved || endMoved) {
+                    const zone = child.timezone || before.timezone || this.getCityTimezone(before.city) || null;
+                    const clock = (value) => this.formatLocalClockTime(value, zone) || '?';
+                    const was = `${clock(before.startDate)}${blank(before.endDate) ? '' : `–${clock(before.endDate)}`}`;
+                    merged.startDate = child.startDate;
+                    if (pageClock.statesEnd) {
+                        merged.endDate = child.endDate;
+                        for (const stamp of ['_endDateDefaulted', 'endUnknown', '_endDateMissing']) delete merged[stamp];
+                    } else {
+                        // The row's end belonged to the row's start.
+                        delete merged.endDate;
+                        rowEndDropped = true;
+                    }
+                    if (child.timezone) merged.timezone = child.timezone;
+                    console.log(`🧭🕘 CRAWL-OUT CLOCK: "${before.title || 'event'}" ← ${url}: the event's own page states ${clock(child.startDate)}${pageClock.statesEnd ? `–${clock(child.endDate)}` : ' and no end'}; ${sourceName}'s row said ${was} — an aggregator's hours never stand over the page they point at`);
+                }
+            }
             for (const field of ['website', 'url']) {
                 if (!blank(before[field])) merged[field] = before[field];
             }
             for (const field of reportFields) {
+                if (field === 'endDate' && rowEndDropped) continue;
                 if (blank(merged[field]) && !blank(before[field])) merged[field] = before[field];
             }
             // The record names the town, its page the street: together they
