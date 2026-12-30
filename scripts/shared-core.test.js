@@ -11851,6 +11851,34 @@ test('parser merge: a place name from the priority source does not replace the c
   assert.equal(unknownBar.address, 'CAPITOL HILL, WA', 'with nothing to decide by, priority stands');
 });
 
+test('parser merge: a description that is only the title does not replace the other record\'s own words', async () => {
+  const core = createCore();
+  const priorities = { description: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const words = 'Goldilocks and her friends take over the camp for four days of pool, woods and dance floor.';
+  const page = { title: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', city: 'seattle', startDate: start, source: 'ai-web', description: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'Friends of Goldilocks (Bear Wknd)', city: 'seattle', startDate: start, source: 'elfsight', description: words, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.description, words);
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📝 TITLE ≠ DESCRIPTION: ')), 'the rule says so');
+  }
+  // A priority description with words of its own still wins as before.
+  const own = await core.mergeParsedEvents({ ...widget }, { ...page, description: 'Bear weekend at the camp.' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(own.description, 'Bear weekend at the camp.');
+});
+
 test('incident phase 2 (calendar flow): uncorroborated scraped bar never clobbers the calendar bar — stamped or legacy-unstamped', async () => {
   const core = createCore();
 

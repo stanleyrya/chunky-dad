@@ -24043,6 +24043,37 @@ Rules:
             const existingIndex = priorityConfig.priority.indexOf(existingSource);
             const newIndex = priorityConfig.priority.indexOf(newSource);
 
+            // A TITLE IS NOT A DESCRIPTION, WHOEVER SAYS IT. Same silent pick
+            // as the address rung below, same run and card: the home page's
+            // description of the weekend was its own name, "FRIENDS OF
+            // GOLDILOCKS (BEAR WKND)"; the widget row's was the paragraph the
+            // site wrote. When the priority side's description is nothing
+            // but a title either record carries and the other side says
+            // more, the other side's words stay.
+            if (fieldName === 'description' && (existingIndex === -1) !== (newIndex === -1)
+                && typeof existingValue === 'string' && typeof newValue === 'string'
+                && !isEmpty(existingValue) && !isEmpty(newValue)) {
+                const priorityIsExisting = existingIndex !== -1;
+                const priorityValue = priorityIsExisting ? existingValue : newValue;
+                const otherValue = priorityIsExisting ? newValue : existingValue;
+                const letters = (text) => this.foldDiacritics(String(text || '')).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+                const titleKeys = [existingEvent.title, newEvent.title].map(letters).filter(Boolean);
+                const priorityKey = letters(priorityValue);
+                if (priorityKey && titleKeys.includes(priorityKey) && !titleKeys.includes(letters(otherValue))
+                    && letters(otherValue).length > priorityKey.length) {
+                    mergedEvent[fieldName] = otherValue;
+                    console.log(`📝 TITLE ≠ DESCRIPTION: "${mergeEventTitle}" field=description — the ${priorityIsExisting ? existingSource : newSource} record's description is only the event's name; the ${priorityIsExisting ? newSource : existingSource} record's own words stay (${otherValue.length} chars)`);
+                    mergeDecisions.push({
+                        field: fieldName,
+                        existingValue: existingValue,
+                        newValue: newValue,
+                        chosenValue: otherValue,
+                        reason: 'a description that is only the title is not a description'
+                    });
+                    return;
+                }
+            }
+
             // A PLACE NAME IS NOT AN ADDRESS, WHOEVER SAYS IT. When only one
             // record's source is in the priority list, priority picks its
             // value without a word and the address ladder never runs (it is
