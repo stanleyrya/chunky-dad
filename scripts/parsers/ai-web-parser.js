@@ -1788,6 +1788,7 @@ class AiWebParser {
                     }
                 }
                 structuredEvents.forEach(event => this.rejectPlaceholderImageValues(event));
+                structuredEvents.forEach(event => this.stripUnrenderedTemplateTokens(event));
                 // Read the structured nodes' OWN artwork before anything
                 // judges it. Runs FIRST so the furniture rejection below and
                 // every later image decision argue from what the flyer says
@@ -22210,6 +22211,37 @@ class AiWebParser {
         return event;
     }
 
+    // A placeholder the site's own template failed to fill is not event
+    // text. Run of 2026-12-26: a venue's party blurbs read "…pounding beats
+    // $ifDJ{from $djName }that will get your blood pumping" and "🔥 $djLine
+    // 🦅" on four nights, in the page text and its structured data alike,
+    // and the cards showed them word for word.
+    //
+    // Only shapes that are code, never prose:
+    //   $name{…}      a conditional block — removed WITH its body, which is
+    //                 worded for a value that never arrived ("from $djName ")
+    //   $camelCase    a variable (a "$" then letters with an inner capital;
+    //                 "$20", "$TBA" and "$cash" are left alone)
+    //   ${name}  {{ name }}   the same, in the two usual bracket spellings
+    stripUnrenderedTemplateTokens(event) {
+        if (!event || typeof event !== 'object' || typeof event.description !== 'string') return event;
+        const original = event.description;
+        if (original.indexOf('$') < 0 && original.indexOf('{{') < 0) return event;
+        const found = [];
+        const note = (match) => { found.push(match); return ' '; };
+        let text = original
+            .replace(/\$[A-Za-z_][A-Za-z0-9_]*\{[^{}]*\}/g, note)
+            .replace(/\$\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}/g, note)
+            .replace(/\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\}/g, note)
+            .replace(/\$[a-z]+[A-Z][A-Za-z0-9]*/g, note);
+        if (found.length === 0) return event;
+        text = text.replace(/[ \t]{2,}/g, ' ').replace(/ +([.,;:!?])/g, '$1').trim();
+        console.log(`🧩 TEMPLATE TOKEN: "${event.title || ''}" — the description carried ${found.length} placeholder(s) the site's template never filled (${found.map(token => `"${token}"`).join(', ')}) — removed`);
+        if (text) event.description = text;
+        else delete event.description;
+        return event;
+    }
+
     /**
      * Deduplicate OCR results by stripped URL to prevent same image at different sizes
      * from being processed multiple times. Selects the largest image from each group.
@@ -31427,6 +31459,7 @@ TEXT:
         // before the og:image fill below, so an event whose only extracted
         // image was a 1x1 spacer can still adopt the page's real artwork.
         this.rejectPlaceholderImageValues(event);
+        this.stripUnrenderedTemplateTokens(event);
 
         // A picture that IS a picture can still be the wrong one. The vision
         // pass already classified every image it read; a logo/thumbnail/

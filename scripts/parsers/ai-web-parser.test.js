@@ -12509,6 +12509,32 @@ test('OCR prefers a full-size original over its own resized derivative, and neve
     [thumbnail, 'https://eaglela.com/wp-content/uploads/other-1-1.jpg']);
 });
 
+test('a placeholder the site template never filled is not description text', () => {
+  const parser = createParser();
+  const event = {
+    title: 'Gear Night',
+    description: "Put on your favorite gear and get ready to dance the night away to pounding beats $ifDJ{from $djName }that will get your blood pumping. Come see why this is the hottest night of the week! 🔥 $djLine 🦅 Lockers available for $5 🍻 No cover!"
+  };
+  const logs = captureLogs(() => parser.stripUnrenderedTemplateTokens(event));
+  assert.equal(event.description,
+    'Put on your favorite gear and get ready to dance the night away to pounding beats that will get your blood pumping. Come see why this is the hottest night of the week! 🔥 🦅 Lockers available for $5 🍻 No cover!');
+  assert.ok(logs.some(line => line.includes('🧩 TEMPLATE TOKEN') && line.includes('$djLine')), JSON.stringify(logs));
+
+  for (const description of ['Hi {{ first_name }}, doors at 9', 'Tonight: ${djName} on the decks']) {
+    const other = { title: 'x', description };
+    captureLogs(() => parser.stripUnrenderedTemplateTokens(other));
+    assert.ok(!/[{}]/.test(other.description), other.description);
+  }
+
+  // Prices and plain words after a dollar sign are prose.
+  for (const description of ['$20 at the door, $TBA for VIP', 'CA$H only. $cash bar. $5 lockers {limited}', 'Win $Hundreds in prizes']) {
+    const other = { title: 'x', description };
+    const quiet = captureLogs(() => parser.stripUnrenderedTemplateTokens(other));
+    assert.equal(other.description, description);
+    assert.equal(quiet.length, 0);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Body-line cap / segment-budget truncation (run 20260803).
 //
