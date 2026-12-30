@@ -7991,6 +7991,25 @@ test('an all-day feed row stays a day: local midnight in its own zone, never mid
   assert.equal(event.startDate.toISOString(), '2026-10-08T04:00:00.000Z', 'midnight in Toronto, not midnight UTC');
   assert.equal(event.endDate.toISOString(), '2026-10-13T03:59:59.000Z');
 
+  // The other way feeds write a day: its LOCAL midnight as a UTC instant
+  // beside the row's zone. East of Greenwich that instant falls on the
+  // previous UTC day, west of it the end falls on the next one.
+  const amsterdam = parser.buildEventFromJsonApiObject({
+    title: 'Amsterdam Bear Pride', start: '2027-06-16T22:00:00+00:00', end: '2027-06-20T21:59:59+00:00',
+    all_day: true, city: 'Amsterdam', country: 'Netherlands', tz: 'Europe/Amsterdam'
+  }, 'https://thebearcalendar.example/feed.json', FEED_CITY_CONFIG);
+  assert.equal(amsterdam.startDate.toISOString(), '2027-06-17T00:00:00.000Z', 'the 17th, as its own .ics says');
+  assert.equal(amsterdam.endDate.toISOString(), '2027-06-20T23:59:59.000Z');
+  parser.core.resolveWallClockDates(amsterdam);
+  assert.equal(amsterdam.startDate.toISOString(), '2027-06-16T22:00:00.000Z', 'the instant the feed stated');
+  assert.equal(amsterdam.endDate.toISOString(), '2027-06-20T21:59:59.000Z');
+  const cruise = parser.buildEventFromJsonApiObject({
+    title: 'Caribbean Cruise', start: '2027-02-14T05:00:00+00:00', end: '2027-02-22T04:59:59+00:00',
+    all_day: true, city: 'Fort Lauderdale', region: 'FL', country: 'United States', tz: 'America/New_York'
+  }, 'https://thebearcalendar.example/feed.json', FEED_CITY_CONFIG);
+  assert.equal(cruise.startDate.toISOString(), '2027-02-14T00:00:00.000Z');
+  assert.equal(cruise.endDate.toISOString(), '2027-02-21T23:59:59.000Z', 'ends the 21st, not a day late');
+
   // The flag is read wherever the row puts it, including inside a
   // when-container, and only a literal true counts.
   const nested = parser.buildEventFromJsonApiObject({
@@ -16904,6 +16923,35 @@ test('buildEventFromJsonLdNode re-anchors an explicit offset that disagrees with
   assert.equal(event._startDateRawText, '2025-12-06T10:00:00-04:00');
 });
 
+test('an offset that disagrees with the zone is kept when the page prints the instant\'s local clock', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const cityConfig = { berlin: { timezone: 'Europe/Berlin', patterns: ['berlin'] }, toronto: { timezone: 'America/Toronto', patterns: ['toronto'] } };
+  const node = {
+    '@type': 'Event', name: 'GAMES NIGHT!',
+    startDate: '2026-12-26T16:00:00+00:00', endDate: '2026-12-26T22:59:00+00:00',
+    location: { '@type': 'Place', name: 'Segunda Casa Berlin', address: 'Eisenacher Str. 2, 10777 Berlin' }
+  };
+  const jsonLd = `<script type="application/ld+json">${JSON.stringify(node)}</script>`;
+  const build = (body) => parser.buildEventFromJsonLdNode(node, 'https://club.example/en/events/games-night', cityConfig, null,
+    `<html><head>${jsonLd}</head><body>${body}</body></html>`);
+  try {
+    // True UTC: the page prints 17:00, the instant's Berlin clock.
+    const printed = build('<p>When Saturday, December 26 17:00–23:59</p>');
+    assert.equal(printed.startDate.toISOString(), '2026-12-26T16:00:00.000Z');
+    assert.equal(printed.endDate.toISOString(), '2026-12-26T22:59:00.000Z');
+    assert.equal(build('<p>Saturday, December 26, 5 PM</p>').startDate.toISOString(), '2026-12-26T16:00:00.000Z', '12-hour print counts');
+    // The page prints the digits: they are the wall clock, re-anchored as before.
+    assert.equal(build('<p>Saturday, December 26 16:00</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+    // The page prints neither, or both: nothing is confirmed, re-anchored as before.
+    assert.equal(build('<p>Saturday, December 26</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+    assert.equal(build('<p>Doors 16:00, games from 17:00</p>').startDate.toISOString(), '2026-12-26T15:00:00.000Z');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
 test('buildEventFromJsonLdNode trusts correct offsets and Z instants verbatim', () => {
   const parser = createParser();
   const cityConfig = { toronto: { timezone: 'America/Toronto', patterns: ['toronto'] } };
@@ -19543,6 +19591,97 @@ test('a page\'s own hyperlinks are evidence for URL-valued fields', () => {
   assert.equal(parser.hasUrlEvidence(context, 'https://sickening.events/e/some-other-party'), false, 'a link the page does not carry is still uncorroborated');
 });
 
+test('a feed row whose own header names another place is not filed at its venue slot', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const venue = { venue: 'Eagle Wilton Manors', address: '2209 Wilton Dr', city: 'Wilton Manors', state: 'FL', zip: '33305' };
+  const build = (row) => parser.buildEventFromJsonApiObject({ venue, ...row }, 'https://bar.example/wp-json/tribe/events/v1/events', null);
+  try {
+    const offSite = build({
+      title: 'LTBW &#8211; BEAR FAMILY COOK-OUT', start_date: '2027-03-24 12:00:00', end_date: '2027-03-24 14:00:00',
+      description: '<h2><strong>LTBW &#8211; BEAR FAMILY COOK-OUT</strong></h2>\n<h3>Grand Resort &#038; Spa</h3>\n<h6>12:00PM &#8211; 2:00PM</h6>\n<h3>Gather at the host hotel for a relaxed afternoon cookout.</h3>'
+    });
+    assert.equal(offSite.bar, 'Grand Resort & Spa');
+    assert.equal(offSite.address, '', 'the slot\'s street belonged to the slot\'s venue');
+    // The header naming the venue itself changes nothing.
+    const atHome = build({
+      title: 'LTBW – MEGAWOOF', start_date: '2027-03-26 21:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h2>LTBW – MEGAWOOF</h2><h3>Eagle Wilton Manors</h3><h6>9:00PM – 2:00AM</h6>'
+    });
+    assert.equal(atHome.bar, 'Eagle Wilton Manors');
+    assert.match(atHome.address, /2209 Wilton Dr/);
+    // No time line restating the row = no proof the middle line is a place.
+    const music = build({
+      title: 'HARNESS NIGHT', start_date: '2027-03-26 21:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>HARNESS NIGHT</h1><h2>Music By: Trevor Oldroyd</h2><h3>HAPPY HOUR ALL NIGHT</h3>'
+    });
+    assert.equal(music.bar, 'Eagle Wilton Manors');
+    const price = build({
+      title: 'JOCK STRAP NIGHT', start_date: '2027-03-26 19:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>JOCK STRAP NIGHT</h1><h3>$2.50</h3><h5>7:00PM – 2:00AM</h5>'
+    });
+    assert.equal(price.bar, 'Eagle Wilton Manors', 'a price between the title and the time is not a place');
+    const otherClock = build({
+      title: 'BEAR NIGHT', start_date: '2027-03-26 19:00:00', end_date: '2027-03-27 02:00:00',
+      description: '<h1>BEAR NIGHT</h1><h3>The Back Patio</h3><h5>9:00PM – 11:00PM</h5>'
+    });
+    assert.equal(otherClock.bar, 'Eagle Wilton Manors', 'a clock that is not the row\'s own proves nothing');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
+test('a price string is read as written: thousands, one currency, no dates or percentages', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const cover = (price, extra = {}) => parser.formatJsonApiPriceCover({ price, ...extra });
+  try {
+    assert.equal(cover('$1,400 (up to two people)'), '$1400', 'a comma before three digits groups thousands');
+    assert.equal(cover('$2,006–$7,886 per person'), '$2006-$7886');
+    assert.equal(cover('$30 USD / 500 MXN'), '$30', 'one price restated in pesos is not a range');
+    assert.equal(cover('$149 USD / 2,500 MXN through Nov 30, then $169 USD'), '$149-$169', 'the day of the month is not an amount');
+    assert.equal(cover('$30 USD / 500 MXN', { currency: 'MXN' }), '500 MXN', 'the row\'s own currency picks the side');
+    assert.equal(cover('10% discount on selected cabin categories'), '', 'a percentage is not a price');
+    assert.equal(cover('$10 BEFORE 10:30PM / $15 AFTER'), '$10-$15', 'a clock is not an amount');
+    assert.equal(cover('from 1214 € / 1424 $'), '1214 €');
+    // What already worked still does.
+    assert.equal(cover('A$29-59'), '29-59 AUD');
+    assert.equal(cover('29-59 AUD'), '29-59 AUD');
+    assert.equal(cover('$20 / $25 door'), '$20-$25');
+    assert.equal(cover('20 / 25 door'), '$20-$25');
+    assert.equal(cover('12,50 €'), '12.50 €');
+    assert.equal(cover('Free'), 'Free');
+  } finally {
+    console.log = originalLog;
+  }
+});
+
+test('an AggregateOffer with no tiers inside is priced beside the plain offers', () => {
+  const parser = createParser();
+  assert.equal(parser.formatJsonLdOffersCover([
+    { '@type': 'AggregateOffer', name: 'Weekend Pass', lowPrice: 60, highPrice: 140, priceCurrency: 'USD' },
+    { '@type': 'Offer', name: 'Pool Cabana', price: 800, priceCurrency: 'USD' },
+    { '@type': 'AggregateOffer', name: 'Pool Party', lowPrice: 25, highPrice: 50, priceCurrency: 'USD' }
+  ]), '$25-$800', 'never the add-on alone');
+  // An aggregate that wraps its tiers is still read through them.
+  assert.equal(parser.formatJsonLdOffersCover({
+    '@type': 'AggregateOffer', lowPrice: 5, highPrice: 99, priceCurrency: 'USD',
+    offers: [{ '@type': 'Offer', price: 20, priceCurrency: 'USD' }, { '@type': 'Offer', price: 25, priceCurrency: 'USD' }]
+  }), '$20-$25');
+});
+
+test('a venue name is not a price: "3 Dollar Bill" is not a $3 cover', () => {
+  const parser = createParser();
+  const html = '<html><body><h1>BEARRACUDA: Palm Springs</h1><p>Friday February 19, 2027</p><p>3 DOLLAR BILL / 2100 N. Canyon Drive, Palm Springs, CA</p><p>ADV TIX AT BEARRACUDA.COM</p></body></html>';
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['3 Dollar Bill'], { html }), true);
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['Hotel Zoso'], { html }), false, 'only a name that carries the number');
+  assert.equal(parser.coverAmountReadsAsVenueName('$10-$20', ['3 Dollar Bill'], { html }), false, 'only a bare single amount');
+  const priced = html.replace('ADV TIX AT BEARRACUDA.COM', 'Happy hour: $3 wells until 10');
+  assert.equal(parser.coverAmountReadsAsVenueName('$3', ['3 Dollar Bill'], { html: priced }), false, 'stated as money outside the name stands');
+});
+
 test('a prize is not a price: an amount the page states only as a prize is dropped from cover', () => {
   const parser = createParser();
   const html = '<html><body><p>Doors 9pm. Tickets $20 advance, $25 no costume.</p><p>For the first time, a silent costume contest with $500 IN CASH PRIZES.</p></body></html>';
@@ -21151,6 +21290,41 @@ test('expandElfsightSeriesEvent turns a repeating widget entry into dated nights
 
   const single = parser.buildEventFromElfsightRow({ name: 'TORN', start: { date: '2026-09-27', time: '17:00' }, end: { date: '2026-09-27', time: '21:00' }, timeZone: 'America/Toronto', repeatPeriod: 'noRepeat' }, 'https://bar.example/');
   assert.deepEqual(parser.expandElfsightSeriesEvent(single, {}, now), [single], 'a one-off passes through untouched');
+});
+
+test('a widget label that is nothing but a clock is the time, and a price label is the cover', () => {
+  const parser = createParser();
+  const originalLog = console.log;
+  console.log = () => {};
+  const row = (tags, extra = {}) => ({
+    name: 'STACHE', isAllDay: true, start: { date: '2027-01-29', time: '00:00' }, end: { date: '2027-01-29', time: '00:00' },
+    timeZone: 'America/Toronto', tags: tags.map(tagName => ({ tagName })), ...extra
+  });
+  try {
+    const night = parser.buildEventFromElfsightRow(row(['• • •', 'HOSTED BY: DAVID KRAFT', '9PM', '$10 BEFORE 10:30PM / $15 AFTER']), 'https://bar.example/');
+    assert.equal(night.startDate.toISOString(), '2027-01-30T02:00:00.000Z', '9 PM in Toronto');
+    assert.equal(night.endDate, null, 'no end stated is no end');
+    assert.equal(night._noTimeStated, undefined);
+    assert.equal(night.cover, '$10 BEFORE 10:30PM / $15 AFTER');
+    const ranged = parser.buildEventFromElfsightRow(row(['9PM – 2AM', 'NO COVER']), 'https://bar.example/');
+    assert.equal(ranged.startDate.toISOString(), '2027-01-30T02:00:00.000Z');
+    assert.equal(ranged.endDate.toISOString(), '2027-01-30T07:00:00.000Z', '2 AM the next morning');
+    assert.equal(ranged.cover, 'NO COVER');
+    assert.equal(parser.elfsightLabelCover(row(['9PM • $10 BEFORE 10PM / $15 AFTER 10PM'])), '$10 BEFORE 10PM / $15 AFTER 10PM', 'the door time in front is not the price');
+    assert.equal(parser.elfsightLabelCover(row(['CLOTHES-CHECK: $6'])), '', 'a named fee is not the cover');
+    assert.equal(parser.elfsightLabelCover(row(['COVER: $10'])), 'COVER: $10');
+    // Two different clocks say nothing; neither does a clock inside a sentence.
+    const two = parser.buildEventFromElfsightRow(row(['9PM', '11PM']), 'https://bar.example/');
+    assert.equal(two._noTimeStated, true);
+    const prose = parser.buildEventFromElfsightRow(row(['SHOW AT 9PM SHARP']), 'https://bar.example/');
+    assert.equal(prose._noTimeStated, true);
+    assert.equal(prose.cover, undefined);
+    // A weekend that carries a clock label stays a weekend.
+    const weekend = parser.buildEventFromElfsightRow(row(['9PM'], { end: { date: '2027-01-31', time: '00:00' } }), 'https://bar.example/');
+    assert.equal(weekend._noTimeStated, true);
+  } finally {
+    console.log = originalLog;
+  }
 });
 
 test('an all-day flag yields to a clock the entry\'s own text states — same-day entries only', () => {

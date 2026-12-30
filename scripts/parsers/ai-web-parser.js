@@ -11634,9 +11634,26 @@ class AiWebParser {
         // Same-day entries only: a multi-day weekend that mentions "9PM" is
         // naming one party inside it, not the weekend's own start.
         const spansDays = Boolean(end.date) && end.date !== start.date;
-        const isAllDay = flaggedAllDay && (spansDays || !this.elfsightTextStatesClock(row, start.time));
+        let isAllDay = flaggedAllDay && (spansDays || !this.elfsightTextStatesClock(row, start.time));
         if (flaggedAllDay && !isAllDay) {
             console.log(`🗓️ ELFSIGHT: "${String(row.name || '').trim()}" is flagged all-day but its own text states ${start.time} — read as a timed night`);
+        }
+        // A LABEL THAT IS NOTHING BUT A CLOCK IS THE TIME. The same venue
+        // leaves the time field at midnight on other entries and types the
+        // door time as a label of its own ("9PM" beside "HOSTED BY: …" and
+        // "$10 BEFORE 10:30PM / $15 AFTER" — STACHE, deck audit 2026-12-26:
+        // four nights carded as whole days with no time). One such label,
+        // on a same-day entry, is read; two different ones say nothing.
+        let labelEndStated = true;
+        if (isAllDay && !spansDays) {
+            const labelClock = this.elfsightLabelClock(row);
+            if (labelClock) {
+                console.log(`🗓️ ELFSIGHT: "${String(row.name || '').trim()}" is flagged all-day but one of its labels is the clock "${labelClock.label}" — read as a timed night at ${labelClock.start}`);
+                start.time = labelClock.start;
+                if (end && typeof end === 'object') end.time = labelClock.end || '';
+                labelEndStated = Boolean(labelClock.end);
+                isAllDay = false;
+            }
         }
         if (isAllDay) {
             start.time = '00:00';
@@ -11652,6 +11669,8 @@ class AiWebParser {
         if (endDate instanceof Date && endDate.getTime() < startDate.getTime()) {
             endDate = this.rollWallClockToNextDay(endDate, end.date || start.date, end.time || start.time || '00:00', timezone);
         }
+        // A label clock with no end states no end (one end contract).
+        if (!labelEndStated) endDate = null;
         const description = this.normalizeWhitespace(
             this.decodeEntitiesFully(this.stripTags(String(row.description || '')))
         );
@@ -11668,6 +11687,9 @@ class AiWebParser {
         // Flagged all-day by the widget, or carrying no start time at all:
         // the entry names a day (SharedCore.applyAllDayConvention).
         if (isAllDay || !start.time) event._noTimeStated = true;
+        // The widget has no price field, so a venue types it as a label.
+        const labelCover = this.elfsightLabelCover(row);
+        if (labelCover) event.cover = labelCover;
         const image = this.pickElfsightImage(row);
         if (image) event.image = image;
         const rrule = this.buildElfsightRecurrenceRule(row, startDate, timezone);
@@ -11752,6 +11774,60 @@ class AiWebParser {
             new RegExp(`(^|[^\\d:])0?${hour24}\\s*h\\s*${minute === '00' ? '(?:00)?' : minute}(?![\\da-z])`)
         ];
         return patterns.some(pattern => pattern.test(text));
+    }
+
+    // The entry's label texts (tags), trimmed.
+    elfsightLabels(row) {
+        const tags = row && Array.isArray(row.tags) ? row.tags : [];
+        return tags.map(tag => (tag && typeof tag === 'object' ? (tag.tagName || tag.name) : tag))
+            .filter(value => typeof value === 'string')
+            .map(value => this.normalizeWhitespace(value))
+            .filter(Boolean);
+    }
+
+    // The one label that is nothing but a clock ("9PM", "9:30 pm",
+    // "DOORS 9PM", "9PM – 2AM"): { label, start: "21:00", end: "02:00"|"" },
+    // or null when no label is one or two labels state different clocks.
+    elfsightLabelClock(row) {
+        const pattern = /^(?:doors?(?:\s+(?:at|open))?:?\s+)?(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?(?:\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?)?$/i;
+        const clock = (hour, minute, meridiem) => {
+            const h = Number(hour);
+            if (!(h >= 1 && h <= 12)) return '';
+            return `${String((h % 12) + (/p/i.test(meridiem) ? 12 : 0)).padStart(2, '0')}:${minute || '00'}`;
+        };
+        const found = new Map();
+        for (const label of this.elfsightLabels(row)) {
+            const match = label.match(pattern);
+            if (!match) continue;
+            const start = clock(match[1], match[2], match[3]);
+            if (!start) continue;
+            const end = match[4] ? clock(match[4], match[5], match[6]) : '';
+            found.set(`${start}|${end}`, { label, start, end });
+        }
+        return found.size === 1 ? [...found.values()][0] : null;
+    }
+
+    // The one label that states the price: it carries a currency amount
+    // ("$10 BEFORE 10:30PM / $15 AFTER") or is "FREE" / "NO COVER". Kept
+    // in the venue's own words; '' when none or several differ.
+    elfsightLabelCover(row) {
+        const found = new Set();
+        for (const rawLabel of this.elfsightLabels(row)) {
+            if (rawLabel.length > 60) continue;
+            // The door time typed in front of the price is not part of it.
+            const label = rawLabel.replace(/^\d{1,2}(?::\d{2})?\s?[ap]\.?m\.?\s*[•·|/–—-]\s*/i, '').trim();
+            if (/^(?:free(?: entry| admission)?|no cover)[!.]?$/i.test(label)) {
+                found.add(label);
+                continue;
+            }
+            if (!/[$€£]\s?\d/.test(label) || this.readStatedPriceAmounts(label).amounts.length === 0) continue;
+            // "CLOTHES-CHECK: $6" prices something else; only an entry word
+            // may name the amount.
+            const named = label.match(/^([^$€£\d]*\p{L}[^$€£\d]*):\s*[$€£]/u);
+            if (named && !/^(?:cover|door|doors|entry|admission|tickets?|tix)$/i.test(named[1].trim())) continue;
+            found.add(label);
+        }
+        return found.size === 1 ? [...found][0] : '';
     }
 
     pickElfsightImage(row) {
@@ -16438,7 +16514,21 @@ class AiWebParser {
         // wall clock and re-anchor it in the event timezone. 'Z' instants and
         // matching offsets are trusted verbatim; without a resolved timezone
         // nothing changes (fail open).
-        if (event.timezone) {
+        // …UNLESS THE PAGE PRINTS THE INSTANT. An offset that disagrees with
+        // the zone is not always wrong: a site may publish true UTC
+        // ("2026-12-26T16:00:00+00:00") and print the local time beside it
+        // ("Saturday, December 26 17:00–23:59" — bearhood.de, deck audit
+        // 2026-12-26: five Berlin events carded an hour early because the
+        // "16:00" digits were re-anchored as a Berlin wall clock). The page
+        // decides: when its visible text prints the clock the INSTANT has in
+        // the event's zone and never the offset's own digits, the offset is
+        // true and both dates are kept as stated.
+        const offsetConfirmedByPage = event.timezone
+            && this.pagePrintsInstantNotDigits(html, startDateRawText, event.startDate, event.timezone);
+        if (offsetConfirmedByPage) {
+            console.log(`🤖 AI Web: 🕒 TRUE OFFSET: "${event.title}" — JSON-LD startDate ${startDateRawText} disagrees with ${event.timezone}, but the page prints the instant's local clock (${offsetConfirmedByPage}) and not the offset's digits; kept as an instant`);
+        }
+        if (event.timezone && !offsetConfirmedByPage) {
             const startReanchor = this.reanchorMismatchedJsonLdOffset(startDateRawText, event.startDate, event.timezone);
             if (startReanchor) {
                 console.log(`🤖 AI Web: JSON-LD startDate offset ${startReanchor.claimedOffsetText} disagrees with ${event.timezone} (${startReanchor.zoneOffsetText} on that date) — kept wall clock ${startReanchor.wallClockText}: ${event.startDate.toISOString()} → ${startReanchor.date.toISOString()}`);
@@ -16510,6 +16600,39 @@ class AiWebParser {
             }
         }
         return Array.from(ends);
+    }
+
+    // Does the page's visible text settle what an offset-bearing datetime
+    // means? Returns the local clock text ("17:00") when the page prints
+    // the clock the INSTANT has in `timezone` and nowhere prints the clock
+    // the raw digits spell; '' otherwise (the digits are printed, neither
+    // is, both are the same clock, or anything fails to parse). Scripts
+    // and styles are not visible text — the JSON-LD itself spells the
+    // digits. Clocks are matched in 24-hour ("17:00", "17h00", "17.00")
+    // and 12-hour ("5 PM", "5:00pm") form.
+    pagePrintsInstantNotDigits(html, rawText, parsedDate, timezone) {
+        try {
+            const source = String(html || '');
+            const digits = String(rawText || '').trim().match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})(?::\d{2})?(?:\.\d+)?\s*[+-]\d{2}:?\d{2}$/);
+            if (!source || !digits || !timezone || !parsedDate || !this.core || typeof this.core.getZonedWallParts !== 'function') return '';
+            const local = this.core.getZonedWallParts(parsedDate, timezone);
+            if (!local) return '';
+            const stated = { hour: Number(digits[1]), minute: Number(digits[2]) };
+            if (stated.hour === local.hour && stated.minute === local.minute) return '';
+            const text = source.replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ');
+            const prints = ({ hour, minute }) => {
+                const mm = String(minute).padStart(2, '0');
+                const twentyFour = new RegExp(`(?<![\\d:.])${String(hour).padStart(2, '0')}[:.h]${mm}(?![\\d]|\\s?[ap]\\.?m)`, 'i');
+                const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+                const meridiem = hour < 12 ? 'a' : 'p';
+                const twelve = new RegExp(`(?<![\\d:.])0?${hour12}${minute === 0 ? `(?:[:.]00)?` : `[:.]${mm}`}\\s?${meridiem}\\.?m`, 'i');
+                return twentyFour.test(text) || twelve.test(text);
+            };
+            if (!prints(local) || prints(stated)) return '';
+            return `${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`;
+        } catch (_) {
+            return '';
+        }
     }
 
     // A raw ISO datetime whose explicit NUMERIC offset does not match
@@ -16823,6 +16946,20 @@ class AiWebParser {
                     soldOut: /soldout/i.test(String(offer.availability || ''))
                 }))
                 .filter(entry => entry.amount !== null);
+            // AN AGGREGATE WITH NO TIERS INSIDE IS AN OFFER TOO. A listing
+            // may state some tickets as plain offers and others as
+            // AggregateOffers carrying only lowPrice/highPrice (sickening.events
+            // Bear Jamboree 2027: "Weekend Pass" 60-140 and three pool
+            // parties 25-50 as aggregates, three $800 cabanas as offers).
+            // Reading aggregates only when no plain offer was priced carded
+            // the weekend as "$800" (deck audit 2026-12-26).
+            for (const aggregate of aggregateOffers) {
+                if (aggregate.offers) continue;
+                const soldOut = /soldout/i.test(String(aggregate.availability || ''));
+                for (const amount of [parsePrice(aggregate.lowPrice), parsePrice(aggregate.highPrice)]) {
+                    if (amount !== null) priced.push({ amount, currency: aggregate.priceCurrency, soldOut });
+                }
+            }
             let selected = priced.filter(entry => !entry.soldOut);
             if (selected.length === 0) selected = priced;
             if (selected.length === 0) {
@@ -18840,6 +18977,8 @@ class AiWebParser {
             let currency = '';
             let statedFree = false;
             let statedText = '';
+            let keyCurrency = '';
+            const priceStrings = [];
             // `pricing` is a price key too (whereto.party rows: "A$29-59",
             // "From 30 AUD", "Free before midnight / 5 AUD online").
             const priceKeyPattern = /(^|_)(price|prices|pricing|cost|costs)(_|$)/;
@@ -18868,8 +19007,9 @@ class AiWebParser {
                     // currency_symbol "$" before currency_code "CAD").
                     if (/(^|_)currency(_|$)/.test(normalizedKey)
                         && typeof value === 'string' && /^[A-Za-z]{3}$|^[$€£¥]$/.test(value.trim())
-                        && (!currency || (/^[$€£¥]$/.test(currency) && /^[A-Za-z]{3}$/.test(value.trim())))) {
+                        && (!keyCurrency || (/^[$€£¥]$/.test(currency) && /^[A-Za-z]{3}$/.test(value.trim())))) {
                         currency = value.trim().toUpperCase();
+                        keyCurrency = currency;
                         continue;
                     }
                     if (!priceKeyPattern.test(normalizedKey)) continue;
@@ -18909,12 +19049,10 @@ class AiWebParser {
                                 statedText = phrase;
                             }
                         }
-                        for (const found of decoded.match(/\d+(?:[.,]\d{1,2})?/g) || []) {
-                            const parsedAmount = Number(found.replace(',', '.'));
-                            if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
-                                (unavailable ? unavailableAmounts : amounts).push(parsedAmount);
-                            }
-                        }
+                        // Read once the whole row has been walked, so a
+                        // currency KEY listed after the price still picks
+                        // the side of a two-currency string.
+                        priceStrings.push({ decoded, unavailable });
                         continue;
                     }
                     const amount = Number(String(value === null || value === undefined ? '' : value).trim());
@@ -18924,6 +19062,15 @@ class AiWebParser {
                 }
             };
             visit(obj, 0);
+            let statedCurrency = '';
+            for (const { decoded, unavailable } of priceStrings) {
+                const stated = this.readStatedPriceAmounts(decoded, keyCurrency);
+                if (!statedCurrency && stated.currency) statedCurrency = stated.currency;
+                for (const parsedAmount of stated.amounts) {
+                    (unavailable ? unavailableAmounts : amounts).push(parsedAmount);
+                }
+            }
+            if (!keyCurrency && statedCurrency) currency = statedCurrency;
             // Buyable tiers define the cover; with none left, every stated
             // price backs it (same fallback as formatJsonLdOffersCover).
             const selected = amounts.length > 0 ? amounts : unavailableAmounts;
@@ -18936,6 +19083,110 @@ class AiWebParser {
             console.warn(`🤖 AI Web: JSON API price→cover mapping failed: ${error && error.message ? error.message : error}`);
             return '';
         }
+    }
+
+    // The place a row's own text states in a WHAT / WHERE / WHEN header:
+    // the description's first three lines are the row's title, one short
+    // line, and a clock range that restates the row's own start and end.
+    // The third line is the proof — it is the row describing itself, field
+    // by field — and the line between a title and its time is the place.
+    // Anything else between them (a price, "Music By: …", a sentence) is
+    // not read: the middle line must be short, carry no price, colon,
+    // clock or link. Only wall-clock rows are read (the feed's own local
+    // time), so the comparison needs no zone. Empty string otherwise.
+    jsonApiStatedHeaderPlace(descriptionHtml, title, start, end, clean) {
+        const raw = String(descriptionHtml || '');
+        if (!raw || !start || !end || !start.date || !end.date) return '';
+        if (start.timezoneUnresolved !== true || end.timezoneUnresolved !== true) return '';
+        const tidy = typeof clean === 'function' ? clean : (value) => this.normalizeWhitespace(this.stripTags(String(value || '')));
+        const lines = raw.replace(/<\/(?:h[1-6]|p|div|li|tr)>|<br\s*\/?>/gi, '\n').split('\n')
+            .map(line => tidy(line)).filter(Boolean).slice(0, 3);
+        if (lines.length < 3) return '';
+        const key = (value) => String(value || '').toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, '');
+        if (!key(title) || key(lines[0]) !== key(title)) return '';
+        const range = lines[2].match(/^(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?$/i);
+        if (!range) return '';
+        const minutes = (hour, minute, meridiem) => ((Number(hour) % 12) + (/p/i.test(meridiem) ? 12 : 0)) * 60 + Number(minute || 0);
+        const wall = (date) => date.getUTCHours() * 60 + date.getUTCMinutes();
+        if (minutes(range[1], range[2], range[3]) !== wall(start.date) || minutes(range[4], range[5], range[6]) !== wall(end.date)) return '';
+        const place = lines[1];
+        if (place.length > 60 || key(place) === key(title)) return '';
+        if (/[$€£:@]|https?|www\.|\d\s?[ap]\.?m\b/i.test(place) || !/\p{L}{3,}/u.test(place)) return '';
+        if (/[.!?]$/.test(place) || place.split(/\s+/).length > 8) return '';
+        return place;
+    }
+
+    // The amounts a PRICE STRING states, and the currency they are in.
+    // Until 2026-12-26 every run of digits in the string was an amount and
+    // a comma was always a decimal point, so The Bear Calendar's price
+    // texts carded as nonsense (deck audit, run 20261226-094648):
+    //   "$1,400 (up to two people)"            -> "$1.40"
+    //   "$2,006–$7,886 per person"             -> "$2-$7.88"
+    //   "$30 USD / 500 MXN"                    -> "$30-$500"
+    //   "$149 USD / 2,500 MXN through Nov 30, then $169 USD" -> "$2.50-$169"
+    //   "10% discount on selected cabin categories"          -> "$10"
+    // Read as written instead:
+    //   - a separator followed by exactly three digits groups thousands;
+    //     followed by one or two it is the decimal point ("12,50 €");
+    //   - a percentage, a clock ("10:30PM") is never an amount;
+    //   - when the string marks ANY amount with a currency, only marked
+    //     amounts (and the other end of a marked range, "A$29-59") count —
+    //     a bare number beside them is a date or a headcount;
+    //   - one price restated in a second currency is not a range: the
+    //     amounts of one currency are kept — the row's own when it names
+    //     one, else the first the string states.
+    // A string that marks nothing ("25.00 – 35.00", "20 / 25 door") keeps
+    // every amount, as before.
+    readStatedPriceAmounts(text, preferredCurrency = '') {
+        const source = String(text || '');
+        const codes = 'AUD|USD|EUR|GBP|CAD|NZD|MXN|JPY|CHF|SEK|NOK|DKK|PLN|CZK|HUF|BRL|ARS|THB|SGD|HKD|TWD|KRW|PHP|IDR|INR|ZAR|ILS|TRY|COP|CLP|PEN|MYR|VND';
+        const prefixCodes = { 'US$': 'USD', 'A$': 'AUD', 'AU$': 'AUD', 'C$': 'CAD', 'CA$': 'CAD', 'NZ$': 'NZD', 'HK$': 'HKD', 'S$': 'SGD', 'MX$': 'MXN' };
+        const pattern = new RegExp(
+            `(US\\$|AU\\$|A\\$|CA\\$|C\\$|NZ\\$|HK\\$|MX\\$|S\\$|[$€£¥])?\\s?`
+            + `(\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d{1,2})?(?!\\d)|\\d+(?:[.,]\\d{1,2})?(?!\\d))`
+            + `(\\s?%)?(?:\\s?(${codes})\\b|\\s?([€£¥]))?`, 'g');
+        const tokens = [];
+        let match;
+        while ((match = pattern.exec(source)) !== null) {
+            const [whole, prefix, digits, percent, code, trailingSymbol] = match;
+            const numberStart = match.index + whole.indexOf(digits);
+            const numberEnd = numberStart + digits.length;
+            const before = source.slice(Math.max(0, numberStart - 2), numberStart);
+            const after = source.slice(numberEnd, numberEnd + 4);
+            const isClock = /\d:$/.test(before) || /^:\d/.test(after) || /^\s?[ap]\.?m\b/i.test(after);
+            let amount;
+            if (/^\d{1,3}(?:[.,]\d{3})+/.test(digits)) {
+                const grouped = digits.match(/^(\d{1,3}(?:[.,]\d{3})+)(?:[.,](\d{1,2}))?$/);
+                amount = Number(grouped[1].replace(/[.,]/g, '') + (grouped[2] ? `.${grouped[2]}` : ''));
+            } else {
+                amount = Number(digits.replace(',', '.'));
+            }
+            const currency = code ? code.toUpperCase() : (prefix ? (prefixCodes[prefix] || prefix) : (trailingSymbol || ''));
+            tokens.push({ amount, currency, start: match.index, numberStart, end: match.index + whole.length, skip: Boolean(percent) || isClock });
+        }
+        // The other end of a marked range shares its mark.
+        const joinsRange = (left, right) => /^\s*(?:[-–—]|to)\s*$/i.test(source.slice(left.end, right.start));
+        for (let i = 0; i < tokens.length; i++) {
+            if (tokens[i].currency || tokens[i].skip) continue;
+            const previous = tokens[i - 1];
+            const next = tokens[i + 1];
+            if (previous && previous.currency && !previous.skip && joinsRange(previous, tokens[i])) tokens[i].currency = previous.currency;
+            else if (next && next.currency && !next.skip && joinsRange(tokens[i], next)) tokens[i].currency = next.currency;
+        }
+        let counted = tokens.filter(token => !token.skip && Number.isFinite(token.amount) && token.amount > 0);
+        if (counted.some(token => token.currency)) counted = counted.filter(token => token.currency);
+        // A bare "$" beside "$30 USD" is the same dollar.
+        const dollarCode = (counted.find(token => /^(USD|CAD|AUD|NZD|HKD|SGD|MXN)$/.test(token.currency)) || {}).currency || '';
+        const keyOf = (token) => (token.currency === '$' && dollarCode ? dollarCode : token.currency);
+        const keys = [...new Set(counted.map(keyOf))];
+        let chosen = keys[0] || '';
+        if (keys.length > 1) {
+            const preferred = String(preferredCurrency || '').trim().toUpperCase();
+            if (preferred && keys.includes(preferred)) chosen = preferred;
+            console.log(`🤖 AI Web: 💱 ONE PRICE, TWO CURRENCIES: "${source.slice(0, 80)}" states ${keys.join(' and ')} — kept the ${chosen} amounts, not a range across both`);
+            counted = counted.filter(token => keyOf(token) === chosen);
+        }
+        return { amounts: counted.map(token => token.amount), currency: chosen };
     }
 
     // Is this JSON-API object a ticket tier nobody can buy any more? Pure
@@ -19031,6 +19282,34 @@ class AiWebParser {
             }
         }
         return mentions > 0 && prizeOnly === mentions;
+    }
+
+    // Does the page state this cover amount only inside the venue's own
+    // name? Applies to a bare single amount ("$3") and a venue name that
+    // carries that number ("3 Dollar Bill", "The $5 Room"). With every
+    // mention of the name taken out of the page text, the amount must still
+    // be stated as money — a currency sign before it or a currency word
+    // after it — for the cover to stand.
+    coverAmountReadsAsVenueName(cover, names, htmlData) {
+        const html = htmlData && typeof htmlData.html === 'string' ? htmlData.html : '';
+        const single = String(cover || '').trim().match(/^[$€£]?\s?(\d+)(?:\.00)?$/);
+        if (!html || !single) return false;
+        const amount = single[1];
+        const asToken = new RegExp(`(?:^|[^\\d.,])${amount}(?![\\d]|[.,:]\\d)`);
+        const carrying = [...new Set((Array.isArray(names) ? names : [])
+            .map(name => this.normalizeWhitespace(String(name || '')))
+            .filter(name => name.length >= 3 && asToken.test(name)))];
+        if (carrying.length === 0) return false;
+        let text = this.extractBodyParts(html).join(' ');
+        if (!text) return false;
+        let found = 0;
+        for (const name of carrying) {
+            const namePattern = new RegExp(name.split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'gi');
+            text = text.replace(namePattern, () => { found++; return ' '; });
+        }
+        if (found === 0) return false;
+        const asMoney = new RegExp(`[$€£]\\s?${amount}(?![\\d]|[.,]\\d{3})|(?:^|[^\\d.,])${amount}(?:\\.00)?\\s?(?:dollars?|bucks|usd|eur|gbp|cad|aud|euros?|pounds?)\\b`, 'i');
+        return !asMoney.test(text);
     }
 
     // A JSON API row that names its event by slug but publishes no page link
@@ -19635,7 +19914,31 @@ class AiWebParser {
         // wall-clock channel every offset-less value already uses: midnight
         // local through 23:59:59 local, never midnight UTC.
         if (start.date && this.jsonApiRowStatesAllDay(view)) {
-            const zone = start.timezone || '';
+            // WHICH day the instant names is read off the instant itself. A
+            // feed writes an all-day row one of two ways: the day's label at
+            // midnight UTC (above), or the day's LOCAL midnight as a UTC
+            // instant beside the row's own zone — The Bear Calendar since
+            // 2026-12: Amsterdam Bear Pride { start: "2027-06-16T22:00:00+00:00",
+            // tz: "Europe/Amsterdam" } is the 17th (its own .ics says
+            // DTSTART;VALUE=DATE:20270617), and read as a UTC label it was
+            // carded a day early while every American row ended a day late
+            // (deck audit 2026-12-26: 28 of 29 all-day cards). An instant
+            // that IS midnight in the zone the row states names that zone's
+            // day; anything else keeps the label reading.
+            const statedRowZone = (() => {
+                const value = firstValue(/^tz$|time_?zone/,
+                    (candidate) => typeof candidate === 'string' && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(candidate.trim()));
+                return value ? value.trim() : '';
+            })();
+            let zone = start.timezone || '';
+            if (!zone && statedRowZone && this.core && typeof this.core.getZonedWallParts === 'function') {
+                const wall = this.core.getZonedWallParts(start.date, statedRowZone);
+                const utcMidnight = start.date.getUTCHours() === 0 && start.date.getUTCMinutes() === 0;
+                if (wall && wall.hour === 0 && wall.minute === 0 && !utcMidnight) {
+                    zone = statedRowZone;
+                    console.log(`🤖 AI Web: 📅 ALL-DAY IN ITS ZONE: "${title}" — ${start.date.toISOString()} is midnight in ${statedRowZone}; the day is read there, not in UTC`);
+                }
+            }
             const startDay = this.jsonApiCalendarDayParts(start.date, zone);
             if (startDay) {
                 start.date = new Date(Date.UTC(startDay.year, startDay.month - 1, startDay.day, 0, 0, 0));
@@ -19796,6 +20099,27 @@ class AiWebParser {
             image,
             source: this.config.source
         };
+        // THE ROW'S OWN WORDS OUTRANK ITS VENUE SLOT. A venue's feed files
+        // every row under the venue itself, including the nights of a
+        // festival it hosts at other places (eaglebarwm.com, deck audit
+        // 2026-12-26: nine Lauderdale Bear Week rows carded at the Eagle
+        // while each row's text opened "LTBW – BEAR FAMILY COOK-OUT / Grand
+        // Resort & Spa / 12:00PM – 2:00PM"). See jsonApiStatedHeaderPlace
+        // for the shape that counts. The slot's street address belonged to
+        // the slot's venue, so it goes with it; the place is resolved by
+        // name like any other.
+        const headerPlace = this.jsonApiStatedHeaderPlace(descriptionSource, title, start, end, clean);
+        if (headerPlace && bar) {
+            const placeKey = (value) => String(value || '').toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, '');
+            const stated = placeKey(headerPlace);
+            const slot = placeKey(bar);
+            if (stated && slot && !stated.includes(slot) && !slot.includes(stated)) {
+                console.log(`🤖 AI Web: 📍 STATED PLACE: "${title}" — the row's own header names "${headerPlace}", its venue slot says "${bar}"; the stated place is kept and the slot's address dropped`);
+                event.bar = headerPlace;
+                event.address = '';
+                event._barFromStatedHeader = true;
+            }
+        }
         // The row named a day and no time (see namesDayOnly above).
         if (namesDayOnly) event._noTimeStated = true;
         // Surviving description chunks, for the feed-level repetition pass in
@@ -19871,6 +20195,8 @@ class AiWebParser {
             (value) => typeof value === 'string' && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(value.trim()));
         if (timezoneValue) {
             event.timezone = timezoneValue.trim();
+            // The row's own words, not a zone inferred from a city (same check).
+            event._timezoneStated = true;
         } else if (start.timezone && /^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(start.timezone)) {
             // Epoch-millis date members carry their own IANA tzid (Tockify
             // when.start.tzid) — same authority as a payload timezone key.
@@ -19888,6 +20214,9 @@ class AiWebParser {
         const placeRegion = clean(venueField(/^(region|state|province|state_province)$/) || placeName(firstValue(/(^|_)(region|state|province)$/, isNamedPlace)));
         const placeCountry = clean(venueField(/^(country|country_name)$/) || placeName(firstValue(/(^|_)country$/, isNamedPlace)));
         const placeText = [placeCity, placeRegion, placeCountry].filter(Boolean).join(', ');
+        // The locality the row itself states, kept for the title-word
+        // check (LocationNormalizer.settleNameWordCity). Internal field.
+        if (placeCity) event._statedLocality = placeCity;
         if (cityConfig) {
             // …else from the GROUP the payload files the row under: an
             // aggregator sorts its rows by gathering ("Provincetown Bear Week",
@@ -29950,6 +30279,12 @@ TEXT:
         // ticket/cover/door wording beside it, the cover is dropped.
         if (cover && cover === aiEvent.cover && this.coverAmountReadsAsPrize(cover, htmlData)) {
             console.log(`🤖 AI Web: Dropping cover "${cover}" — the page states that amount as a prize, not a price`);
+            cover = '';
+        }
+        // A venue's name is not a price either: "3 DOLLAR BILL" shipped as a
+        // "$3" cover (bearracuda.com Palm Springs, deck audit 2026-12-26).
+        if (cover && cover === aiEvent.cover && this.coverAmountReadsAsVenueName(cover, [bar, aiEvent.bar, aiEvent.venue], htmlData)) {
+            console.log(`🤖 AI Web: Dropping cover "${cover}" — the page states that amount only inside the venue's name "${bar || aiEvent.bar || ''}"`);
             cover = '';
         }
         const shortName = this.firstNonEmpty(

@@ -5348,3 +5348,50 @@ test('w1211d city: a row read from a city page is not filed by a word of its tit
   captureConsoleLog(() => { normalizer.normalize(stated); });
   assert.equal(stated.city, 'nyc');
 });
+
+test('LocationNormalizer: a title word does not outrank the place the row itself states', () => {
+  const core = new SharedCore({
+    miami: { timezone: 'America/New_York', patterns: ['miami'] },
+    amsterdam: { timezone: 'Europe/Amsterdam', patterns: ['amsterdam'] },
+    la: { timezone: 'America/Los_Angeles', patterns: ['los angeles', 'la'] }
+  }, { eventSchema: EventSchema });
+  const normalizer = new LocationNormalizer(core);
+  const settle = (event) => {
+    const read = normalizer.readCityFromEvent(event, { quiet: true });
+    if (read.city) event.city = read.city;
+    captureConsoleLog(() => { normalizer.settleNameWordCity(event, read, {}); });
+    return { city: event.city, source: read.source };
+  };
+  // A theme word: the row's own zone keeps another clock than Miami's.
+  assert.deepEqual(settle({
+    title: 'BearFest 2027: Hunk: Miami Heat', bar: 'The Laird', address: 'Collingwood, VIC', startDate: new Date('2027-01-23T09:00:00Z'),
+    timezone: 'Australia/Melbourne', _timezoneStated: true, _statedLocality: 'Collingwood'
+  }), { city: 'unknown', source: 'title' });
+  // A destination word: same clock, but the title names the row's own locality too.
+  assert.deepEqual(settle({
+    title: 'Western Europe – Barcelona to Amsterdam Cruise 2028', bar: 'Valiant Lady', address: 'Barcelona, Catalonia', startDate: new Date('2028-06-01T10:00:00Z'),
+    timezone: 'Europe/Madrid', _timezoneStated: true, _statedLocality: 'Barcelona'
+  }), { city: 'unknown', source: 'title' });
+  // Nothing stated against it: the title word stands, as before.
+  assert.equal(settle({
+    title: 'Miami Bear Night', bar: 'The Den', address: 'Wynwood, FL', startDate: new Date('2027-01-23T02:00:00Z'),
+    timezone: 'America/New_York', _timezoneStated: true, _statedLocality: 'Wynwood'
+  }).city, 'miami');
+  // A zone that was inferred, not stated, vetoes nothing.
+  assert.equal(settle({
+    title: 'Miami Bear Night', bar: 'The Den', address: 'Somewhere', startDate: new Date('2027-01-23T02:00:00Z'), timezone: 'America/Los_Angeles'
+  }).city, 'miami');
+});
+
+test('OpenStreetMapNormalizer: a house number written after the street name is a street address', () => {
+  const normalizer = createOsmNormalizer();
+  for (const address of ['Holbergs gate 19', 'Holbergs gate 19, Oslo', 'Lázaro Cárdenas 525, Zona Romántica', 'Eisenacher Str. 2, 10777 Berlin', 'Osterhaus’ gate 3D, Oslo', 'Calle Bonaire 12, Sitges']) {
+    assert.equal(normalizer.isStreetSpecificAddress(address), true, address);
+  }
+  // Still vague: a place and nothing else; a postcode after a town is not a house number.
+  for (const address of ['Poconos, PA', 'LA NOGALERA, Torremolinos', 'Sven Bruns gate, Oslo', 'Berlin 10997', 'Wilton Manors, FL 33305', 'Oslo']) {
+    assert.equal(normalizer.isStreetSpecificAddress(address), false, address);
+  }
+  // The number-first order reads as before.
+  assert.equal(normalizer.isStreetSpecificAddress('2209 Wilton Dr'), true);
+});
