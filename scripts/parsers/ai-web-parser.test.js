@@ -26976,3 +26976,39 @@ test('a date whose own quote states another day is dropped, though the page stat
   assert.equal(parser.evidenceStatesAnotherDay('2026-12-06', 'Saturday, December 5, 2026'), '12-05');
   assert.equal(parser.evidenceStatesAnotherDay('2025-10-02', 'Thursday 1st October'), '10-01');
 });
+
+// Deck audit 2026-12-26: a New Year's Eve flyer says "CHAMPAGNE TOAST AT
+// MIDNIGHT"; the model returned endTime 00:00 quoting it, and that "end"
+// outranked the 4 AM on the ticket page and the 3 AM on the venue's calendar.
+test('an end time read off a moment of the night ("TOAST AT MIDNIGHT") is dropped; a stated end is kept', () => {
+  const parser = createParser();
+  const source = 'NEW YEAR\'S EVE\nDEC 31, 2026\n9PM\nCHAMPAGNE TOAST AT MIDNIGHT\n12:00 AM\nOpen until 4am';
+  const run = (endTime, evidence) => {
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const result = parser.validateAiEventEvidence(
+        { endTime, __fieldEvidence: { endTime: evidence } },
+        { html: source }, {}, null,
+        { evidenceContext: parser.buildAiEvidenceContextFromText(source), validationContext: { imageEvidenceUrls: new Set() } }
+      );
+      return { ...result, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+  const toast = run('00:00', 'OCR_IMAGE_TEXT: "CHAMPAGNE TOAST AT MIDNIGHT" and PRE-PARSED HELPER DATA: ["12:00 AM"]');
+  assert.equal(toast.event.endTime, undefined);
+  assert.ok(toast.report.dropped.some(entry => entry.key === 'endTime' && entry.reason === 'moment-cited-evidence'), JSON.stringify(toast.report.dropped));
+  assert.ok(toast.logs.some(line => line.includes('🕛🚫 MOMENT NOT END')));
+  assert.equal(run('04:00', 'Open until 4am').event.endTime, '04:00');
+
+  assert.equal(parser.evidenceCitesMomentOnly('CONTEST at 5PM'), true);
+  assert.equal(parser.evidenceCitesMomentOnly('DJ takes over the decks at 10 PM'), true);
+  assert.equal(parser.evidenceCitesMomentOnly('returning to dock at 6:00 p.m.'), false, 'an end-side word');
+  assert.equal(parser.evidenceCitesMomentOnly('Ends at 2am'), false);
+  assert.equal(parser.evidenceCitesMomentOnly('9PM - 3AM, toast at midnight'), false, 'a range states an end');
+  assert.equal(parser.evidenceCitesMomentOnly('10pm til late'), false);
+  assert.equal(parser.evidenceCitesMomentOnly('3 AM'), false, 'a bare clock is left to the other checks');
+});

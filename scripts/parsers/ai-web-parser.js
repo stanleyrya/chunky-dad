@@ -27675,6 +27675,25 @@ TEXT:
         return !startMarker.test(text);
     }
 
+    // A MOMENT of the night is not its end. An END time whose quote states
+    // one clock after "at" — "CHAMPAGNE TOAST AT MIDNIGHT", "CONTEST at
+    // 5PM", "DARK ROOM AT MIDNIGHT", "DJ takes over the decks at 10 PM" —
+    // names something that happens during the event (deck audit
+    // 2026-12-26: a New Year's Eve party read as ending at the stroke of
+    // midnight, an end that then outranked the 4 AM on its ticket page and
+    // the 3 AM on the venue's calendar). Fails open on any end-side word
+    // (ends, closes, until, till, late, returning, back, finish), a
+    // time range, or a dash before a clock.
+    evidenceCitesMomentOnly(evidence) {
+        const text = String(evidence || '').trim();
+        if (!text) return false;
+        if (/\bend(?:s|ed|ing)?\b|\bclos(?:e|es|ed|ing)\b|\buntil\b|\btill?\b|'til+\b|\blate\b|\breturn(?:s|ing)?\b|\bback\b|\bfinish(?:es|ed|ing)?\b|\bconclud(?:e|es|ing)\b|\blast\s+call\b/i.test(text)) return false;
+        const timeToken = "\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2}|midnight|noon";
+        if (new RegExp(`(?:${timeToken})\\s*(?:-|–|—|to|thru|through)\\s*(?:${timeToken})`, 'i').test(text)) return false;
+        if (/[-–—]\s*(?:\d|midnight|close)/i.test(text)) return false;
+        return new RegExp(`(?:\\bat|@)\\s+(?:${timeToken})`, 'i').test(text);
+    }
+
     /**
      * START-marker-cited evidence for an END field — the inverse of
      * evidenceCitesEndMarker (run 20260811-102550, FURBALL NOLA: the
@@ -28229,6 +28248,12 @@ TEXT:
         const startMarkerEnd = !citesForbiddenContext
             && START_MARKER_END_FIELDS.has(rule.field)
             && this.evidenceCitesStartMarker(modelEvidence);
+        // An END time read off a moment of the night ("TOAST AT MIDNIGHT"
+        // — evidenceCitesMomentOnly) is not an end either.
+        const momentEnd = !citesForbiddenContext
+            && !startMarkerEnd
+            && rule.field === 'endtime'
+            && this.evidenceCitesMomentOnly(modelEvidence);
         // rrule/recurrence ('schedule-evidence' mode): the value is a derived
         // translation, never verbatim — validated against the model's cited
         // EVIDENCE phrase instead (see validateRruleScheduleEvidence).
@@ -28240,6 +28265,7 @@ TEXT:
             && !inventedTime
             && !endMarkerStart
             && !startMarkerEnd
+            && !momentEnd
             && !datelessDateEvidence
             && !otherDayEvidence
             && (scheduleEvidence
@@ -28260,6 +28286,10 @@ TEXT:
             else if (startMarkerEnd) {
                 droppedEntry.reason = START_MARKER_CITED_REASON;
                 console.log(`🤖 AI Web: Dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — cited evidence "${this.trimToMaxLength(String(modelEvidence), 60)}" states a start-side marker (doors/party/show/starts), not an end`);
+            }
+            else if (momentEnd) {
+                droppedEntry.reason = 'moment-cited-evidence';
+                console.log(`🕛🚫 MOMENT NOT END: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") names a moment of the night, not when it ends; no end stated`);
             }
             else if (datelessDateEvidence) {
                 droppedEntry.reason = 'dateless-cited-evidence';
@@ -28311,7 +28341,7 @@ TEXT:
                 brandOnlyCityEvidence,
                 inventedTime,
                 endMarkerStart,
-                startMarkerEnd,
+                startMarkerEnd: startMarkerEnd || momentEnd,
                 datelessDateEvidence: datelessDateEvidence || Boolean(otherDayEvidence)
             });
             return false;
