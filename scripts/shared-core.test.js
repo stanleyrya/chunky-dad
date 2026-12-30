@@ -35000,6 +35000,44 @@ test('crawl-out: aggregators run last, results stay in config order, and a kept 
   assert.equal(results.parserResults[0].events.length, 1, 'the page record is folded in, never added');
 });
 
+// Run 20261226, "Cheers! New Year's Bear Party": the aggregator row stated no
+// address; the map lent it "Oppelner Straße, Berlin" (addressSource geo-poi).
+// Its own page states "Bi Nuu, 10997 Berlin, BE". The town join read the map
+// line as "the town the record named" (no digit) and the page line as "the
+// street" (a postcode is a digit): "Bi Nuu, 10997 Berlin, BE, Oppelner
+// Straße, Berlin".
+test('crawl-out: a line the map lent the record is not the town it named, and a part the page already says is not said twice', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Oppelner Straße, Berlin', addressSource: 'geo-poi', website: own, isBearEvent: true, bearSource: 'keyword' },
+      { title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: 'Springfield, IL', website: second, isBearEvent: true, bearSource: 'keyword' }
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE' }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: '12 Illinois St, IL' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].address, 'Bi Nuu, 10997 Berlin, BE', 'the page\'s own line stands; the map line is not appended');
+  assert.ok(logs.some(line => line.includes('🧭 TOWN, NOT A MAP LINE') && line.includes('Oppelner Straße, Berlin')), 'the rule says so');
+  assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
+});
+
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {
   const core = crawlOutCore();
   const display = createDisplayAdapterStub();

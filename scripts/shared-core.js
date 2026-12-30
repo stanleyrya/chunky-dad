@@ -21919,12 +21919,28 @@ Rules:
             // The record names the town, its page the street: together they
             // are the address ("448 E. Brighton Avenue" alone is a street in
             // a hundred towns).
+            // …but only a town the RECORD stated. A line the map lent the
+            // record (addressSource geo-poi: "Oppelner Straße, Berlin",
+            // adopted from the venue's map entry) is a street nobody's page
+            // wrote, and it has no digit either — joined to the page's own
+            // "Bi Nuu, 10997 Berlin, BE" it made "Bi Nuu, 10997 Berlin, BE,
+            // Oppelner Straße, Berlin" (run 20261226). The page's line stands
+            // alone there; and a part the page line already says is never
+            // said twice.
             const town = String(before.address || '').trim();
             const street = String(merged.address || '').trim().replace(/[\s,;]+$/, '');
             if (street && street !== String(merged.address || '')) merged.address = street;
             if (town && !/\d/.test(town) && /\d/.test(street)
                 && !street.toLowerCase().includes(town.split(',')[0].trim().toLowerCase())) {
-                merged.address = `${street}, ${town}`;
+                if (before.addressSource === 'geo-poi') {
+                    console.log(`🧭 TOWN, NOT A MAP LINE: "${before.title || 'event'}" — the record's address "${town}" came from a map entry, not from its row, so it is not joined to the page's own "${street}"`);
+                } else {
+                    // Whole words only: "CA" is not inside "Chancellor".
+                    const saysPart = (part) => new RegExp(`(^|[^\\p{L}\\p{N}])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(street);
+                    const newParts = town.split(',').map(part => part.trim())
+                        .filter(part => part && !saysPart(part));
+                    if (newParts.length > 0) merged.address = `${street}, ${newParts.join(', ')}`;
+                }
             }
             this.applyAllDayConvention(merged);
             const changes = [];
