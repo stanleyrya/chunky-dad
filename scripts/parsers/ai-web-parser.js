@@ -29077,6 +29077,107 @@ TEXT:
     // appears only in the OCR transcript, appears nowhere in the page's own
     // printed text, and the page prints exactly one doors/start/party-
     // labelled clock, that clock is the start. Returns "HH:MM" or ''.
+    // ── A POSTER'S PROGRAMME ROW BELONGS TO THE EVENT IT NAMES ───────────
+    // One poster can carry a whole weekend:
+    //     SAT JAN 14 MEET & GREET 9-11 PM
+    //     SAT JAN 16 INTERVIEW NIGHT 8 PM
+    //     SAT JAN 18 CONTEST NIGHT 4-9 PM
+    //     SUN JAN 20 VICTORY PARTY 6-11 PM
+    // and a venue hangs that one poster on each of the weekend's event
+    // pages. Asked for the page's start time, the model answers with the
+    // first row's hours on every one of them (run 2026-12-26: the contest
+    // and the victory party both shipped 9–11 PM, the meet & greet's
+    // hours, with that row quoted as evidence).
+    //
+    // When the start the model read is the clock of one row of a poster's
+    // programme (two or more lines that each pair a label with a clock,
+    // with different clocks), and that row prints none of the event's own
+    // title words, while exactly one other row does — a word no second row
+    // prints — the row that names the event states its hours. A start the
+    // page's own text states is never touched, and a poster whose rows
+    // name nobody, or two of which name the event, decides nothing.
+    // Returns { start, end, row, readRow } or null.
+    readProgrammeRowNamingEvent(startTimeRaw, title, htmlData) {
+        const startMatch = String(startTimeRaw || '').trim().match(/^(\d{2}):(\d{2})$/);
+        if (!startMatch || !title) return null;
+        if (!this.core || typeof this.core.getCrossSourceTitleTokens !== 'function') return null;
+        const segmentText = htmlData && typeof htmlData.segmentText === 'string' ? htmlData.segmentText.trim() : '';
+        const source = segmentText || (htmlData && typeof htmlData.html === 'string' ? htmlData.html : '');
+        if (!source) return null;
+        const chunks = this.splitOcrAndPageChunks(source);
+        const ocrText = chunks.filter(chunk => chunk && chunk.corpus === 'ocr').map(chunk => chunk.text).join('\n');
+        if (!ocrText.trim()) return null;
+        // The page's own words outrank any poster row.
+        const pageText = this.stripTags(chunks.filter(chunk => chunk && chunk.corpus === 'page').map(chunk => chunk.text).join('\n'));
+        if (this.pageStatesClockTime(htmlData, startMatch[0]) || flyerOcrStatesClockTime(pageText, startMatch[0])) return null;
+
+        const pad = (value) => String(value).padStart(2, '0');
+        const to24 = (hourText, minuteText, meridiem) => {
+            let hour = parseInt(hourText, 10);
+            const minute = minuteText ? parseInt(minuteText, 10) : 0;
+            if (!(hour >= 1 && hour <= 12) || minute > 59) return null;
+            if (meridiem === 'p' && hour !== 12) hour += 12;
+            if (meridiem === 'a' && hour === 12) hour = 0;
+            return (hour * 60) + minute;
+        };
+        const clockRange = /(?:^|[^\d:])(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b/i;
+        const clockSingle = /(?:^|[^\d:])(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b/i;
+        const readRow = (line) => {
+            const range = clockRange.exec(line);
+            if (range) {
+                const endMeridiem = range[6].toLowerCase();
+                const end = to24(range[4], range[5], endMeridiem);
+                let start = to24(range[1], range[2], (range[3] || endMeridiem).toLowerCase());
+                if (start === null || end === null) return null;
+                // "10-2 AM": an unmarked start later than its end began in
+                // the other half of the day.
+                if (!range[3] && start > end) start = to24(range[1], range[2], endMeridiem === 'a' ? 'p' : 'a');
+                if (start === null) return null;
+                return { start, end, label: line.slice(0, range.index) + ' ' + line.slice(range.index + range[0].length) };
+            }
+            const single = clockSingle.exec(line);
+            if (!single) return null;
+            const start = to24(single[1], single[2], single[3].toLowerCase());
+            if (start === null) return null;
+            return { start, end: null, label: line.slice(0, single.index) + ' ' + line.slice(single.index + single[0].length) };
+        };
+        const dateWord = /^(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|am|pm|noon|midnight)$/;
+        const rows = [];
+        for (const rawLine of ocrText.split('\n')) {
+            const line = this.normalizeWhitespace(rawLine);
+            if (!line || /^(?:OCR_IMAGE_|SEGMENT_)/.test(line) || line.length > 80) continue;
+            const row = readRow(line);
+            if (!row) continue;
+            // A row is named by its words, never by its date: "SAT JAN 18"
+            // must not answer a title that happens to print "18".
+            const tokens = this.core.getCrossSourceTitleTokens(row.label)
+                .filter(token => !/^\d+(?:st|nd|rd|th)?$/.test(token) && !dateWord.test(token));
+            if (tokens.length === 0) continue;
+            rows.push({ ...row, line, tokens });
+        }
+        if (rows.length < 2 || new Set(rows.map(row => row.start)).size < 2) return null;
+
+        const extracted = (parseInt(startMatch[1], 10) * 60) + parseInt(startMatch[2], 10);
+        const readRows = rows.filter(row => row.start === extracted);
+        if (readRows.length === 0) return null;
+        const rowsPrinting = new Map();
+        for (const row of rows) {
+            for (const token of new Set(row.tokens)) rowsPrinting.set(token, (rowsPrinting.get(token) || 0) + 1);
+        }
+        const titleTokens = new Set(this.core.getCrossSourceTitleTokens(this.decodeBasicEntities(String(title))));
+        const namesEvent = (row) => row.tokens.some(token => titleTokens.has(token) && rowsPrinting.get(token) === 1);
+        if (readRows.some(namesEvent)) return null;
+        const naming = rows.filter(namesEvent);
+        if (naming.length !== 1 || naming[0].start === extracted) return null;
+        const clock = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+        return {
+            start: clock(naming[0].start),
+            end: naming[0].end === null ? '' : clock(naming[0].end),
+            row: naming[0].line,
+            readRow: readRows[0].line
+        };
+    }
+
     getPagePrintedStartOverFlyerReading(startTimeRaw, htmlData) {
         const startMatch = String(startTimeRaw || '').trim().match(/^(\d{2}):(\d{2})$/);
         if (!startMatch) return '';
@@ -30417,6 +30518,16 @@ TEXT:
             console.log(`🕒 AI Web: Refused start time ${startTimeRaw} for "${title || 'Unknown'}" — the card states it only as the hour tickets go on sale ("${ticketSaleClockLine.slice(0, 80)}"); the date ships with no time`);
             startTimeRaw = '';
             if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
+        }
+        const programmeRow = this.readProgrammeRowNamingEvent(startTimeRaw, title, htmlData);
+        if (programmeRow) {
+            console.log(`🕒📋 PROGRAMME ROW: "${title || 'Unknown'}" was given ${startTimeRaw}, the hour of the poster's row "${programmeRow.readRow}"; the row that names it is "${programmeRow.row}" — ${programmeRow.start}${programmeRow.end ? `–${programmeRow.end}` : ' (that row states no end)'} ships`);
+            startTimeRaw = programmeRow.start;
+            // The end came off the other row with the start. The naming
+            // row's own end replaces it; a row with no end leaves none,
+            // unless the page itself states the one the model read.
+            if (programmeRow.end) endTimeRaw = programmeRow.end;
+            else if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
         }
         const pagePrintedStart = this.getPagePrintedStartOverFlyerReading(startTimeRaw, htmlData);
         if (pagePrintedStart) {

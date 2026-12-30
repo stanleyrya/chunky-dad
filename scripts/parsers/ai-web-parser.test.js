@@ -26965,3 +26965,79 @@ test('OCR consistency gate: a card the page prints more than once is one target 
   assert.deepEqual(distinct[2].imageHintUrls, []);
   assert.ok(logs.some((line) => /Detached OCR image .*takeover-04\.webp/.test(line)));
 });
+
+// ── A POSTER'S PROGRAMME ROW BELONGS TO THE EVENT IT NAMES ─────────────
+// eaglela.com, run 2026-12-26: one poster lists the whole title weekend and
+// hangs on each of its event pages; the contest and the victory party both
+// shipped the meet & greet row's 9–11 PM.
+const PROGRAMME_POSTER = [
+  'OCR_IMAGE_URL: https://venue.example/uploads/title-weekend-poster.jpeg',
+  'OCR_IMAGE_TEXT',
+  'WHO WILL BE THE NEXT',
+  'MR./MS./MX.',
+  'CITY LEATHER BEAR?',
+  'THE WEEKEND',
+  'SAT JAN 14 MEET & GREET 9-11 PM',
+  'SAT JAN 16 INTERVIEW NIGHT 8 PM',
+  'SAT JAN 18 CONTEST NIGHT 4-9 PM',
+  'SUN JAN 20 VICTORY PARTY 6-11 PM',
+  'ALL AT THE BAR - 4218 MAIN BLVD'
+].join('\n');
+const programmePage = (title, extra = '') => ({
+  html: `${PROGRAMME_POSTER}\n<html><body><h1>${title}</h1><p>Date</p><p>Jan 16 2027</p>${extra}</body></html>`
+});
+
+test('programme row: a start read off another row of a multi-row poster moves to the row that names the event', () => {
+  const parser = createParser();
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', contest, programmePage(contest)), {
+    start: '16:00', end: '21:00', row: 'SAT JAN 18 CONTEST NIGHT 4-9 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+  const victory = 'MR/MS/MX CITY LEATHER BEAR? VICTORY PARTY';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', victory, programmePage(victory)), {
+    start: '18:00', end: '23:00', row: 'SUN JAN 20 VICTORY PARTY 6-11 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+  // A row with one clock states a start and no end.
+  const interview = 'CITY LEATHER BEAR INTERVIEW';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', interview, programmePage(interview)), {
+    start: '20:00', end: '', row: 'SAT JAN 16 INTERVIEW NIGHT 8 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+});
+
+test('programme row: the row already read names the event, no row names it, two rows name it, or the page states the hour — nothing moves', () => {
+  const parser = createParser();
+  const meet = 'CITY LEATHER BEAR MEET & GREET';
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', meet, programmePage(meet)), null, 'its own row');
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'SUNDAY BEER BUST', programmePage('SUNDAY BEER BUST')), null, 'no row names it');
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'CONTEST NIGHT & VICTORY PARTY', programmePage('CONTEST NIGHT & VICTORY PARTY')), null,
+    'two rows name it');
+  // "night" stands in two rows: a word two rows print names neither.
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'LEATHER NIGHT', programmePage('LEATHER NIGHT')), null);
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', contest, programmePage(contest, '<p>Doors 9:00 PM</p>')), null,
+    'the page states 9 PM itself');
+  assert.equal(parser.readProgrammeRowNamingEvent('22:00', contest, programmePage(contest)), null, 'the start is no row\'s clock');
+  // A date is not a name: "18" in a title is not the row dated the 18th.
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', '18 AND OVER SOCIAL', programmePage('18 AND OVER SOCIAL')), null);
+  // One event's flyer with two clocks (a date line and a "starts at" line) is no programme.
+  const single = { html: 'OCR_IMAGE_URL: https://venue.example/a.jpg\nOCR_IMAGE_TEXT\nSUNDAY SEPT 13 10PM-2AM\nCUMUNITY Starts at 9PM\n<html><body><h1>Cumunity</h1></body></html>' };
+  assert.equal(parser.readProgrammeRowNamingEvent('22:00', 'Cumunity', single), null);
+});
+
+test('programme row: normalizeAiEvent ships the naming row\'s hours and logs the rule', () => {
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  let event;
+  const logs = withCapturedLogs(() => {
+    event = parser.normalizeAiEvent(
+      { title: contest, startDate: '2027-01-16', startTime: '21:00', endDate: '2027-01-16', endTime: '23:00', timezone: 'America/Los_Angeles' },
+      { name: 'Venue' },
+      { url: 'https://venue.example/events/contest/', ...programmePage(contest) }
+    );
+  });
+  assert.ok(event, logs.join('\n'));
+  assert.ok(logs.some(line => line.startsWith('🕒📋 PROGRAMME ROW:') && line.includes('16:00–21:00')), logs.join('\n'));
+  assert.equal(new Date(event.startDate).toISOString(), '2027-01-17T00:00:00.000Z', '4 PM in Los Angeles');
+  assert.equal(new Date(event.endDate).toISOString(), '2027-01-17T05:00:00.000Z', '9 PM in Los Angeles');
+});
