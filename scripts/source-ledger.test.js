@@ -1094,3 +1094,25 @@ test('buildGoneFromSourceCandidates: a name the site lists once, on another day,
   assert.equal(claimed.candidates.length, 1);
 
 });
+
+test('buildGoneFromSourceCandidates: a row that states no bar and no address is not "listed at another place"', () => {
+  const { core, row, saved, venueNotes, parser, now, due, capture, merged, filler } = goneShapeFixture();
+  // 2. The site's row of that night states no bar and no address: that is
+  // not "listed at another place".
+  const label = row('Cocktail Party', '2027-01-24T08:00:00.000Z', { bar: '', address: '' });
+  const partySaved = { la: { events: [saved('P', 'Cocktail Party', '2027-01-24T20:00:00.000Z', 'bar: Beach Resort\naddress: Calle Gomez 111\nwebsite: https://venue.example/tags/')] } };
+  const noPlace = capture(() => core.buildGoneFromSourceCandidates(
+    { parserResults: parser([label, filler]), analyzedEvents: [{ ...label, _action: 'new' }] },
+    partySaved, { now, previousUpcoming: due('P', 'Cocktail Party', '2027-01-24') }));
+  assert.equal(noPlace.result.candidates.length, 0);
+  assert.equal(noPlace.result.summary.unstatedPlace, 1);
+  assert.equal(noPlace.lines.filter((line) => line.includes('📍 NO PLACE STATED')).length, 1);
+  // A row that does state another place is still the "moved" card.
+  const elsewhere = row('Cocktail Party', '2027-01-24T20:00:00.000Z', { bar: 'Other Hotel', address: '5 Elsewhere St' });
+  const moved = core.buildGoneFromSourceCandidates(
+    { parserResults: parser([elsewhere, filler]), analyzedEvents: [{ ...elsewhere, _action: 'new' }] },
+    partySaved, { now, previousUpcoming: due('P', 'Cocktail Party', '2027-01-24') });
+  assert.equal(moved.candidates.length, 1);
+  assert.equal(moved.candidates[0].reason, 'moved');
+
+});

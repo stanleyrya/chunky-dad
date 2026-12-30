@@ -22506,6 +22506,22 @@ Rules:
                         return;
                     }
                 }
+                // A ROW THAT STATES NO PLACE IS NOT "ANOTHER PLACE". "Moved"
+                // says the site lists the night somewhere else; a row with
+                // no bar and no address says nothing about where (BeefDip,
+                // run 20261226: a label read off another event's block,
+                // "listed that night" with no place at all, put the saved
+                // record on the deck as moved). Nothing is concluded.
+                if (listedHere.length === 0 && similarThatNight.length > 0 && !similarThatNight.some((row) => row.placeStated)) {
+                    const { other } = givenTo(similarThatNight);
+                    const keptUid = other ? SharedCore.savedEventUid(other.existingIdentifier) : '';
+                    if (uid && keptUid) keptByRun.push({ city, uid, keptUid, keptTitle: other.existingTitle });
+                    summary.identityMisses += 1;
+                    summary.unstatedPlace = (summary.unstatedPlace || 0) + 1;
+                    if (cardDue) console.log(`📍 NO PLACE STATED: saved "${record.title || 'event'}" (${city}, ${day}${fields.bar ? `, ${fields.bar}` : ''}) — the site lists "${similarThatNight[0].title}" that night with no bar and no address; that is not another place — not proposed as moved; no card`);
+                    if (prior) cityState[uid] = prior;
+                    return;
+                }
                 if (listedHere.length > 0) {
                     const { twins, other } = givenTo(listedHere);
                     if (other) {
