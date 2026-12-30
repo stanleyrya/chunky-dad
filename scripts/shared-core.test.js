@@ -37718,3 +37718,164 @@ test('analyzeEventAction: a ticket link two differently named saved events share
   assert.deepEqual([...core.getSharedSavedTicketLinks([cruise, foam]).keys()], ['festival.example/tags']);
   assert.equal(core.getSharedSavedTicketLinks([cruise]).size, 0);
 });
+
+// Deck audit 2026-12-26, "Bear Belly": an aggregator's row said 6:00 PM –
+// 10:30 PM (the same hours on every row of that party) and its ticket link,
+// the venue's own listing, said 10 PM – 4 AM. The crawl-out opened the page
+// and the ordinary merge kept the row's hours as the listing's own.
+test('crawl-out: the hours the event\'s own page states replace the aggregator row\'s; a page that names only the day changes nothing', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const own = 'https://party.example/bear-belly';
+  const dayOnly = 'https://party.example/day-only';
+  const noEnd = 'https://party.example/no-end';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Belly', startDate: at(18), endDate: at(22, 30), timezone: 'UTC', bar: 'The Den', ticketUrl: own, isBearEvent: true },
+      { title: 'Bear Picnic', startDate: at(13), endDate: at(17), timezone: 'UTC', bar: 'The Park', website: dayOnly, isBearEvent: true },
+      { title: 'Bear Late', startDate: at(19), endDate: at(21), timezone: 'UTC', bar: 'The Loft', website: noEnd, isBearEvent: true }
+    ] },
+    [own]: { events: [{ title: 'Bear Belly • The Bear Bash', startDate: at(22), endDate: at(4, 0, 1), timezone: 'UTC', bar: 'The Den', address: '12 Main St, Springfield' }] },
+    [dayOnly]: { events: [{ title: 'Bear Picnic', startDate: at(0), timezone: 'UTC', bar: 'The Park', address: '1 Park Rd, Springfield' }] },
+    [noEnd]: { events: [{ title: 'Bear Late', startDate: at(23), timezone: 'UTC', bar: 'The Loft', address: '3 Loft Ln, Springfield' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+  const ms = (value) => SharedCore.toEpochMillis(value);
+
+  const belly = byTitle('Bear Belly');
+  assert.equal(ms(belly.startDate), at(22).getTime(), 'the page\'s start');
+  assert.equal(ms(belly.endDate), at(4, 0, 1).getTime(), 'the page\'s end');
+  assert.equal(belly.address, '12 Main St, Springfield');
+  assert.ok(logs.some(line => line.includes('🧭🕘 CRAWL-OUT CLOCK: "Bear Belly"') && line.includes('22:00') && line.includes('18:00')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+
+  const picnic = byTitle('Bear Picnic');
+  assert.equal(ms(picnic.startDate), at(13).getTime(), 'a page that names only the day leaves the row\'s clock');
+  assert.equal(ms(picnic.endDate), at(17).getTime());
+
+  const late = byTitle('Bear Late');
+  assert.equal(ms(late.startDate), at(23).getTime(), 'the page\'s start');
+  assert.notEqual(ms(late.endDate), at(21).getTime(), 'the row\'s end belonged to the row\'s start');
+  assert.equal(logs.filter(line => line.includes('🧭🕘 CRAWL-OUT CLOCK')).length, 2);
+});
+
+// Deck audit 2026-12-26: one New Year's Eve at one bar carded three times.
+// The venue's own calendar gave it at 21:00; one aggregator carried an
+// all-day row pointing at the promoter's site (read this run, one event
+// that day at that bar), another a 22:00 row whose own flyer said 9PM.
+test('aggregator pointers: a copy whose clock is no claim (a day-only row pointing at the site, a row its own flyer corrects) folds into the one first-party record of that night and place', () => {
+  const core = createCore();
+  const PROMOTER = { name: 'Fur Party', urls: ['https://furparty.example'] };
+  const VENUE = { name: 'Rock Bar', siteRole: 'venue', urls: ['https://rockbar.example/'] };
+  const FEED = { name: 'Bear Feed', siteRole: 'aggregator', urls: ['https://bearfeed.example/'] };
+  const TOCK = { name: 'Night Guide', siteRole: 'aggregator', urls: ['https://nightguide.example/'] };
+  const own = () => ({
+    title: 'FUR PARTY Presents NEW YEAR\'S EVE', bar: 'Rock Bar', address: '185 Christopher Street, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-01-01T02:00:00.000Z', endDate: '2027-01-01T08:00:00.000Z', url: 'https://furparty.example/', _parserConfig: PROMOTER
+  });
+  const dayRow = (overrides = {}) => ({
+    title: 'Let the Ball Drop - NYE', bar: 'Rock Bar', address: '185 Christopher St, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2026-12-31T05:00:00.000Z', endDate: '2027-01-01T04:59:59.000Z', website: 'https://furparty.example/upcoming-schedule', cover: '$20', _parserConfig: FEED, ...overrides
+  });
+  const flyerRow = (overrides = {}) => ({
+    title: 'New Years Eve at Rock Bar', bar: 'Rock Bar', address: '185 Christopher St, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-01-01T03:00:00.000Z', endDate: '2027-01-01T09:00:00.000Z', _parserConfig: TOCK,
+    _flyerTimeConflict: { pageTime: '22:00', flyerTime: '21:00', flyerRaw: '9PM' }, ...overrides
+  });
+  const reconcile = (events, siteEvents) => withLogs(() => core.reconcileAggregatorPointers(events, { now: new Date('2026-12-26T10:00:00Z'), parserResults: [
+    { name: 'Fur Party', config: PROMOTER, events: siteEvents },
+    { name: 'Rock Bar', config: VENUE, events: siteEvents.map(event => ({ ...event, _parserConfig: VENUE })) }
+  ] }));
+
+  const first = own();
+  const events = [first, dayRow(), flyerRow()];
+  const { result, logs } = reconcile(events, [first]);
+  assert.equal(events.length, 1, logs.join('\n'));
+  assert.equal(result.foldedSoftClock, 2);
+  assert.equal(events[0].title, 'FUR PARTY Presents NEW YEAR\'S EVE');
+  assert.equal(events[0].startDate, '2027-01-01T02:00:00.000Z', 'the event\'s own clock stands');
+  assert.equal(events[0].endDate, '2027-01-01T08:00:00.000Z');
+  assert.equal(events[0].cover, '$20', 'the copy fills a blank');
+  assert.deepEqual(events[0]._aggregatorCopiesFolded.map(entry => entry.softClock), ['day', 'flyer-clock']);
+  assert.equal(logs.filter(line => line.includes('🧭🕰️ AGGREGATOR SLOT')).length, 2);
+
+  // Two first-party events that day at that place: nobody can say which.
+  const early = { ...own(), title: 'Bear Happy Hour', startDate: '2026-12-31T22:00:00.000Z', endDate: '2027-01-01T01:00:00.000Z', url: 'https://furparty.example/happy-hour' };
+  const two = [own(), early, dayRow()];
+  reconcile(two, [two[0], early]);
+  assert.equal(two.length, 3, 'a day-only copy beside two events that day is left to the pointer rules');
+
+  // A day-only row that points nowhere we read is only a row.
+  const unpointed = [own(), dayRow({ website: 'https://elsewhere.example/nye' })];
+  reconcile(unpointed, [unpointed[0]]);
+  assert.equal(unpointed.length, 2);
+
+  // The flyer's hour is not the first-party event's hour: two events.
+  const other = [own(), flyerRow({ _flyerTimeConflict: { pageTime: '22:00', flyerTime: '23:00', flyerRaw: '11PM' } })];
+  reconcile(other, [other[0]]);
+  assert.equal(other.length, 2);
+
+  // A row with its own clock and no flyer conflict is not touched here.
+  const plain = [own(), flyerRow({ _flyerTimeConflict: undefined })];
+  reconcile(plain, [plain[0]]);
+  assert.equal(plain.length, 2);
+});
+
+// Deck audit 2026-12-26, "Bears In Onesies": the organiser's site and its
+// ticket page dated the party Sunday Dec 20, 2026; an aggregator's feed row
+// with the same ticket link said Dec 20, 2027, and was carded as a new event.
+test('aggregator pointers: a copy carrying the site\'s own ticket page on the same day and hour of another year is that event — the year is the aggregator\'s slip', () => {
+  const core = createCore();
+  const SITE = { name: 'City Bear', urls: ['https://citybear.example'] };
+  const FEED = { name: 'Bear Feed', siteRole: 'aggregator', urls: ['https://bearfeed.example/'] };
+  const ticket = 'https://www.eventbrite.com/e/bears-in-onesies-3-tickets-2004834294343';
+  const own = (overrides = {}) => ({
+    title: 'BEARS IN ONESIES', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2026-12-20T21:00:00.000Z', endDate: '2026-12-21T03:00:00.000Z', url: 'https://citybear.example', ticketUrl: ticket, _parserConfig: SITE, ...overrides
+  });
+  const copy = (overrides = {}) => ({
+    title: 'Bears In Onesies: City Bear Holiday Party', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-12-20T21:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z', website: 'https://citybear.example/', ticketUrl: `${ticket}?aff=oddtdtcreator`, _parserConfig: FEED, ...overrides
+  });
+  const reconcile = (events, siteEvents) => withLogs(() => core.reconcileAggregatorPointers(events, { now: new Date('2026-12-26T10:00:00Z'), parserResults: [{ name: 'City Bear', config: SITE, events: siteEvents }] }));
+
+  const first = own();
+  const events = [first, copy()];
+  const { result, logs } = reconcile(events, [first]);
+  assert.equal(events.length, 1, logs.join('\n'));
+  assert.equal(result.foldedYearSlip, 1);
+  assert.equal(events[0].startDate, '2026-12-20T21:00:00.000Z', 'the site\'s own date stands');
+  assert.equal(events[0]._aggregatorCopiesFolded[0].yearSlip, '2026-12-20');
+  assert.ok(logs.some(line => line.includes('🧭🎟️ AGGREGATOR TICKET PAGE') && line.includes('1 year apart')));
+
+  // Another day of the year, another hour, or a site root as the "ticket link": withheld to the deck as before.
+  for (const overrides of [
+    { startDate: '2027-12-21T21:00:00.000Z', endDate: '2027-12-22T03:00:00.000Z' },
+    { startDate: '2027-12-20T23:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z' },
+    { ticketUrl: 'https://www.eventbrite.com/e/another-party-tickets-1' }
+  ]) {
+    const site = own();
+    const left = [site, copy(overrides)];
+    const out = reconcile(left, [site]);
+    assert.equal(left.length, 2);
+    assert.equal(out.result.withheld, 1);
+    assert.ok(left[1]._aggregatorUnbackedWithheld);
+  }
+
+  // The site sells that ticket page on two days (a pass): no single event to be.
+  const a = own();
+  const b = own({ title: 'BEARS IN ONESIES AFTERS', startDate: '2026-12-21T21:00:00.000Z', endDate: '2026-12-22T03:00:00.000Z' });
+  const pass = [a, b, copy()];
+  reconcile(pass, [a, b]);
+  assert.equal(pass.length, 3);
+});

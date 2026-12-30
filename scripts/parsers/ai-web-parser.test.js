@@ -26926,3 +26926,89 @@ test('OCR consistency gate: a card the page prints more than once is one target 
   assert.deepEqual(distinct[2].imageHintUrls, []);
   assert.ok(logs.some((line) => /Detached OCR image .*takeover-04\.webp/.test(line)));
 });
+
+// Deck audit 2026-12-26, "DEVIANT": an about page for a party with no night
+// of its own, above the venue's list of other nights. The model dated it
+// 28 Dec and quoted "27 Dec... 19:00 – 23:00"; "28 Dec" is on the page as
+// ANOTHER party's end, so the page-wide check kept it.
+test('a date whose own quote states another day is dropped, though the page states that date for a neighbour', () => {
+  const parser = createParser();
+  const source = [
+    'DEVIANT', 'ABOUT THE EVENT', 'A dark night for the Rubber and Leather lovers.', 'FREQUENCY', 'TBC',
+    'UPCOMING EVENTS', 'Sat 26 Dec', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00',
+    'Sun 27 Dec', 'Sunday Service', '27 Dec 2026, 15:00 – 20:00'
+  ].join('\n');
+  const run = (event) => {
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const result = parser.validateAiEventEvidence(event, { html: source }, {}, null, {
+        evidenceContext: parser.buildAiEvidenceContextFromText(source),
+        validationContext: { imageEvidenceUrls: new Set() }
+      });
+      return { ...result, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+  const wrong = run({
+    startDate: '2024-12-28',
+    endDate: '2024-12-28',
+    __fieldEvidence: { startDate: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', endDate: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"' }
+  });
+  assert.equal(wrong.event.startDate, undefined);
+  assert.ok(wrong.report.dropped.some(entry => entry.key === 'startDate' && entry.reason === 'other-day-cited-evidence'), JSON.stringify(wrong.report.dropped));
+  assert.ok(wrong.logs.some(line => line.includes('📅🚫 QUOTED DAY') && line.includes('12-27')), wrong.logs.join('\n'));
+  // The end the night after the quoted day is an overnight end.
+  assert.equal(wrong.event.endDate, '2024-12-28');
+
+  // The quote states the value's own day: kept.
+  const right = run({ startDate: '2026-12-27', __fieldEvidence: { startDate: 'Sun 27 Dec' } });
+  assert.equal(right.event.startDate, '2026-12-27');
+
+  // Shapes that state no other day.
+  assert.equal(parser.evidenceStatesAnotherDay('2026-09-26', 'SAT SEP 10P-3A'), '', 'a clock is not a day');
+  assert.equal(parser.evidenceStatesAnotherDay('2026-08-22', 'Aug\nto Aug 23'), '', 'a range end says nothing of the first day');
+  assert.equal(parser.evidenceStatesAnotherDay('2026-12-28', 'Dec 26 – 28'), '', 'a range names its other days by number');
+  assert.equal(parser.evidenceStatesAnotherDay('2026-12-28', 'Every Monday'), '', 'no day stated');
+  assert.equal(parser.evidenceStatesAnotherDay('2026-12-06', 'Saturday, December 5, 2026; ends at 3:00 AM', { overnightEnd: true }), '');
+  assert.equal(parser.evidenceStatesAnotherDay('2026-12-06', 'Saturday, December 5, 2026'), '12-05');
+  assert.equal(parser.evidenceStatesAnotherDay('2025-10-02', 'Thursday 1st October'), '10-01');
+});
+
+// Deck audit 2026-12-26: a New Year's Eve flyer says "CHAMPAGNE TOAST AT
+// MIDNIGHT"; the model returned endTime 00:00 quoting it, and that "end"
+// outranked the 4 AM on the ticket page and the 3 AM on the venue's calendar.
+test('an end time read off a moment of the night ("TOAST AT MIDNIGHT") is dropped; a stated end is kept', () => {
+  const parser = createParser();
+  const source = 'NEW YEAR\'S EVE\nDEC 31, 2026\n9PM\nCHAMPAGNE TOAST AT MIDNIGHT\n12:00 AM\nOpen until 4am';
+  const run = (endTime, evidence) => {
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const result = parser.validateAiEventEvidence(
+        { endTime, __fieldEvidence: { endTime: evidence } },
+        { html: source }, {}, null,
+        { evidenceContext: parser.buildAiEvidenceContextFromText(source), validationContext: { imageEvidenceUrls: new Set() } }
+      );
+      return { ...result, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+  const toast = run('00:00', 'OCR_IMAGE_TEXT: "CHAMPAGNE TOAST AT MIDNIGHT" and PRE-PARSED HELPER DATA: ["12:00 AM"]');
+  assert.equal(toast.event.endTime, undefined);
+  assert.ok(toast.report.dropped.some(entry => entry.key === 'endTime' && entry.reason === 'moment-cited-evidence'), JSON.stringify(toast.report.dropped));
+  assert.ok(toast.logs.some(line => line.includes('🕛🚫 MOMENT NOT END')));
+  assert.equal(run('04:00', 'Open until 4am').event.endTime, '04:00');
+
+  assert.equal(parser.evidenceCitesMomentOnly('CONTEST at 5PM'), true);
+  assert.equal(parser.evidenceCitesMomentOnly('DJ takes over the decks at 10 PM'), true);
+  assert.equal(parser.evidenceCitesMomentOnly('returning to dock at 6:00 p.m.'), false, 'an end-side word');
+  assert.equal(parser.evidenceCitesMomentOnly('Ends at 2am'), false);
+  assert.equal(parser.evidenceCitesMomentOnly('9PM - 3AM, toast at midnight'), false, 'a range states an end');
+  assert.equal(parser.evidenceCitesMomentOnly('10pm til late'), false);
+  assert.equal(parser.evidenceCitesMomentOnly('3 AM'), false, 'a bare clock is left to the other checks');
+});

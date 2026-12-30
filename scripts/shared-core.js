@@ -21728,6 +21728,29 @@ Rules:
         return firstParty.concat(aggregators);
     }
 
+    // Does the page a crawl-out opened state the CLOCK of the row's night?
+    // { statesEnd } when the page's record carries a start time of its own
+    // (not a day alone, not a midnight placeholder) within twelve hours of
+    // the row's start; null otherwise, and for every record whose date is
+    // not the page's statement about this night.
+    getCrawlOutPageClock(row, pageRecord, flags = {}) {
+        if (!row || !pageRecord || flags.standing || flags.umbrella || flags.computed) return null;
+        if (pageRecord._dateOrigin && pageRecord._dateOrigin.kind === 'rrule-fallback') return null;
+        if (pageRecord._noTimeStated === true || pageRecord._timezoneUnresolved) return null;
+        const pageStart = SharedCore.toEpochMillis(pageRecord.startDate);
+        const rowStart = SharedCore.toEpochMillis(row.startDate);
+        if (!Number.isFinite(pageStart) || !Number.isFinite(rowStart)) return null;
+        if (Math.abs(pageStart - rowStart) > 12 * 60 * 60 * 1000) return null;
+        const zone = pageRecord.timezone || row.timezone || this.getCityTimezone(pageRecord.city || row.city) || null;
+        if (!zone) return null;
+        const wall = this.getZonedWallParts(pageRecord.startDate, zone);
+        if (!wall || (wall.hour === 0 && wall.minute === 0)) return null;
+        const pageEnd = SharedCore.toEpochMillis(pageRecord.endDate);
+        const statesEnd = Number.isFinite(pageEnd) && pageEnd > pageStart
+            && pageRecord._endDateDefaulted !== true && pageRecord.endUnknown !== true && !pageRecord._endDateMissing;
+        return { statesEnd };
+    }
+
     // AN AGGREGATOR'S RECORD IS A POINTER: FOLLOW IT TO THE EVENT'S OWN PAGE.
     //
     // An aggregator's card is a summary. The Bear Calendar's feed gives a
@@ -21914,7 +21937,7 @@ Rules:
             return Number.isFinite(start) && Number.isFinite(end) && end - start > 36 * 60 * 60 * 1000;
         };
         const blank = (value) => value === null || value === undefined || value === '';
-        for (const { child: rawChild, parent, url, pageParties } of keptCollector) {
+        for (const { child: rawChild, parent, url, pageParties, standing } of keptCollector) {
             if (!list.includes(parent)) continue;
             const before = current.get(parent) || parent;
             // A row that spans several days is a programme's umbrella, and
@@ -21964,10 +21987,45 @@ Rules:
                     else delete merged[field];
                 }
             }
+            // The hours are the page's. The row is an aggregator's and the
+            // page is the event's own, reached through the row's own link:
+            // when the page states a clock for the row's night, the row's
+            // clock is a copy that went stale or a template (deck audit
+            // 2026-12-26: an aggregator's "6:00 PM - 10:30 PM", the same
+            // on every one of its rows for that party, stood on the card
+            // whose ticket link — the venue's own listing — said 10 PM to
+            // 4 AM; the ordinary merge had kept the row's hours as "the
+            // configured listing's own value"). Not for a standing page's
+            // cadence, a computed date, a programme item, or a page that
+            // names only the day; and only within the row's own night.
+            const pageClock = this.getCrawlOutPageClock(before, child, { standing, umbrella: umbrellaRow && oneNightRecord, computed: child !== rawChild });
+            let rowEndDropped = false;
+            if (pageClock) {
+                const ms = (value) => SharedCore.toEpochMillis(value);
+                const startMoved = ms(before.startDate) !== ms(child.startDate);
+                const endMoved = pageClock.statesEnd && ms(before.endDate) !== ms(child.endDate);
+                if (startMoved || endMoved) {
+                    const zone = child.timezone || before.timezone || this.getCityTimezone(before.city) || null;
+                    const clock = (value) => this.formatLocalClockTime(value, zone) || '?';
+                    const was = `${clock(before.startDate)}${blank(before.endDate) ? '' : `–${clock(before.endDate)}`}`;
+                    merged.startDate = child.startDate;
+                    if (pageClock.statesEnd) {
+                        merged.endDate = child.endDate;
+                        for (const stamp of ['_endDateDefaulted', 'endUnknown', '_endDateMissing']) delete merged[stamp];
+                    } else {
+                        // The row's end belonged to the row's start.
+                        delete merged.endDate;
+                        rowEndDropped = true;
+                    }
+                    if (child.timezone) merged.timezone = child.timezone;
+                    console.log(`🧭🕘 CRAWL-OUT CLOCK: "${before.title || 'event'}" ← ${url}: the event's own page states ${clock(child.startDate)}${pageClock.statesEnd ? `–${clock(child.endDate)}` : ' and no end'}; ${sourceName}'s row said ${was} — an aggregator's hours never stand over the page they point at`);
+                }
+            }
             for (const field of ['website', 'url']) {
                 if (!blank(before[field])) merged[field] = before[field];
             }
             for (const field of reportFields) {
+                if (field === 'endDate' && rowEndDropped) continue;
                 if (blank(merged[field]) && !blank(before[field])) merged[field] = before[field];
             }
             // The record names the town, its page the street: together they
@@ -23308,6 +23366,106 @@ Rules:
         return summary;
     }
 
+    // The first-party record an aggregator's copy IS, when the copy's own
+    // clock is no claim. The exact-slot test (isAggregatorCopyInSiteEventSlot)
+    // asks for the same start; two kinds of copy cannot pass it and are
+    // still one party with the event's own record (deck audit 2026-12-26,
+    // one New Year's Eve at one bar carded three times):
+    //   • 'day': the copy names only the day (an all-day feed row) and
+    //     points at a site read this run, which lists exactly one event
+    //     that day, at the copy's place.
+    //   • 'flyer-clock': the copy's own flyer states another clock than
+    //     its row (_flyerTimeConflict — the row said 22:00, the flyer it
+    //     published says 9PM), and a first-party source read this run
+    //     lists, at the copy's place, an event starting at the flyer's
+    //     clock that day.
+    // Exactly one such first-party record in the run, with a place on both
+    // sides, no contradicting place and no identity contradiction; anything
+    // else returns null and the copy goes on to the pointer rules.
+    findAggregatorSoftClockOwner(copy, runRecords, target, listings) {
+        if (!copy || typeof copy !== 'object' || !this.isAggregatorRecord(copy)) return null;
+        const zone = copy.timezone || this.getCityTimezone(copy.city) || null;
+        if (!zone) return null;
+        const day = this.normalizeEventDateLocal(copy.startDate, zone);
+        if (!day) return null;
+        const whole = SharedCore.allDayDaysInZone(copy.startDate, copy.endDate, zone);
+        const dayOnly = Boolean(whole && whole.startDay === whole.endDay);
+        const minutesOf = (clock) => {
+            const match = /^(\d{1,2}):(\d{2})$/.exec(String(clock || '').trim());
+            return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+        };
+        const flyerMinutes = !dayOnly && copy._flyerTimeConflict && typeof copy._flyerTimeConflict === 'object'
+            ? minutesOf(copy._flyerTimeConflict.flyerTime) : null;
+        if (dayOnly ? !target : flyerMinutes === null) return null;
+        if (!dayOnly) {
+            // The flyer corrects the row's hour; it does not move the night.
+            const rowMinutes = minutesOf(this.formatLocalClockTime(copy.startDate, zone));
+            if (rowMinutes === null || Math.abs(rowMinutes - flyerMinutes) > 120) return null;
+        }
+        const shape = this.buildIdentityComparisonShape(copy);
+        if (!(shape.bar || shape.address)) return null;
+        const inSlot = (record) => {
+            if (!record || typeof record !== 'object' || record === copy || this.isAggregatorRecord(record)) return false;
+            const recordZone = record.timezone || zone;
+            if (this.normalizeEventDateLocal(record.startDate, recordZone) !== day) return false;
+            const clock = minutesOf(this.formatLocalClockTime(record.startDate, recordZone));
+            if (clock === null || clock === 0) return false;
+            if (!dayOnly && Math.abs(clock - flyerMinutes) > 15) return false;
+            const other = this.buildIdentityComparisonShape(record);
+            if (!(other.bar || other.address)) return false;
+            if (!this.areIdentityPlacesSimilar(shape, other)) return false;
+            if (this.haveContradictingPlaceEvidence(shape, other, copy, record)) return false;
+            if (this.areDistinctPublishedFeedRows(copy, record)) return false;
+            return !this.getIdentityContradiction(copy, record);
+        };
+        const siteRecords = target && Array.isArray(target.events) ? target.events : [];
+        const listed = dayOnly
+            ? siteRecords.filter(inSlot)
+            : [...siteRecords, ...(Array.isArray(listings) ? listings : []).flatMap(listing => listing.records.map(entry => entry.record))].filter(inSlot);
+        if (listed.length === 0 || (dayOnly && listed.length !== 1)) return null;
+        const inRun = (Array.isArray(runRecords) ? runRecords : []).filter(inSlot);
+        if (inRun.length !== 1) return null;
+        return {
+            own: inRun[0],
+            kind: dayOnly ? 'day' : 'flyer-clock',
+            day,
+            clock: this.formatLocalClockTime(inRun[0].startDate, inRun[0].timezone || zone),
+            rowClock: dayOnly ? '' : this.formatLocalClockTime(copy.startDate, zone),
+            flyerRaw: dayOnly ? '' : String(copy._flyerTimeConflict.flyerRaw || copy._flyerTimeConflict.flyerTime || '')
+        };
+    }
+
+    // The first-party record whose ticket page an aggregator's copy carries
+    // under another YEAR: the site the copy points at lists events with that
+    // event-specific ticket link on one day only, that day is the copy's
+    // month and day in another year, the clocks agree within fifteen
+    // minutes, and exactly one first-party record of the run is that event.
+    findAggregatorYearSlipOwner(copy, runRecords, target) {
+        if (!copy || !this.isAggregatorRecord(copy) || !target || !Array.isArray(target.events)) return null;
+        const ticketKey = this.normalizeTicketUrlForIdentity(copy.ticketUrl);
+        if (!ticketKey) return null;
+        const zone = copy.timezone || this.getCityTimezone(copy.city) || null;
+        const day = this.normalizeEventDateLocal(copy.startDate, zone);
+        if (!day) return null;
+        const dayOf = (record) => this.normalizeEventDateLocal(record.startDate, record.timezone || zone);
+        const sells = (record) => record && typeof record === 'object' && record !== copy && !this.isAggregatorRecord(record)
+            && this.normalizeTicketUrlForIdentity(record.ticketUrl) === ticketKey;
+        const siteDays = new Set(target.events.filter(sells).map(dayOf).filter(Boolean));
+        if (siteDays.size !== 1) return null;
+        const ownDay = [...siteDays][0];
+        if (ownDay === day || ownDay.slice(5) !== day.slice(5)) return null;
+        const inRun = (Array.isArray(runRecords) ? runRecords : []).filter(record => sells(record) && dayOf(record) === ownDay);
+        if (inRun.length !== 1) return null;
+        const minutes = (record) => {
+            const match = /^(\d{1,2}):(\d{2})$/.exec(this.formatLocalClockTime(record.startDate, record.timezone || zone) || '');
+            return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+        };
+        const a = minutes(copy);
+        const b = minutes(inRun[0]);
+        if (a === null || b === null || Math.abs(a - b) > 15) return null;
+        return { own: inRun[0], ownDay, years: Math.abs(Number(day.slice(0, 4)) - Number(ownDay.slice(0, 4))) };
+    }
+
     reconcileAggregatorPointers(events, results = {}) {
         const list = Array.isArray(events) ? events.filter(event => event && typeof event === 'object') : [];
         const summary = { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 };
@@ -23360,6 +23518,35 @@ Rules:
                 summary.venueOtherNight++;
                 continue;
             }
+            // One party under a clock that is no claim
+            // (findAggregatorSoftClockOwner): the copy folds into the
+            // event's own record, which keeps every field it states.
+            const soft = this.findAggregatorSoftClockOwner(event, list, target, venueListings);
+            if (soft && events.indexOf(soft.own) !== -1 && events.indexOf(event) !== -1) {
+                const own = soft.own;
+                const ownSource = String((own._parserConfig && own._parserConfig.name) || 'its own source');
+                const merged = this.mergeAggregatorCopyIntoOwnRecord(own, event);
+                merged._aggregatorCopiesFolded = [...(Array.isArray(own._aggregatorCopiesFolded) ? own._aggregatorCopiesFolded : []), {
+                    aggregator,
+                    title: String(event.title || ''),
+                    startDate: event.startDate instanceof Date ? event.startDate.toISOString() : String(event.startDate || ''),
+                    bar: String(event.bar || ''),
+                    day: soft.day,
+                    site: target ? target.site : '',
+                    source: ownSource,
+                    renamed: !SharedCore.titlesReadTheSame(event.title, own.title),
+                    softClock: soft.kind
+                }];
+                events[events.indexOf(own)] = merged;
+                list[list.indexOf(own)] = merged;
+                events.splice(events.indexOf(event), 1);
+                const why = soft.kind === 'day'
+                    ? `the copy names only the day and points at ${target.site}, which lists exactly one event that day at that place`
+                    : `the copy's row says ${soft.rowClock} and its own flyer says ${soft.flyerRaw}, the hour ${ownSource} lists at that place`;
+                console.log(`🧭🕰️ AGGREGATOR SLOT: "${event.title || 'event'}" (${aggregator}, ${soft.day}) is ${ownSource}'s "${own.title || 'event'}" (${own.bar || own.address || 'same place'}, ${soft.clock}) — ${why}; the copy folds in and fills blanks only`);
+                summary.foldedSoftClock = (summary.foldedSoftClock || 0) + 1;
+                continue;
+            }
             if (!target) continue;
             const day = this.normalizeEventDateLocal(event.startDate, event.timezone || null);
             if (!day) continue;
@@ -23394,6 +23581,36 @@ Rules:
                     continue;
                 }
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) sits in a slot ${target.site} lists ${slotOnSite.length === 1 ? 'once' : `${slotOnSite.length} times`} (${slotInRun.length} such record${slotInRun.length === 1 ? '' : 's'} in the run) — two parties in one slot? Not folded; the deck decides`);
+            }
+            // One ticket page sells one event. The copy carries the very
+            // ticket page the site's own record carries, on the same day of
+            // the year at the same clock, a whole number of years away: the
+            // aggregator slipped the year (deck audit 2026-12-26: a holiday
+            // party the organiser and its ticket page dated Sunday Dec 20,
+            // 2026 was carded for Monday Dec 20, 2027 from a feed row with
+            // the same ticket link). The copy is that event; the site's own
+            // date stands.
+            const yearSlip = this.findAggregatorYearSlipOwner(event, list, target);
+            if (yearSlip && events.indexOf(yearSlip.own) !== -1 && events.indexOf(event) !== -1) {
+                const own = yearSlip.own;
+                const merged = this.mergeAggregatorCopyIntoOwnRecord(own, event);
+                merged._aggregatorCopiesFolded = [...(Array.isArray(own._aggregatorCopiesFolded) ? own._aggregatorCopiesFolded : []), {
+                    aggregator,
+                    title: String(event.title || ''),
+                    startDate: event.startDate instanceof Date ? event.startDate.toISOString() : String(event.startDate || ''),
+                    bar: String(event.bar || ''),
+                    day,
+                    site: target.site,
+                    source: target.source,
+                    renamed: !SharedCore.titlesReadTheSame(event.title, own.title),
+                    yearSlip: yearSlip.ownDay
+                }];
+                events[events.indexOf(own)] = merged;
+                list[list.indexOf(own)] = merged;
+                events.splice(events.indexOf(event), 1);
+                console.log(`🧭🎟️ AGGREGATOR TICKET PAGE: "${event.title || 'event'}" (${aggregator}, ${day}) carries the ticket page of ${target.source}'s "${own.title || 'event'}" on ${yearSlip.ownDay} — the same day and hour, ${yearSlip.years} year${yearSlip.years === 1 ? '' : 's'} apart; one ticket page sells one event, so the year is ${aggregator}'s slip and the copy folds in`);
+                summary.foldedYearSlip = (summary.foldedYearSlip || 0) + 1;
+                continue;
             }
             const backing = target.dropped.find(candidate => this.normalizeEventDateLocal(candidate.startDate, candidate.timezone || event.timezone || null) === day);
             if (backing) {
