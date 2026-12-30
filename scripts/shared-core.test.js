@@ -11808,6 +11808,117 @@ test('incident phase 2 (enrich flow): corroborated bar beats uncorroborated in b
   assert.equal(mergedC.bar, 'MASSIVE');
 });
 
+// Run 20261226, "FRIENDS OF GOLDILOCKS (BEAR WKND)": the home page's card
+// (source ai-web, the only source in the priority list) said "POCONOS, PA";
+// the site's calendar widget row (source elfsight) carried the curated
+// street. Priority picked the region without a word.
+test('parser merge: a place name from the priority source does not replace the curated street the other record carries', async () => {
+  const core = new SharedCore({
+    seattle: { timezone: 'America/Los_Angeles', calendar: 'chunky-dad-seattle', patterns: ['seattle'] }
+  }, { eventSchema: EventSchema, bars: { seattle: [SEATTLE_CUFF_BAR] } });
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, addressSource: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const page = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'ai-web', address: 'CAPITOL HILL, WA', addressSource: 'page', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'elfsight', address: SEATTLE_CUFF_BAR.address, addressSource: 'curated', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.address, SEATTLE_CUFF_BAR.address, 'the street stays');
+    assert.equal(merged.addressSource, 'curated', 'and its stamp follows it');
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📍 PLACE NAME ≠ ADDRESS: "BEAR WKND" field=address') && line.includes('CAPITOL HILL, WA')),
+      `the rule says so: ${JSON.stringify(lines.filter(line => line.includes('MERGE') || line.includes('PLACE')))}`);
+  }
+
+  // Two different numbered streets are a contradiction priority still decides.
+  const otherStreet = { ...page, address: '99 Pike St, Seattle, WA' };
+  const adapter = buildArbitrationAdapter({});
+  const kept = await core.mergeParsedEvents({ ...widget }, otherStreet, { httpAdapter: adapter });
+  assert.equal(kept.address, '99 Pike St, Seattle, WA', 'priority decides between two numbered streets as before');
+
+  // No curated bar to answer: priority stands.
+  const unknownBar = await core.mergeParsedEvents({ ...widget, bar: 'Somewhere', address: '5 Side St, Seattle' }, { ...page, bar: 'Somewhere' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(unknownBar.address, 'CAPITOL HILL, WA', 'with nothing to decide by, priority stands');
+});
+
+test('parser merge: a description that is only the title does not replace the other record\'s own words', async () => {
+  const core = createCore();
+  const priorities = { description: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const words = 'Goldilocks and her friends take over the camp for four days of pool, woods and dance floor.';
+  const page = { title: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', city: 'seattle', startDate: start, source: 'ai-web', description: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'Friends of Goldilocks (Bear Wknd)', city: 'seattle', startDate: start, source: 'elfsight', description: words, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.description, words);
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📝 TITLE ≠ DESCRIPTION: ')), 'the rule says so');
+  }
+  // A priority description with words of its own still wins as before.
+  const own = await core.mergeParsedEvents({ ...widget }, { ...page, description: 'Bear weekend at the camp.' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(own.description, 'Bear weekend at the camp.');
+});
+
+// Run 20261226, "TRUCK STOP": the venue's own page placed the party in its
+// second room (item location and text: "9 Bob Note, 270 Meserole Street");
+// the party's poster, read off the ticket page, printed the main room
+// ("3 Dollar Bill, 260 Meserole Street"). Source priority kept the poster's
+// street and nothing on the card said another one had been stated.
+test('parser merge: two different numbered streets under one-sided priority are kept as priority says, and the card says so', async () => {
+  const core = createCore();
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, bar: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-01-01T21:00:00.000Z');
+  const base = { title: 'TRUCK STOP', city: 'seattle', startDate: start, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const page = { ...base, source: 'squarespace', bar: 'Second Room', address: '270 Meserole Street, Brooklyn, NY, 11206' };
+  const poster = { ...base, source: 'ai-web', bar: 'Main Room', address: '260 Meserole St, Brooklyn, NY 11206' };
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => { warns.push(String(message)); };
+  let merged;
+  let again;
+  try {
+    merged = await core.mergeParsedEvents({ ...page }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+    // A later merge that leaves the address alone carries the note along.
+    again = await core.mergeParsedEvents(merged, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(merged.address, '260 Meserole St, Brooklyn, NY 11206', 'priority still decides');
+  assert.ok(warns.some(line => line.includes('📍 TWO STREETS: "TRUCK STOP"') && line.includes('270 Meserole Street') && line.includes('Second Room')),
+    `the contradiction is logged: ${JSON.stringify(warns)}`);
+  assert.equal(again._placeContradiction.other, '270 Meserole Street, Brooklyn, NY, 11206');
+  const evidence = core.buildEventEvidenceLines(again);
+  assert.ok(evidence.some(line => line.startsWith('⚠️ another reading of this event states "270 Meserole Street, Brooklyn, NY, 11206" (Second Room)')),
+    `the card says so: ${JSON.stringify(evidence)}`);
+
+  // One address in two spellings is no contradiction.
+  const same = await core.mergeParsedEvents({ ...page, address: '260 Meserole Street, Brooklyn, NY, 11206' }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(same._placeContradiction, undefined);
+  // An address that later changes drops the note about the old one.
+  assert.deepEqual(core.buildEventEvidenceLines({ ...again, address: '1 Other St' }).filter(line => line.includes('another reading')), []);
+});
+
 test('incident phase 2 (calendar flow): uncorroborated scraped bar never clobbers the calendar bar — stamped or legacy-unstamped', async () => {
   const core = createCore();
 
@@ -12334,6 +12445,23 @@ function createEvidencePanelCore() {
     bars: { seattle: [SEATTLE_CUFF_BAR] }
   });
 }
+
+// Run 20261226, "TARDEO - DADDY XMAS - AQUA EMPORIO 28/12": the aggregator
+// row said venue "AQUA EMPORIO", city "Estepona"; the card took bar, pin and
+// city from the curated Torremolinos bar and kept "Estepona" as its address.
+test('evidence: a bare place name the curated bar\'s address never says is flagged on the card', () => {
+  const core = createEvidencePanelCore();
+  const curatedAddress = SEATTLE_CUFF_BAR.address;
+  const flagged = core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address: 'Tacoma', location: SEATTLE_CUFF_BAR.coordinates });
+  assert.ok(flagged.some(line => line.startsWith('⚠️ address "Tacoma" is a place the curated "The Cuff Complex" address does not name')),
+    `expected the mismatch line, got: ${JSON.stringify(flagged)}`);
+  const quiet = (address) => core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address })
+    .filter(line => line.includes('does not name'));
+  assert.deepEqual(quiet('Seattle, WA'), [], 'the calendar city\'s own name is no contradiction');
+  assert.deepEqual(quiet(curatedAddress), [], 'the curated address itself');
+  assert.deepEqual(quiet('99 Other Road, Tacoma'), [], 'a numbered street is left to the merge, never flagged here');
+  assert.deepEqual(core.buildEventEvidenceLines({ bar: 'Unknown Bar', city: 'seattle', address: 'Tacoma' }).filter(line => line.includes('does not name')), [], 'no curated bar, no line');
+});
 
 test('evidence: pin ↔ curated bar distance in meters, ⚠️ beyond 150 m', () => {
   const core = createEvidencePanelCore();
@@ -34998,6 +35126,44 @@ test('crawl-out: aggregators run last, results stay in config order, and a kept 
   assert.equal(record.bearSource, 'keyword');
   assert.equal(record.tags, 'leather');
   assert.equal(results.parserResults[0].events.length, 1, 'the page record is folded in, never added');
+});
+
+// Run 20261226, "Cheers! New Year's Bear Party": the aggregator row stated no
+// address; the map lent it "Oppelner Straße, Berlin" (addressSource geo-poi).
+// Its own page states "Bi Nuu, 10997 Berlin, BE". The town join read the map
+// line as "the town the record named" (no digit) and the page line as "the
+// street" (a postcode is a digit): "Bi Nuu, 10997 Berlin, BE, Oppelner
+// Straße, Berlin".
+test('crawl-out: a line the map lent the record is not the town it named, and a part the page already says is not said twice', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Oppelner Straße, Berlin', addressSource: 'geo-poi', website: own, isBearEvent: true, bearSource: 'keyword' },
+      { title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: 'Springfield, IL', website: second, isBearEvent: true, bearSource: 'keyword' }
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE' }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: '12 Illinois St, IL' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].address, 'Bi Nuu, 10997 Berlin, BE', 'the page\'s own line stands; the map line is not appended');
+  assert.ok(logs.some(line => line.includes('🧭 TOWN, NOT A MAP LINE') && line.includes('Oppelner Straße, Berlin')), 'the rule says so');
+  assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
 });
 
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {

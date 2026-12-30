@@ -13334,6 +13334,33 @@ Rules:
         return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
     }
 
+    // The event's address is a bare place name (no number) and the curated
+    // bar its name matches in its city has an address that shares no word
+    // with it — nor does any name the calendar city answers to. Returns
+    // { address, bar } or null. Reads only the event, data/bars and the city
+    // config; decides nothing.
+    getAddressPlaceCuratedBarMismatch(event, cityKey) {
+        const address = event && typeof event.address === 'string' ? event.address.trim() : '';
+        const bar = event && typeof event.bar === 'string' ? event.bar.trim() : '';
+        if (!address || !bar || /\d/.test(address)) return null;
+        const cityBars = this.getCuratedCityBars(cityKey);
+        const curated = cityBars ? this.findCuratedBarByName(cityBars, bar) : null;
+        const curatedAddress = curated && typeof curated.address === 'string' ? curated.address.trim() : '';
+        if (!curatedAddress || address === curatedAddress) return null;
+        const words = (text) => this.foldDiacritics(String(text || '')).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2);
+        const stated = words(address);
+        if (stated.length === 0) return null;
+        const cityConfig = this.cities && cityKey ? (this.cities[cityKey] || this.cities[String(cityKey).toLowerCase()]) : null;
+        const known = new Set([
+            ...words(curatedAddress),
+            ...words(curated.name),
+            ...words(cityKey),
+            ...(cityConfig && Array.isArray(cityConfig.patterns) ? cityConfig.patterns.flatMap(pattern => words(pattern)) : [])
+        ]);
+        if (stated.some(word => known.has(word))) return null;
+        return { address, bar: curated };
+    }
+
     // Evidence lines for one event (or an event-shaped venue candidate).
     // context.cityKey overrides event.city for the config lookups (candidates
     // carry their own city key). Returns an array of short strings; [] when
@@ -13360,6 +13387,33 @@ Rules:
                     lines.push(`${warn}pin is ${this.formatEvidenceDistance(km)} from curated "${curated.name}" pin`);
                 }
             }
+        }
+
+        // Address ↔ curated bar: a card whose bar, pin and city are the
+        // curated bar's while its address is a bare place name that bar's
+        // address never says contradicts itself (run 20261226: an aggregator
+        // row gave venue "AQUA EMPORIO", city "Estepona"; the curated bar of
+        // that name is in Torremolinos, 60 km away — the card read "Aqua
+        // Emporio … Estepona" over a Torremolinos pin and nothing said so).
+        // Either the row's town is wrong or the bar is a namesake; that is
+        // the owner's call, so the card says it. Only a line with no number
+        // (a town or district, never a street the bar may also front), and
+        // only when it shares no word with the curated address or the names
+        // the calendar city answers to.
+        if (bar) {
+            const mismatch = this.getAddressPlaceCuratedBarMismatch(event, cityKey);
+            if (mismatch) {
+                lines.push(`⚠️ address "${mismatch.address}" is a place the curated "${mismatch.bar.name}" address does not name (${mismatch.bar.address})`);
+            }
+        }
+
+        // Two streets, one event: another reading of this event stated a
+        // different numbered street and source priority kept this one
+        // (_placeContradiction, stamped by mergeParsedEvents).
+        const otherStreet = event._placeContradiction && typeof event._placeContradiction === 'object' ? event._placeContradiction : null;
+        if (otherStreet && typeof otherStreet.other === 'string' && otherStreet.other.trim()
+            && typeof event.address === 'string' && event.address === otherStreet.kept) {
+            lines.push(`⚠️ another reading of this event states "${otherStreet.other}"${otherStreet.otherBar ? ` (${otherStreet.otherBar})` : ''} — a different street than the one shown`);
         }
 
         // Pin ↔ city center: a sanity radius, not an identity check — venues
@@ -21919,12 +21973,28 @@ Rules:
             // The record names the town, its page the street: together they
             // are the address ("448 E. Brighton Avenue" alone is a street in
             // a hundred towns).
+            // …but only a town the RECORD stated. A line the map lent the
+            // record (addressSource geo-poi: "Oppelner Straße, Berlin",
+            // adopted from the venue's map entry) is a street nobody's page
+            // wrote, and it has no digit either — joined to the page's own
+            // "Bi Nuu, 10997 Berlin, BE" it made "Bi Nuu, 10997 Berlin, BE,
+            // Oppelner Straße, Berlin" (run 20261226). The page's line stands
+            // alone there; and a part the page line already says is never
+            // said twice.
             const town = String(before.address || '').trim();
             const street = String(merged.address || '').trim().replace(/[\s,;]+$/, '');
             if (street && street !== String(merged.address || '')) merged.address = street;
             if (town && !/\d/.test(town) && /\d/.test(street)
                 && !street.toLowerCase().includes(town.split(',')[0].trim().toLowerCase())) {
-                merged.address = `${street}, ${town}`;
+                if (before.addressSource === 'geo-poi') {
+                    console.log(`🧭 TOWN, NOT A MAP LINE: "${before.title || 'event'}" — the record's address "${town}" came from a map entry, not from its row, so it is not joined to the page's own "${street}"`);
+                } else {
+                    // Whole words only: "CA" is not inside "Chancellor".
+                    const saysPart = (part) => new RegExp(`(^|[^\\p{L}\\p{N}])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(street);
+                    const newParts = town.split(',').map(part => part.trim())
+                        .filter(part => part && !saysPart(part));
+                    if (newParts.length > 0) merged.address = `${street}, ${newParts.join(', ')}`;
+                }
             }
             this.applyAllDayConvention(merged);
             const changes = [];
@@ -23633,6 +23703,12 @@ Rules:
 
         // Track merge decisions for important fields
         const mergeDecisions = [];
+        // Set by the place-name rung below when it keeps the address of the
+        // record priority would have passed over.
+        let addressProvenanceRecord = null;
+        // Set when one-sided priority decides between two different
+        // numbered streets (see TWO STREETS below).
+        let placeContradiction = null;
         // Conflicts where the priority arrays are non-decisive — deferred to AI.
         // Each carries the deterministic fallback so a failed arbitration reproduces
         // today's behavior exactly.
@@ -24055,6 +24131,100 @@ Rules:
             const existingIndex = priorityConfig.priority.indexOf(existingSource);
             const newIndex = priorityConfig.priority.indexOf(newSource);
 
+            // A TITLE IS NOT A DESCRIPTION, WHOEVER SAYS IT. Same silent pick
+            // as the address rung below, same run and card: the home page's
+            // description of the weekend was its own name, "FRIENDS OF
+            // GOLDILOCKS (BEAR WKND)"; the widget row's was the paragraph the
+            // site wrote. When the priority side's description is nothing
+            // but a title either record carries and the other side says
+            // more, the other side's words stay.
+            if (fieldName === 'description' && (existingIndex === -1) !== (newIndex === -1)
+                && typeof existingValue === 'string' && typeof newValue === 'string'
+                && !isEmpty(existingValue) && !isEmpty(newValue)) {
+                const priorityIsExisting = existingIndex !== -1;
+                const priorityValue = priorityIsExisting ? existingValue : newValue;
+                const otherValue = priorityIsExisting ? newValue : existingValue;
+                const letters = (text) => this.foldDiacritics(String(text || '')).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+                const titleKeys = [existingEvent.title, newEvent.title].map(letters).filter(Boolean);
+                const priorityKey = letters(priorityValue);
+                if (priorityKey && titleKeys.includes(priorityKey) && !titleKeys.includes(letters(otherValue))
+                    && letters(otherValue).length > priorityKey.length) {
+                    mergedEvent[fieldName] = otherValue;
+                    console.log(`📝 TITLE ≠ DESCRIPTION: "${mergeEventTitle}" field=description — the ${priorityIsExisting ? existingSource : newSource} record's description is only the event's name; the ${priorityIsExisting ? newSource : existingSource} record's own words stay (${otherValue.length} chars)`);
+                    mergeDecisions.push({
+                        field: fieldName,
+                        existingValue: existingValue,
+                        newValue: newValue,
+                        chosenValue: otherValue,
+                        reason: 'a description that is only the title is not a description'
+                    });
+                    return;
+                }
+            }
+
+            // A PLACE NAME IS NOT AN ADDRESS, WHOEVER SAYS IT. When only one
+            // record's source is in the priority list, priority picks its
+            // value without a word and the address ladder never runs (it is
+            // consulted on a tie only). Run 20261226, a campground's own
+            // site: the home page's card said "POCONOS, PA"; the calendar
+            // widget's row for the same weekend carried the curated "446 MT
+            // NEBO RD, EAST STROUDSBURG, PA, 18301"; the widget's source is
+            // not in the list, so the card shipped with the region for an
+            // address while its six sibling weekends had the street. Only
+            // this shape: the priority side states no numbered street, the
+            // other side does — then the same deterministic ladder every tie
+            // uses decides (same address / curated bar's address / pin
+            // evidence). When the ladder has no answer, priority stands as
+            // before; two different numbered streets are never touched here.
+            if (fieldName === 'address' && (existingIndex === -1) !== (newIndex === -1)
+                && typeof existingValue === 'string' && typeof newValue === 'string'
+                && !isEmpty(existingValue) && !isEmpty(newValue)) {
+                const priorityIsExisting = existingIndex !== -1;
+                const priorityValue = priorityIsExisting ? existingValue : newValue;
+                const otherValue = priorityIsExisting ? newValue : existingValue;
+                // TWO STREETS, ONE EVENT. Both records state a numbered
+                // street and they are not the same one: priority still
+                // decides (nothing here knows which is right), but never
+                // again without a word. Run 20261226: a venue's own page
+                // placed a party in its second room ("9 Bob Note, 270
+                // Meserole Street", in the item's location and in its text)
+                // while the party's poster printed the main room ("3 Dollar
+                // Bill, 260 Meserole Street"); the poster's reading was the
+                // priority source and the card showed it alone. The other
+                // street rides on the record (_placeContradiction,
+                // underscore — never notes) and the card's evidence says it.
+                {
+                    const parsedPriority = this.parseAddressForComparison(priorityValue);
+                    const parsedOther = this.parseAddressForComparison(otherValue);
+                    if (parsedPriority && parsedOther && !this.isSameStreetAddress(parsedPriority, parsedOther)) {
+                        const otherRecord = priorityIsExisting ? newEvent : existingEvent;
+                        placeContradiction = {
+                            kept: priorityValue,
+                            other: otherValue,
+                            otherBar: typeof otherRecord.bar === 'string' ? otherRecord.bar.trim() : '',
+                            otherSource: priorityIsExisting ? newSource : existingSource
+                        };
+                        console.warn(`📍 TWO STREETS: "${mergeEventTitle}" — the ${priorityIsExisting ? existingSource : newSource} record states "${priorityValue}", the ${placeContradiction.otherSource} record states "${otherValue}"${placeContradiction.otherBar ? ` (${placeContradiction.otherBar})` : ''}; source priority keeps the first, and the card says so`);
+                    }
+                }
+                if (!this.parseAddressForComparison(priorityValue) && this.parseAddressForComparison(otherValue)) {
+                    const resolved = this.resolveConflictDeterministically(fieldName, existingValue, newValue, mergeContext);
+                    if (resolved && (resolved.winner === 'a') !== priorityIsExisting) {
+                        mergedEvent[fieldName] = otherValue;
+                        addressProvenanceRecord = priorityIsExisting ? newEvent : existingEvent;
+                        console.log(`📍 PLACE NAME ≠ ADDRESS: "${mergeEventTitle}" field=address — "${otherValue}" kept over "${priorityValue}" (${resolved.reason}); the ${priorityIsExisting ? existingSource : newSource} record names a place, not a street`);
+                        mergeDecisions.push({
+                            field: fieldName,
+                            existingValue: existingValue,
+                            newValue: newValue,
+                            chosenValue: otherValue,
+                            reason: `a place name is not an address — ${resolved.reason}`
+                        });
+                        return;
+                    }
+                }
+            }
+
             let chosenValue = newValue; // Default
             let reason = 'default';
 
@@ -24169,6 +24339,27 @@ Rules:
         // side stamped (or no image at all) carries no imageSource (fail open).
         delete mergedEvent.imageSource;
         this.setProvenanceSource(mergedEvent, 'image', 'imageSource', newEvent, existingEvent);
+
+        // The street priority passed over stays on the record for the card
+        // (this merge's finding, or one an earlier merge of either record
+        // made about the address that is still the final one).
+        {
+            const finalAddress = typeof mergedEvent.address === 'string' ? mergedEvent.address : '';
+            const carried = [placeContradiction, newEvent._placeContradiction, existingEvent._placeContradiction]
+                .find(note => note && typeof note === 'object' && note.kept === finalAddress && finalAddress !== '');
+            if (carried) mergedEvent._placeContradiction = carried;
+            else delete mergedEvent._placeContradiction;
+        }
+
+        // addressSource follows an address the place-name rung took from the
+        // record priority would have passed over (its stamp, or none).
+        if (addressProvenanceRecord) {
+            if (typeof addressProvenanceRecord.addressSource === 'string' && addressProvenanceRecord.addressSource.trim()) {
+                mergedEvent.addressSource = addressProvenanceRecord.addressSource;
+            } else {
+                delete mergedEvent.addressSource;
+            }
+        }
 
         // barSource follows the finalized bar exactly like imageSource above:
         // the corroboration stamp must always describe the WINNING bar value —
@@ -33383,6 +33574,10 @@ Rules:
             // serialization). Computed AFTER the final merged object exists so
             // the lines describe exactly what will be written.
             analyzedEvent._evidenceLines = this.buildEventEvidenceLines(analyzedEvent, { cityKey: analyzedEvent.city });
+            {
+                const placeLine = analyzedEvent._evidenceLines.find(line => line.startsWith('⚠️ address "') && line.includes(' is a place the curated "'));
+                if (placeLine) console.log(`📍 TOWN ≠ CURATED BAR: "${analyzedEvent.title || 'Unknown'}" — ${placeLine.replace(/^⚠️ /, '')}; flagged on the card, nothing changed`);
+            }
 
             // Detection-only overlong flag for calendar-sourced values: the
             // trim pipeline only ever sees scraped values (and stamps them
