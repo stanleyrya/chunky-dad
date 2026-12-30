@@ -23289,6 +23289,37 @@ Rules:
         };
     }
 
+    // The first-party record whose ticket page an aggregator's copy carries
+    // under another YEAR: the site the copy points at lists events with that
+    // event-specific ticket link on one day only, that day is the copy's
+    // month and day in another year, the clocks agree within fifteen
+    // minutes, and exactly one first-party record of the run is that event.
+    findAggregatorYearSlipOwner(copy, runRecords, target) {
+        if (!copy || !this.isAggregatorRecord(copy) || !target || !Array.isArray(target.events)) return null;
+        const ticketKey = this.normalizeTicketUrlForIdentity(copy.ticketUrl);
+        if (!ticketKey) return null;
+        const zone = copy.timezone || this.getCityTimezone(copy.city) || null;
+        const day = this.normalizeEventDateLocal(copy.startDate, zone);
+        if (!day) return null;
+        const dayOf = (record) => this.normalizeEventDateLocal(record.startDate, record.timezone || zone);
+        const sells = (record) => record && typeof record === 'object' && record !== copy && !this.isAggregatorRecord(record)
+            && this.normalizeTicketUrlForIdentity(record.ticketUrl) === ticketKey;
+        const siteDays = new Set(target.events.filter(sells).map(dayOf).filter(Boolean));
+        if (siteDays.size !== 1) return null;
+        const ownDay = [...siteDays][0];
+        if (ownDay === day || ownDay.slice(5) !== day.slice(5)) return null;
+        const inRun = (Array.isArray(runRecords) ? runRecords : []).filter(record => sells(record) && dayOf(record) === ownDay);
+        if (inRun.length !== 1) return null;
+        const minutes = (record) => {
+            const match = /^(\d{1,2}):(\d{2})$/.exec(this.formatLocalClockTime(record.startDate, record.timezone || zone) || '');
+            return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+        };
+        const a = minutes(copy);
+        const b = minutes(inRun[0]);
+        if (a === null || b === null || Math.abs(a - b) > 15) return null;
+        return { own: inRun[0], ownDay, years: Math.abs(Number(day.slice(0, 4)) - Number(ownDay.slice(0, 4))) };
+    }
+
     reconcileAggregatorPointers(events, results = {}) {
         const list = Array.isArray(events) ? events.filter(event => event && typeof event === 'object') : [];
         const summary = { withheld: 0, backedByDropped: 0, imagesCleared: 0, pageUnread: 0, foldedInSlot: 0, venueOtherNight: 0 };
@@ -23404,6 +23435,36 @@ Rules:
                     continue;
                 }
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) sits in a slot ${target.site} lists ${slotOnSite.length === 1 ? 'once' : `${slotOnSite.length} times`} (${slotInRun.length} such record${slotInRun.length === 1 ? '' : 's'} in the run) — two parties in one slot? Not folded; the deck decides`);
+            }
+            // One ticket page sells one event. The copy carries the very
+            // ticket page the site's own record carries, on the same day of
+            // the year at the same clock, a whole number of years away: the
+            // aggregator slipped the year (deck audit 2026-12-26: a holiday
+            // party the organiser and its ticket page dated Sunday Dec 20,
+            // 2026 was carded for Monday Dec 20, 2027 from a feed row with
+            // the same ticket link). The copy is that event; the site's own
+            // date stands.
+            const yearSlip = this.findAggregatorYearSlipOwner(event, list, target);
+            if (yearSlip && events.indexOf(yearSlip.own) !== -1 && events.indexOf(event) !== -1) {
+                const own = yearSlip.own;
+                const merged = this.mergeAggregatorCopyIntoOwnRecord(own, event);
+                merged._aggregatorCopiesFolded = [...(Array.isArray(own._aggregatorCopiesFolded) ? own._aggregatorCopiesFolded : []), {
+                    aggregator,
+                    title: String(event.title || ''),
+                    startDate: event.startDate instanceof Date ? event.startDate.toISOString() : String(event.startDate || ''),
+                    bar: String(event.bar || ''),
+                    day,
+                    site: target.site,
+                    source: target.source,
+                    renamed: !SharedCore.titlesReadTheSame(event.title, own.title),
+                    yearSlip: yearSlip.ownDay
+                }];
+                events[events.indexOf(own)] = merged;
+                list[list.indexOf(own)] = merged;
+                events.splice(events.indexOf(event), 1);
+                console.log(`🧭🎟️ AGGREGATOR TICKET PAGE: "${event.title || 'event'}" (${aggregator}, ${day}) carries the ticket page of ${target.source}'s "${own.title || 'event'}" on ${yearSlip.ownDay} — the same day and hour, ${yearSlip.years} year${yearSlip.years === 1 ? '' : 's'} apart; one ticket page sells one event, so the year is ${aggregator}'s slip and the copy folds in`);
+                summary.foldedYearSlip = (summary.foldedYearSlip || 0) + 1;
+                continue;
             }
             const backing = target.dropped.find(candidate => this.normalizeEventDateLocal(candidate.startDate, candidate.timezone || event.timezone || null) === day);
             if (backing) {

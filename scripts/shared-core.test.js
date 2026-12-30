@@ -37616,3 +37616,52 @@ test('aggregator pointers: a copy whose clock is no claim (a day-only row pointi
   reconcile(plain, [plain[0]]);
   assert.equal(plain.length, 2);
 });
+
+// Deck audit 2026-12-26, "Bears In Onesies": the organiser's site and its
+// ticket page dated the party Sunday Dec 20, 2026; an aggregator's feed row
+// with the same ticket link said Dec 20, 2027, and was carded as a new event.
+test('aggregator pointers: a copy carrying the site\'s own ticket page on the same day and hour of another year is that event — the year is the aggregator\'s slip', () => {
+  const core = createCore();
+  const SITE = { name: 'City Bear', urls: ['https://citybear.example'] };
+  const FEED = { name: 'Bear Feed', siteRole: 'aggregator', urls: ['https://bearfeed.example/'] };
+  const ticket = 'https://www.eventbrite.com/e/bears-in-onesies-3-tickets-2004834294343';
+  const own = (overrides = {}) => ({
+    title: 'BEARS IN ONESIES', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2026-12-20T21:00:00.000Z', endDate: '2026-12-21T03:00:00.000Z', url: 'https://citybear.example', ticketUrl: ticket, _parserConfig: SITE, ...overrides
+  });
+  const copy = (overrides = {}) => ({
+    title: 'Bears In Onesies: City Bear Holiday Party', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-12-20T21:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z', website: 'https://citybear.example/', ticketUrl: `${ticket}?aff=oddtdtcreator`, _parserConfig: FEED, ...overrides
+  });
+  const reconcile = (events, siteEvents) => withLogs(() => core.reconcileAggregatorPointers(events, { now: new Date('2026-12-26T10:00:00Z'), parserResults: [{ name: 'City Bear', config: SITE, events: siteEvents }] }));
+
+  const first = own();
+  const events = [first, copy()];
+  const { result, logs } = reconcile(events, [first]);
+  assert.equal(events.length, 1, logs.join('\n'));
+  assert.equal(result.foldedYearSlip, 1);
+  assert.equal(events[0].startDate, '2026-12-20T21:00:00.000Z', 'the site\'s own date stands');
+  assert.equal(events[0]._aggregatorCopiesFolded[0].yearSlip, '2026-12-20');
+  assert.ok(logs.some(line => line.includes('🧭🎟️ AGGREGATOR TICKET PAGE') && line.includes('1 year apart')));
+
+  // Another day of the year, another hour, or a site root as the "ticket link": withheld to the deck as before.
+  for (const overrides of [
+    { startDate: '2027-12-21T21:00:00.000Z', endDate: '2027-12-22T03:00:00.000Z' },
+    { startDate: '2027-12-20T23:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z' },
+    { ticketUrl: 'https://www.eventbrite.com/e/another-party-tickets-1' }
+  ]) {
+    const site = own();
+    const left = [site, copy(overrides)];
+    const out = reconcile(left, [site]);
+    assert.equal(left.length, 2);
+    assert.equal(out.result.withheld, 1);
+    assert.ok(left[1]._aggregatorUnbackedWithheld);
+  }
+
+  // The site sells that ticket page on two days (a pass): no single event to be.
+  const a = own();
+  const b = own({ title: 'BEARS IN ONESIES AFTERS', startDate: '2026-12-21T21:00:00.000Z', endDate: '2026-12-22T03:00:00.000Z' });
+  const pass = [a, b, copy()];
+  reconcile(pass, [a, b]);
+  assert.equal(pass.length, 3);
+});
