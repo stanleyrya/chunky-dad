@@ -22484,6 +22484,28 @@ Rules:
                 listedHere.filter((row) => row.sameDoorBy).slice(0, 1).forEach((row) => {
                     if (cardDue) console.log(`🚪 SAME DOOR: saved "${record.title || 'event'}" (${city}, ${day}) at "${fields.bar || fields.address || ''}" and the site's "${row.title}" at "${row.bar || 'the same street'}" are one place by ${row.sameDoorBy} — listed there that night, not moved`);
                 });
+                // THE SITE LISTS THIS NAME ONCE, ON ANOTHER DAY, AND NO SAVED
+                // EVENT HAS THAT ROW. Then that row is this saved event, and
+                // the similar name of this night is its neighbour: Eagle LA,
+                // run 20261226, saved "…MR LEATHER 2027 CONTEST" a day early;
+                // the site listed the contest once (the 9th, the saved
+                // copy's own page, proposed as NEW) and the "…MEET AND
+                // GREET" on the 8th — and the saved contest went on the
+                // deck for removal as a duplicate of the meet and greet. A
+                // name the site lists on several days is a cadence, and its
+                // other nights say nothing about this one.
+                if (similarThatNight.length > 0 && !similarThatNight.some((row) => fold(row.title) === savedTitleFold)) {
+                    const ownName = sameTitle.filter((row) => fold(row.title) === savedTitleFold);
+                    const claimed = ownName.length === 1
+                        && (analyzedIndex.get(`${savedTitleFold}|${ownName[0].day}`) || []).some((twin) => twin.existingIdentifier);
+                    if (ownName.length === 1 && ownName[0].samePlace && !claimed) {
+                        summary.identityMisses += 1;
+                        summary.ownNameElsewhere = (summary.ownNameElsewhere || 0) + 1;
+                        if (cardDue) console.log(`🗓️ OWN NAME ELSEWHERE: saved "${record.title || 'event'}" (${city}, ${day}) — the site lists that exact name once, on ${ownName[0].day} at the same place, and no saved event has that row; "${similarThatNight[0].title}" of ${day} is another event — a date gap, not a duplicate; no card`);
+                        if (prior) cityState[uid] = prior;
+                        return;
+                    }
+                }
                 if (listedHere.length > 0) {
                     const { twins, other } = givenTo(listedHere);
                     if (other) {

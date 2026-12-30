@@ -1057,3 +1057,40 @@ test('buildGoneFromSourceCandidates: one door under two spellings is one place �
   assert.equal(otherDoor.candidates.length, 1);
   assert.equal(otherDoor.candidates[0].reason, 'moved');
 });
+
+test('buildGoneFromSourceCandidates: a name the site lists once, on another day, in a row no saved event has, is that row — the similar name of this night is another event', () => {
+  const { core, row, saved, venueNotes, parser, now, due, capture, merged, filler } = goneShapeFixture();
+  // 1. The contest is saved a day early. The site lists it once, on the 9th
+  // (proposed as NEW), and a similar name — the meet and greet — on the 8th.
+  const meet = row('MR LEATHER 2027 MEET AND GREET', '2027-01-08T08:00:00.000Z');
+  const contest = row('MR LEATHER 2027 CONTEST', '2027-01-10T04:00:00.000Z');
+  const contestSaved = { la: { events: [
+    saved('M', 'MR LEATHER 2027 MEET AND GREET', '2027-01-08T08:00:00.000Z', venueNotes('MR LEATHER 2027 MEET AND GREET')),
+    saved('C', 'MR LEATHER 2027 CONTEST', '2027-01-09T05:00:00.000Z', venueNotes('MR LEATHER 2027 CONTEST'))
+  ] } };
+  const unclaimed = capture(() => core.buildGoneFromSourceCandidates(
+    { parserResults: parser([meet, contest, filler]), analyzedEvents: [merged(meet, 'M', meet.title), { ...contest, _action: 'new' }] },
+    contestSaved, { now, previousUpcoming: due('C', 'MR LEATHER 2027 CONTEST', '2027-01-08') }));
+  assert.equal(unclaimed.result.candidates.length, 0, 'not a duplicate of the meet and greet');
+  assert.deepEqual(unclaimed.result.keptByRun, []);
+  assert.equal(unclaimed.result.summary.ownNameElsewhere, 1);
+  assert.equal(unclaimed.result.state.la.C.misses, 1, 'the streak is frozen');
+  assert.equal(unclaimed.lines.filter((line) => line.includes('🗓️ OWN NAME ELSEWHERE')).length, 1);
+  // …but a name the site lists on several days is a cadence: the weekly
+  // night folded into its special edition still comes up as the extra copy.
+  const special = row('MLK BEER BUST', '2027-01-17T22:00:00.000Z');
+  const weeks = ['2027-01-10', '2027-01-24', '2027-01-31'].map((day) => row('SUNDAY BEER BUST', `${day}T22:00:00.000Z`));
+  const cadence = core.buildGoneFromSourceCandidates(
+    { parserResults: parser([special, ...weeks]), analyzedEvents: [merged(special, 'K', special.title), ...weeks.map((week) => ({ ...week, _action: 'new' }))] },
+    { la: { events: [saved('S', 'SUNDAY BEER BUST', '2027-01-17T22:00:00.000Z', venueNotes('SUNDAY BEER BUST')), saved('K', 'MLK BEER BUST', '2027-01-17T22:00:00.000Z', venueNotes('MLK BEER BUST'))] } },
+    { now, previousUpcoming: due('S', 'SUNDAY BEER BUST', '2027-01-17') });
+  assert.equal(cadence.candidates.length, 1);
+  assert.equal(cadence.candidates[0].reason, 'duplicate');
+  // …and when another saved event already has the other day's row, that row
+  // is not this one.
+  const claimed = core.buildGoneFromSourceCandidates(
+    { parserResults: parser([meet, contest, filler]), analyzedEvents: [merged(meet, 'M', meet.title), merged(contest, 'C2', contest.title)] },
+    contestSaved, { now, previousUpcoming: due('C', 'MR LEATHER 2027 CONTEST', '2027-01-08') });
+  assert.equal(claimed.candidates.length, 1);
+
+});
