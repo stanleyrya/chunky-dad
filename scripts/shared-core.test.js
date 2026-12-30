@@ -37504,3 +37504,42 @@ test('nonDocumentContentType names files and leaves pages, feeds and unlabelled 
   assert.equal(core.nonDocumentContentType(null), '');
   assert.equal(core.nonDocumentContentType({ headers: { 'content-type': 'image/png' } }), 'image/png');
 });
+
+// ── DATED-FILE rung ─────────────────────────────────────────────────────
+// beefdip.com, run 2026-12-26: twelve parties of the 2027 programme kept the
+// saved 2026 flyers ("2026-01-29 TIDAL WAVE FIX.webp": last year's date, DJs
+// and charity) although the page had replaced each on the same site.
+test('image merge: a file named for a date more than half a year before the night loses to the same site\'s undated or this-night file', () => {
+  const core = createCore();
+  const lastYear = 'https://festival.example/wp-content/uploads/2026/01/2026-01-29%20TIDAL%20WAVE%20FIX.webp';
+  const thisYear = 'https://festival.example/wp-content/uploads/2026/12/tidal%20wave.webp';
+  const night = { startDate: '2027-01-28T18:00:00.000Z' };
+  const context = { records: { a: night, b: night }, eventTitle: 'TIDAL WAVE FUNDRAISER POOL PARTY' };
+  for (const field of ['image', 'imageVertical']) {
+    const kept = core.resolveConflictDeterministically(field, lastYear, thisYear, context);
+    assert.equal(kept && kept.winner, 'b', field);
+    assert.match(kept.reason, /named for 2026-01-29, 365 days before this night/);
+    assert.equal(core.resolveConflictDeterministically(field, thisYear, lastYear, context).winner, 'a', `${field}, either slot`);
+  }
+  // A file named for this very night (a day either side) is this edition's too.
+  const thisNight = 'https://festival.example/wp-content/uploads/2027/01/2027-01-28-Tidal-Wave-791x1024.webp';
+  assert.equal(core.resolveConflictDeterministically('image', lastYear, thisNight, context).winner, 'b');
+});
+
+test('image merge: the dated-file rung decides nothing for two old dated files, another site, a recent date, or an event with no start', () => {
+  const core = createCore();
+  const lastYear = 'https://festival.example/uploads/2026-01-29%20TIDAL%20WAVE%20FIX.webp';
+  const alsoLastYear = 'https://festival.example/uploads/2026-01-30%20Tidal.webp';
+  const thisYear = 'https://festival.example/uploads/tidal%20wave.webp';
+  const night = { startDate: '2027-01-28T18:00:00.000Z' };
+  const context = { records: { a: night, b: night } };
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, alsoLastYear, context), null, 'two earlier editions');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, 'https://aggregator.example/img/tidal.webp', context), null, 'another site');
+  const recent = 'https://festival.example/uploads/2026-12-01%20Tidal%20Teaser.webp';
+  assert.equal(core.resolveDatedImageFileConflict(recent, thisYear, context), null, 'a file dated two months before the night is this edition\'s promo');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, thisYear, { records: { a: {}, b: {} } }), null, 'no start');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, thisYear, null), null);
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/a/2026-13-45-party.webp'), null, 'not a calendar date');
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/2026/01/flyer.webp'), null, 'an upload folder is not a filename');
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/u/2027_01_01-Gear-Night-791x1024.webp'), Date.UTC(2027, 0, 1));
+});
