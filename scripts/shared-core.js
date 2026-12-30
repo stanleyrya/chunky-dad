@@ -22306,6 +22306,33 @@ Rules:
         });
 
         const placeKeyOf = (bar, address) => this.normalizeBarNameKey(bar || '') || fold(address || '');
+        // ONE DOOR UNDER TWO SPELLINGS IS ONE PLACE. The saved record and
+        // the site's row of the same night name the door each in their own
+        // words: "Horizon Brighton and Hove" saved, "Horizon" listed;
+        // "Blue Chairs Resort" saved, "Blue Chairs" listed; "MALECÓN 4,
+        // ZONA ROMÁNTICA" saved, "MALECON 4" listed (run 20261226). Read as
+        // two places, each became a "moved" removal card for an event the
+        // site still lists at the same door. The same place when the keys
+        // are equal (as before), when one bar name is the other's leading
+        // words, or when one street line holds the other's numbered run.
+        const placeWords = (value) => this.foldDiacritics(String(value || '')).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((word) => word && word !== 'the');
+        const leadsWith = (longer, shorter) => shorter.length > 0 && shorter.join('').length >= 4 && longer.length > shorter.length && shorter.every((word, index) => longer[index] === word);
+        const holdsRun = (longer, shorter) => {
+            if (shorter.length < 2 || longer.length < shorter.length || !shorter.some((token) => /\d/.test(token))) return false;
+            for (let start = 0; start + shorter.length <= longer.length; start++) {
+                if (shorter.every((token, offset) => longer[start + offset] === token)) return true;
+            }
+            return false;
+        };
+        const sameDoor = (savedBar, savedAddress, siteBar, siteAddress) => {
+            const barA = placeWords(savedBar);
+            const barB = placeWords(siteBar);
+            if (leadsWith(barA, barB) || leadsWith(barB, barA)) return 'the bar name';
+            const streetA = this.normalizeAddressTokens(this.foldDiacritics(String(savedAddress || '')));
+            const streetB = this.normalizeAddressTokens(this.foldDiacritics(String(siteAddress || '')));
+            if (holdsRun(streetA, streetB) || holdsRun(streetB, streetA)) return 'the street line';
+            return '';
+        };
         // Similar titles: 60% of the shorter one's tokens in the other, and
         // the shorter one at least two tokens — "B BAR" is inside "HAPPY
         // THANKSGIVING – BAR OPENS AT 6PM" and says nothing.
@@ -22416,13 +22443,17 @@ Rules:
                     const overlap = SharedCore.sourceLedgerTitleOverlap(fold(siteRecord.title), savedTitleFold);
                     const alike = similarTitles(fold(siteRecord.title), savedTitleFold);
                     const sitePlace = placeKeyOf(siteRecord.bar, siteRecord.address);
+                    const sameKey = Boolean(savedPlace && sitePlace && savedPlace === sitePlace);
+                    const door = sameKey || !savedPlace || !sitePlace ? '' : sameDoor(fields.bar, fields.address, siteRecord.bar, siteRecord.address);
                     const row = {
                         title: String(siteRecord.title || ''),
                         startDate: iso(siteRecord.startDate),
                         day: siteDay,
                         bar: String(siteRecord.bar || ''),
                         url: String(siteRecord.url || siteRecord.website || siteRecord.ticketUrl || ''),
-                        samePlace: Boolean(savedPlace && sitePlace && savedPlace === sitePlace),
+                        samePlace: sameKey || Boolean(door),
+                        sameDoorBy: door,
+                        placeStated: Boolean(sitePlace),
                         titleOverlap: Math.round(overlap * 100) / 100,
                         similar: alike,
                         dropped: siteRecord._gone_dropped === true
@@ -22446,6 +22477,13 @@ Rules:
                     const twins = rows.flatMap((row) => analyzedIndex.get(`${fold(row.title)}|${row.day}`) || []);
                     return { twins, other: twins.find((twin) => twin.existingIdentifier && twin.existingIdentifier !== identifier && SharedCore.savedEventUid(twin.existingIdentifier) !== uid) || null };
                 };
+                // Each rule below prints one line, on the runs a card
+                // would have been due.
+                const cardDue = priorMisses + 1 >= confirmAfter;
+                const similarThatNight = sameNight.filter((row) => row.similar);
+                listedHere.filter((row) => row.sameDoorBy).slice(0, 1).forEach((row) => {
+                    if (cardDue) console.log(`🚪 SAME DOOR: saved "${record.title || 'event'}" (${city}, ${day}) at "${fields.bar || fields.address || ''}" and the site's "${row.title}" at "${row.bar || 'the same street'}" are one place by ${row.sameDoorBy} — listed there that night, not moved`);
+                });
                 if (listedHere.length > 0) {
                     const { twins, other } = givenTo(listedHere);
                     if (other) {

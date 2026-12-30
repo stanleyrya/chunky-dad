@@ -1004,3 +1004,56 @@ test('advanceSourceLoss: the audit\'s proof and the days it vouches for ride wit
   assert.equal(unread.state.history.length, 2);
   assert.deepEqual(unread.state.misses, {});
 });
+
+// Run 20261226: removal cards for events their sites still listed.
+function goneShapeFixture() {
+  const { EventSchema } = require('./event-schema');
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] } }, { eventSchema: EventSchema });
+  const row = (title, start, extra = {}) => ({ title, startDate: start, bar: 'Eagle LA', address: '4219 Santa Monica Blvd', city: 'la', timezone: 'America/Los_Angeles', website: `https://venue.example/events/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/`, ...extra });
+  const saved = (uid, title, start, notes, extra = {}) => ({ identifier: `cal:${uid}`, title, startDate: new Date(start), endDate: new Date(new Date(start).getTime() + 3 * 3600 * 1000), location: '', notes, url: '', isAllDay: false, ...extra });
+  const venueNotes = (title) => `bar: Eagle LA\naddress: 4219 Santa Monica Blvd\nwebsite: https://venue.example/events/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/`;
+  const parser = (events) => [{ name: 'Venue', totalEvents: events.length, config: { name: 'Venue', urls: ['https://venue.example/events/'] }, urlClassifications: { 'https://venue.example/events/': 'multi-event-page' }, events }];
+  const now = new Date('2026-12-26T12:00:00Z');
+  const due = (uid, title, day) => ({ hosts: {}, gone: { la: { [uid]: { title, day, misses: 1, first_miss: '2026-12-25T12:00:00.000Z' } } } });
+  const capture = (fn) => {
+    const lines = [];
+    const original = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return { result: fn(), lines }; } finally { console.log = original; }
+  };
+  const merged = (event, uid, title) => ({ ...event, _action: 'merge', _existingEvent: { identifier: `cal:${uid}`, title } });
+
+  const filler = row('Bear Night', '2027-03-20T04:00:00.000Z');
+  return { core, row, saved, venueNotes, parser, now, due, capture, merged, filler };
+}
+
+test('buildGoneFromSourceCandidates: one door under two spellings is one place — the bar name\'s leading words or the numbered run of the street line', () => {
+  const { core, row, saved, venueNotes, parser, now, due, capture, merged, filler } = goneShapeFixture();
+  // 3. One door, two spellings: the bar name's leading words, or the
+  // numbered run of the street line.
+  const listed = row('New Year Party - Brighton', '2027-01-01T22:00:00.000Z', { bar: 'Horizon', address: "214 King's Road" });
+  const doorSaved = (notes) => ({ la: { events: [
+    saved('A', 'New Year Party', '2027-01-01T20:00:00.000Z', notes),
+    saved('B', 'New Year Party - Brighton', '2027-01-01T22:00:00.000Z', 'bar: Horizon\naddress: 214 King\'s Road\nwebsite: https://venue.example/')
+  ] } });
+  const sameDoor = capture(() => core.buildGoneFromSourceCandidates(
+    { parserResults: parser([listed, filler]), analyzedEvents: [merged(listed, 'B', listed.title)] },
+    doorSaved('bar: Horizon Brighton and Hove\naddress: 211-214 Kings Road Arches\nwebsite: https://venue.example/'), { now, previousUpcoming: due('A', 'New Year Party', '2027-01-01') }));
+  assert.equal(sameDoor.result.candidates.length, 1);
+  assert.equal(sameDoor.result.candidates[0].reason, 'duplicate', 'the extra copy at the same door, not an event that moved');
+  assert.equal(sameDoor.result.candidates[0].duplicateOf.uid, 'B');
+  assert.equal(sameDoor.lines.filter((line) => line.includes('🚪 SAME DOOR')).length, 1);
+  const street = core.buildGoneFromSourceCandidates(
+    { parserResults: parser([{ ...listed, bar: 'Beach Club', address: 'MALECON 4' }, filler]), analyzedEvents: [{ ...listed, _action: 'new' }] },
+    { la: { events: [saved('A', 'New Year Party', '2027-01-01T20:00:00.000Z', 'bar: Rooftop Bar\naddress: MALECÓN 4, ZONA ROMÁNTICA\nwebsite: https://venue.example/')] } },
+    { now, previousUpcoming: due('A', 'New Year Party', '2027-01-01') });
+  assert.equal(street.candidates.length, 0, 'listed at the same street number and proposed as new: an identity gap, no card');
+  assert.equal(street.identityMisses.length, 1);
+  // Two different doors stay two places.
+  const otherDoor = core.buildGoneFromSourceCandidates(
+    { parserResults: parser([{ ...listed, bar: 'Hotel Delfin', address: 'Rodolfo Gomez 111' }, filler]), analyzedEvents: [{ ...listed, _action: 'new' }] },
+    { la: { events: [saved('A', 'New Year Party', '2027-01-01T20:00:00.000Z', 'bar: CC Slaughters\naddress: Lázaro Cárdenas 254\nwebsite: https://venue.example/')] } },
+    { now, previousUpcoming: due('A', 'New Year Party', '2027-01-01') });
+  assert.equal(otherDoor.candidates.length, 1);
+  assert.equal(otherDoor.candidates[0].reason, 'moved');
+});
