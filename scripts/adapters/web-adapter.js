@@ -703,6 +703,14 @@ class WebAdapter {
         return '';
     }
 
+    // A page on a site this run reads (FetchPoliteness.isConfiguredSiteRequest).
+    // The browser and the phone's inbox are for those only, never for an
+    // outbound link a page happens to carry. With no gate, every URL passes.
+    isSiteWeRead(url) {
+        const gate = typeof this.getFetchPoliteness === 'function' ? this.getFetchPoliteness() : null;
+        return !gate || typeof gate.isConfiguredSiteRequest !== 'function' || gate.isConfiguredSiteRequest(url);
+    }
+
     // Is the browser route open this run? (Mode on, Chrome present, cap
     // not reached.) shared-core asks before skipping a host it is leaving
     // alone for 429: with a browser to hand, the page is tried, not skipped.
@@ -710,6 +718,13 @@ class WebAdapter {
         if (!this.isNode) return false;
         const settings = this.getBrowserFetchConfig();
         if (settings.mode === 'off') return false;
+        // The same answer fetchData gives: the browser is for the sites we
+        // read. Without it shared-core lifted its skip of a parked host for
+        // a browser that fetchData then refused to use, and the outbound
+        // link was asked plainly instead — dilf.uk, linked from another
+        // site's listing, answered 429 on five run days and was a run
+        // error on each (2026-12-16 → 12-26).
+        if (url && !this.isSiteWeRead(url)) return false;
         const state = this._browserFetch || { count: 0, unavailable: '', hosts: {} };
         if (state.unavailable || this.getBrowserFetchRefusal(url, settings, state)) return false;
         try { return this.fs.existsSync(settings.executablePath); } catch (_) { return false; }
@@ -1000,6 +1015,8 @@ class WebAdapter {
         if (!file || !url || !/^https?:\/\//i.test(String(url))) return false;
         // Pages only: a robots refusal, robots.txt itself, an API call.
         if (/robots/i.test(String(reason || '')) || /\/robots\.txt(?:[?#]|$)/i.test(String(url))) return false;
+        // The phone is asked for the sites we read, never for an outbound link.
+        if (!this.isSiteWeRead(url)) return false;
         try {
             let store = { version: 1, requests: [] };
             if (this.fs.existsSync(file)) {
@@ -1892,8 +1909,7 @@ class WebAdapter {
             // registrable domain of a configured URL), never for an
             // outbound link a page happens to carry — see
             // FetchPoliteness.isConfiguredSiteRequest.
-            const gate = typeof this.getFetchPoliteness === 'function' ? this.getFetchPoliteness() : null;
-            const ownSite = !gate || typeof gate.isConfiguredSiteRequest !== 'function' || gate.isConfiguredSiteRequest(url);
+            const ownSite = this.isSiteWeRead(url);
             if (refused && !ownSite) {
                 const hostKey = (String(url).match(/^https?:\/\/([^/?#]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
                 if (!this._browserSkippedHosts) this._browserSkippedHosts = new Set();

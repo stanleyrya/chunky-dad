@@ -525,6 +525,14 @@ test('browser fetch: the browser and the inbox are for the sites we read — a r
     assert.equal(launches.length, 0, 'no Chrome for a site we do not read');
     assert.ok(!fs.existsSync(path.join(shared.dir, 'inbox', 'requests.json')), 'nothing for the phone either');
     assert.equal(lines.filter((line) => /not a site we read/.test(line)).length, 1, 'said once per host');
+    // The question shared-core asks before lifting its skip of a parked
+    // host gets the same answer (dilf.uk, linked from another site's
+    // listing: asked plainly and refused on five run days, 2026-12-16 →
+    // 12-26, because the skip was lifted for a browser never used).
+    assert.equal(adapter.canFetchWithBrowser('https://dilf.example/events/new-years-day'), false, 'no browser route for an outbound link');
+    assert.equal(adapter.canFetchWithBrowser('https://www.eagle.example/calendar3/'), true, 'the site we read keeps it');
+    assert.equal(adapter.noteInboxRequest('https://dilf.example/events/new-years-day', 'the host answers the Mac 429 on every run'), false, 'and the phone is not asked');
+    assert.ok(!fs.existsSync(path.join(shared.dir, 'inbox', 'requests.json')), 'still nothing for the phone');
     // The configured site still gets the browser.
     console.log = () => {};
     const page = await adapter.fetchData('https://www.eagle.example/calendar2/');
