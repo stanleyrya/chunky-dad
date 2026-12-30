@@ -27593,6 +27593,63 @@ TEXT:
         return /\b(?:[1-9]|[12]\d|3[01])\b/.test(text);
     }
 
+    // The model's own quote states ANOTHER day. A date value is checked
+    // against the whole page, so a neighbour's date passes: an about page
+    // for a party with no night of its own, above a list of the venue's
+    // other nights, came back dated 28 Dec with the quote "27 Dec... 19:00
+    // – 23:00" — and "28 Dec" is on the page, as another party's end (run
+    // 20261226). When the quote names a month and day and none of them is
+    // the value's, and the value's day number is nowhere in the quote
+    // either ("Dec 26 – 28" covers the 28th), the value is not what the
+    // quote says. Returns the day the quote states ("12-27"), or ''.
+    evidenceStatesAnotherDay(value, evidence, options = {}) {
+        if (!/^\d{4}-\d{2}-\d{2}/.test(String(value || '').trim())) return '';
+        const parts = this.extractDateEvidenceParts(value);
+        if (!parts || !parts.month || !parts.day) return '';
+        let text = this.foldDiacritics(this.normalizeEvidenceText(evidence));
+        if (!text) return '';
+        if (this.buildDateEvidenceVariants(parts).some(variant => text.includes(variant))) return '';
+        // Clock tokens out first, so "19:00" is never read as a day.
+        text = text
+            .replace(/\b\d{1,2}[:.]\d{2}(?::\d{2})?\s*(?:am|pm)?/g, ' ')
+            .replace(/\b\d{1,2}\s*(?:am|pm|a|p)\b/g, ' ')
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ');
+        // A range whose first day the quote left out ("Aug to Aug 23")
+        // says nothing about which day the value is.
+        if (/(?:^|[^a-z])(?:to|until|till|through|thru)\s+[a-z]{3,}\.?\s+\d|[–—-]\s*[a-z]{3,}\.?\s+\d{1,2}(?![0-9:])/.test(text)) return '';
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return '';
+        const monthPattern = `(${names.join('|')})`;
+        const stated = [];
+        const read = (pattern, monthAt, dayAt) => {
+            for (const match of text.matchAll(pattern)) {
+                const month = months[match[monthAt]];
+                const day = parseInt(match[dayAt], 10);
+                if (month && day >= 1 && day <= 31) stated.push({ month, day });
+            }
+        };
+        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
+        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        if (stated.length === 0) return '';
+        const valueMonth = Number(parts.month);
+        const valueDay = Number(parts.day);
+        if (stated.some(entry => entry.month === valueMonth && entry.day === valueDay)) return '';
+        if (options && options.overnightEnd) {
+            const year = Number(parts.year) || 2024;
+            const nightBefore = new Date(Date.UTC(year, valueMonth - 1, valueDay - 1));
+            if (stated.some(entry => entry.month === nightBefore.getUTCMonth() + 1 && entry.day === nightBefore.getUTCDate())) return '';
+        }
+        // A range or a list names its other days by number alone.
+        if (new RegExp(`(?:^|[^0-9])0?${valueDay}(?:st|nd|rd|th)?(?![0-9])`).test(text)) return '';
+        const first = stated[0];
+        return `${String(first.month).padStart(2, '0')}-${String(first.day).padStart(2, '0')}`;
+    }
+
     /**
      * END-marker-cited evidence for a START field: the model quotes an
      * "End at:" / "Ends" / "until" / "doors close" line as the source of a
@@ -28139,6 +28196,21 @@ TEXT:
             && !weekdayPinnedValue
             && String(modelEvidence || '').trim() !== ''
             && !this.evidenceHasConcreteDateSignal(modelEvidence);
+        // The quote names a month and day, and it is not this value's
+        // (evidenceStatesAnotherDay): the value is a neighbour's date that
+        // the page-wide check would pass.
+        // Asked only of a value the page-wide check would keep — a value
+        // the page never states is dropped below as before, for its own
+        // reason. An END the night after the quoted day is an overnight
+        // end, not another day.
+        const otherDayEvidence = !citesForbiddenContext
+            && rule.mode === 'date'
+            && !weekdayPinnedValue
+            && !datelessDateEvidence
+            && String(modelEvidence || '').trim() !== ''
+            && this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)
+            ? this.evidenceStatesAnotherDay(value, modelEvidence, { overnightEnd: /^end/i.test(String(rule.field || '')) })
+            : '';
         // START fields whose model-cited evidence is an END-marker line
         // ("End at: August 1, 2026 - 2:00 am" — run 20260724-155934) carry
         // misattributed END data: the value is often verbatim in the corpus
@@ -28169,6 +28241,7 @@ TEXT:
             && !endMarkerStart
             && !startMarkerEnd
             && !datelessDateEvidence
+            && !otherDayEvidence
             && (scheduleEvidence
                 ? scheduleEvidence.valid
                 : this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext));
@@ -28191,6 +28264,10 @@ TEXT:
             else if (datelessDateEvidence) {
                 droppedEntry.reason = 'dateless-cited-evidence';
                 console.log(`🤖 AI Web: Dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — cited evidence "${this.trimToMaxLength(String(modelEvidence), 60)}" carries no concrete date (weekday/schedule words cannot corroborate a specific date)`);
+            }
+            else if (otherDayEvidence) {
+                droppedEntry.reason = 'other-day-cited-evidence';
+                console.log(`📅🚫 QUOTED DAY: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") states ${otherDayEvidence}, another day; a date found elsewhere on the page is a neighbour's`);
             }
             else if (scheduleEvidence && !scheduleEvidence.valid) {
                 // Tagged so the retry prompt renders the rrule-specific
@@ -28235,7 +28312,7 @@ TEXT:
                 inventedTime,
                 endMarkerStart,
                 startMarkerEnd,
-                datelessDateEvidence
+                datelessDateEvidence: datelessDateEvidence || Boolean(otherDayEvidence)
             });
             return false;
         }
