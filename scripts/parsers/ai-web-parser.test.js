@@ -21620,6 +21620,45 @@ test('flyer name guard: a flyer named for another party is withheld whatever day
   assert.ok(logs.some(line => line.startsWith('🖼️ FLYER NAME: "HYDRATE POOL PARTY" takes')), logs.join('\n'));
 });
 
+// beefdip.com/planned-events, run 2026-12-26: the closing party's prompt
+// carried the takeover night's flyer, the model read the bar and the street
+// address off it, the guard withheld the picture — and the card shipped at
+// the takeover's bar while the page printed another club under its date.
+test('flyer name guard: a flyer withheld as another party\'s takes the bar and address it printed with it; a place the card prints itself stays', () => {
+  const takeoverFlyer = `${FLYER_UPLOADS}Festival---Eagle-Takeover-04.webp`;
+  const takeover = { title: 'FESTIVAL TAKEOVER 2027 AT THE EAGLE', startDate: '2027-01-26T04:00:00.000Z', bar: 'Eagle PV',
+    _multiEventSegment: { index: 1 } };
+  const closing = { title: 'SWEAT: THE LOCKER ROOM', startDate: '2027-02-01T04:00:00.000Z',
+    image: takeoverFlyer, imageVertical: takeoverFlyer, imageSource: 'page',
+    bar: 'Eagle PV', address: 'LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA', city: 'pv', _multiEventSegment: { index: 2 } };
+  // The same wrong flyer, but this card names the bar in its own text.
+  const afterParty = { title: 'AFTER HOURS', startDate: '2027-02-01T10:00:00.000Z',
+    image: takeoverFlyer, imageSource: 'page', bar: 'Eagle PV', address: 'Lázaro Cárdenas 525', _multiEventSegment: { index: 3 } };
+  const segments = [
+    { lines: ['FESTIVAL TAKEOVER 2027 AT THE EAGLE', 'Mon Jan 25 • 10PM • Eagle PV'], html: '' },
+    { lines: ['FESTIVAL 2027 — SWEAT: THE LOCKER ROOM', 'Sunday, January 31 • 10 PM – 4 AM', 'Our Dancers and the Slaughters Dance Crew will keep your heart rate up.'], html: '' },
+    { lines: ['AFTER HOURS', 'Monday, February 1 • 4 AM', 'Eagle PV, Lázaro Cárdenas 525'], html: '' }
+  ];
+  const ocrResults = [{ url: takeoverFlyer, text: 'BEAR WEEK\nTHE FESTIVAL TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV\nEAGLE PV: LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA: PUERTO VALLARTA.' }];
+  const html = flyerPageHtml(['Festival---Eagle-Takeover-04.webp']);
+
+  const { withheld, logs } = runFlyerNameGuard([takeover, closing, afterParty], { html, segments, ocrResults });
+
+  assert.ok(withheld.includes(closing) && withheld.includes(afterParty), logs.join('\n'));
+  assert.equal(closing.image, undefined);
+  assert.equal(closing.bar, undefined, 'the bar came off the other party\'s flyer');
+  assert.equal(closing.address, undefined, 'and so did the street address');
+  assert.equal(closing.city, 'pv', 'nothing else is touched');
+  assert.deepEqual(closing._flyerPlaceWithheld.fields, ['bar "Eagle PV"', 'address "LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA"']);
+  assert.equal(afterParty.bar, 'Eagle PV', 'a place the card prints itself is the card\'s');
+  assert.equal(afterParty.address, 'Lázaro Cárdenas 525');
+  assert.equal(afterParty._flyerPlaceWithheld, undefined);
+  assert.equal(takeover.bar, 'Eagle PV');
+  const fired = logs.filter(line => line.startsWith('🖼️📍 FLYER PLACE:'));
+  assert.equal(fired.length, 1, logs.join('\n'));
+  assert.ok(fired[0].includes('"SWEAT: THE LOCKER ROOM"') && fired[0].includes('FESTIVAL TAKEOVER 2027 AT THE EAGLE'), fired[0]);
+});
+
 test('flyer name guard: with no flyer of its own on the page the event is left with no image', () => {
   const wetAndWild = flyerEvent('WET & WILD – POOL & BEACH PARTY', '2027-01-30T18:00:00.000Z', '2026-01-31 Wet & Wild.webp');
   const hydrate = flyerEvent('HYDRATE POOL PARTY', '2027-01-31T18:00:00.000Z', '2026-01-31 Wet & Wild.webp');
@@ -27011,4 +27050,135 @@ test('an end time read off a moment of the night ("TOAST AT MIDNIGHT") is droppe
   assert.equal(parser.evidenceCitesMomentOnly('9PM - 3AM, toast at midnight'), false, 'a range states an end');
   assert.equal(parser.evidenceCitesMomentOnly('10pm til late'), false);
   assert.equal(parser.evidenceCitesMomentOnly('3 AM'), false, 'a bare clock is left to the other checks');
+});
+
+// ── A POSTER'S PROGRAMME ROW BELONGS TO THE EVENT IT NAMES ─────────────
+// eaglela.com, run 2026-12-26: one poster lists the whole title weekend and
+// hangs on each of its event pages; the contest and the victory party both
+// shipped the meet & greet row's 9–11 PM.
+const PROGRAMME_POSTER = [
+  'OCR_IMAGE_URL: https://venue.example/uploads/title-weekend-poster.jpeg',
+  'OCR_IMAGE_TEXT',
+  'WHO WILL BE THE NEXT',
+  'MR./MS./MX.',
+  'CITY LEATHER BEAR?',
+  'THE WEEKEND',
+  'SAT JAN 14 MEET & GREET 9-11 PM',
+  'SAT JAN 16 INTERVIEW NIGHT 8 PM',
+  'SAT JAN 18 CONTEST NIGHT 4-9 PM',
+  'SUN JAN 20 VICTORY PARTY 6-11 PM',
+  'ALL AT THE BAR - 4218 MAIN BLVD'
+].join('\n');
+const programmePage = (title, extra = '') => ({
+  html: `${PROGRAMME_POSTER}\n<html><body><h1>${title}</h1><p>Date</p><p>Jan 16 2027</p>${extra}</body></html>`
+});
+
+test('programme row: a start read off another row of a multi-row poster moves to the row that names the event', () => {
+  const parser = createParser();
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', contest, programmePage(contest)), {
+    start: '16:00', end: '21:00', row: 'SAT JAN 18 CONTEST NIGHT 4-9 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+  const victory = 'MR/MS/MX CITY LEATHER BEAR? VICTORY PARTY';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', victory, programmePage(victory)), {
+    start: '18:00', end: '23:00', row: 'SUN JAN 20 VICTORY PARTY 6-11 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+  // A row with one clock states a start and no end.
+  const interview = 'CITY LEATHER BEAR INTERVIEW';
+  assert.deepEqual(parser.readProgrammeRowNamingEvent('21:00', interview, programmePage(interview)), {
+    start: '20:00', end: '', row: 'SAT JAN 16 INTERVIEW NIGHT 8 PM', readRow: 'SAT JAN 14 MEET & GREET 9-11 PM'
+  });
+});
+
+test('programme row: the row already read names the event, no row names it, two rows name it, or the page states the hour — nothing moves', () => {
+  const parser = createParser();
+  const meet = 'CITY LEATHER BEAR MEET & GREET';
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', meet, programmePage(meet)), null, 'its own row');
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'SUNDAY BEER BUST', programmePage('SUNDAY BEER BUST')), null, 'no row names it');
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'CONTEST NIGHT & VICTORY PARTY', programmePage('CONTEST NIGHT & VICTORY PARTY')), null,
+    'two rows name it');
+  // "night" stands in two rows: a word two rows print names neither.
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', 'LEATHER NIGHT', programmePage('LEATHER NIGHT')), null);
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', contest, programmePage(contest, '<p>Doors 9:00 PM</p>')), null,
+    'the page states 9 PM itself');
+  assert.equal(parser.readProgrammeRowNamingEvent('22:00', contest, programmePage(contest)), null, 'the start is no row\'s clock');
+  // A date is not a name: "18" in a title is not the row dated the 18th.
+  assert.equal(parser.readProgrammeRowNamingEvent('21:00', '18 AND OVER SOCIAL', programmePage('18 AND OVER SOCIAL')), null);
+  // One event's flyer with two clocks (a date line and a "starts at" line) is no programme.
+  const single = { html: 'OCR_IMAGE_URL: https://venue.example/a.jpg\nOCR_IMAGE_TEXT\nSUNDAY SEPT 13 10PM-2AM\nCUMUNITY Starts at 9PM\n<html><body><h1>Cumunity</h1></body></html>' };
+  assert.equal(parser.readProgrammeRowNamingEvent('22:00', 'Cumunity', single), null);
+});
+
+test('programme row: normalizeAiEvent ships the naming row\'s hours and logs the rule', () => {
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const contest = 'MR/MS/MX CITY LEATHER BEAR? CONTEST';
+  let event;
+  const logs = withCapturedLogs(() => {
+    event = parser.normalizeAiEvent(
+      { title: contest, startDate: '2027-01-16', startTime: '21:00', endDate: '2027-01-16', endTime: '23:00', timezone: 'America/Los_Angeles' },
+      { name: 'Venue' },
+      { url: 'https://venue.example/events/contest/', ...programmePage(contest) }
+    );
+  });
+  assert.ok(event, logs.join('\n'));
+  assert.ok(logs.some(line => line.startsWith('🕒📋 PROGRAMME ROW:') && line.includes('16:00–21:00')), logs.join('\n'));
+  assert.equal(new Date(event.startDate).toISOString(), '2027-01-17T00:00:00.000Z', '4 PM in Los Angeles');
+  assert.equal(new Date(event.endDate).toISOString(), '2027-01-17T05:00:00.000Z', '9 PM in Los Angeles');
+});
+
+// ── ONE PICTURE SAYS ONE THING, AT EVERY SIZE ───────────────────────────
+// massbearsandcubs.org, run 2026-12-26: the 100-pixel rendition of a tea
+// dance flyer "read" a $50 ticket the full-size flyer does not print, and
+// the card shipped with a $50 cover.
+const RENDITION_ASSET = 'https://images.cdn.example/content/v1/abc/123-XYZ/2027-03-21+Tea+Stop+Light+Party+Flyer+-+square.jpg';
+
+test('rendition readings: a width-descriptor rendition takes the reading of the largest rendition of its own asset', () => {
+  const parser = createParser();
+  const full = { url: RENDITION_ASSET, text: 'BEAR TEA\nSTOP LIGHT PARTY\nSUNDAY MARCH 21\n4-10 PM\nNO COVER', imageClassification: 'event-flyer', eventSummary: 'A tea dance.', confidence: 95 };
+  const mid = { url: `${RENDITION_ASSET}?format=750w`, text: 'BEAR TEA\nSTOP LIGHT PARTY\nSUNDAY MARCH 21\n4-10 PM\nNO COVER', imageClassification: 'event-flyer', confidence: 90 };
+  const thumb = { url: `${RENDITION_ASSET}?format=100w`, text: 'BEARS ONLY. NO EXCEPTIONS.\nTICKETS: $50', imageClassification: 'ad-banner', confidence: 80 };
+  const other = { url: 'https://images.cdn.example/content/v1/abc/999/another-flyer.jpg?format=100w', text: 'ANOTHER PARTY $5', imageClassification: 'event-flyer' };
+  const results = [thumb, mid, full, other];
+  let count;
+  const logs = withCapturedLogs(() => { count = parser.unifyRenditionReadings(results); });
+  assert.equal(count, 1, logs.join('\n'));
+  assert.equal(thumb.text, full.text, 'the thumbnail says what the flyer says');
+  assert.equal(thumb.imageClassification, 'event-flyer');
+  assert.equal(thumb.eventSummary, 'A tea dance.');
+  assert.equal(thumb.url, `${RENDITION_ASSET}?format=100w`, 'the URL the card printed stays');
+  assert.equal(thumb._readingFromRendition, RENDITION_ASSET);
+  assert.equal(mid._readingFromRendition, undefined, 'a rendition that already agrees is left alone');
+  assert.equal(other.text, 'ANOTHER PARTY $5', 'another asset is never touched, however small');
+  assert.ok(logs.some(line => line.startsWith('🔎📐 ONE PICTURE:') && line.includes('format=100w')), logs.join('\n'));
+});
+
+test('rendition readings: the larger of two renditions wins with no bare original read, a lone rendition and an unread larger one change nothing', () => {
+  const parser = createParser();
+  const large = { url: `${RENDITION_ASSET}?format=1500w`, text: 'SATURDAY JUNE 13 • 2026\nDOORS OPEN 10PM' };
+  const small = { url: `${RENDITION_ASSET}?format=100w`, text: 'SATURDAY JUNE 15, 2024' };
+  assert.equal(parser.unifyRenditionReadings([small, large]), 1);
+  assert.equal(small.text, large.text);
+  assert.equal(large.text, 'SATURDAY JUNE 13 • 2026\nDOORS OPEN 10PM');
+
+  const lone = { url: `${RENDITION_ASSET}?format=100w`, text: 'TICKETS: $50' };
+  assert.equal(parser.unifyRenditionReadings([lone]), 0);
+  assert.equal(lone.text, 'TICKETS: $50', 'with nothing larger read, the reading stands (flag, don\'t drop)');
+
+  const unreadLarge = { url: RENDITION_ASSET, text: '' };
+  const small2 = { url: `${RENDITION_ASSET}?format=300w`, text: 'SOME WORDS' };
+  assert.equal(parser.unifyRenditionReadings([small2, unreadLarge]), 0);
+  assert.equal(small2.text, 'SOME WORDS');
+
+  // The top-up form: one late thumbnail against the page's earlier readings.
+  const late = { url: `${RENDITION_ASSET}?format=100w`, text: 'TICKETS: $50' };
+  assert.equal(parser.unifyRenditionReadings([late], [{ url: `${RENDITION_ASSET}?format=2500w`, text: 'NO COVER' }]), 1);
+  assert.equal(late.text, 'NO COVER');
+
+  // Only a bare width/height descriptor is a size: "?v=2w3" and "?id=100" are not.
+  assert.equal(parser.readWidthDescriptorRendition('https://x.example/a.jpg?id=100'), null);
+  assert.equal(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=2w3'), null);
+  assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
+    { original: 'https://x.example/a.jpg?v=7', size: 300 });
 });

@@ -9403,6 +9403,49 @@ Rules:
     }
 
     // See the orientation-slot rung in resolveConflictDeterministically.
+    // The full date an image file is named for ("2026-01-29 TIDAL WAVE
+    // FIX.webp", "2027_01_01-Gear-Night-791x1024.webp"), as UTC midnight
+    // millis; null when the last path segment states no calendar date.
+    readImageFilenameDateMillis(url) {
+        const raw = String(url || '').split('#')[0].split('?')[0];
+        let filename = raw.slice(raw.lastIndexOf('/') + 1);
+        try { filename = decodeURIComponent(filename); } catch (_) { /* keep the raw spelling */ }
+        const match = /(?:^|[^0-9])(20\d{2})[-_. ]?(\d{2})[-_. ]?(\d{2})(?![0-9])/.exec(filename);
+        if (!match) return null;
+        const year = parseInt(match[1], 10);
+        const month = parseInt(match[2], 10);
+        const day = parseInt(match[3], 10);
+        if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+        return Date.UTC(year, month - 1, day);
+    }
+
+    // See the DATED-FILE rung in resolveConflictDeterministically.
+    resolveDatedImageFileConflict(valueA, valueB, context) {
+        const records = context && context.records ? context.records : null;
+        if (!records) return null;
+        const startOf = (record) => record && record.startDate ? this.toEpochMillis(record.startDate) : null;
+        const startMs = startOf(records.b) ?? startOf(records.a);
+        if (startMs === null || startMs === undefined || !Number.isFinite(startMs)) return null;
+        const hostOf = (value) => (/^https?:\/\/([^/?#]+)/i.exec(String(value || '').trim()) || [])[1] || '';
+        const hostA = hostOf(valueA).toLowerCase().replace(/^www\./, '');
+        const hostB = hostOf(valueB).toLowerCase().replace(/^www\./, '');
+        if (!hostA || hostA !== hostB) return null;
+        const dayMs = 24 * 60 * 60 * 1000;
+        const fileA = this.readImageFilenameDateMillis(valueA);
+        const fileB = this.readImageFilenameDateMillis(valueB);
+        const isOtherEdition = (fileMs) => fileMs !== null && (startMs - fileMs) > 183 * dayMs;
+        const isThisNightOrUndated = (fileMs) => fileMs === null || Math.abs(startMs - fileMs) <= 2 * dayMs;
+        const iso = (fileMs) => new Date(fileMs).toISOString().slice(0, 10);
+        const days = (fileMs) => Math.round((startMs - fileMs) / dayMs);
+        if (isOtherEdition(fileA) && isThisNightOrUndated(fileB)) {
+            return { winner: 'b', reason: `the other file is named for ${iso(fileA)}, ${days(fileA)} days before this night — a dated flyer of an earlier edition, replaced on the same site` };
+        }
+        if (isOtherEdition(fileB) && isThisNightOrUndated(fileA)) {
+            return { winner: 'a', reason: `the other file is named for ${iso(fileB)}, ${days(fileB)} days before this night — a dated flyer of an earlier edition, replaced on the same site` };
+        }
+        return null;
+    }
+
     resolveOrientationImageConflict(valueA, valueB, context) {
         const records = context && context.records ? context.records : null;
         if (!records) return null;
@@ -10216,6 +10259,21 @@ Rules:
                         reason: `real image beats placeholder (${placeholderReasonA || placeholderReasonB})`
                     };
                 }
+                // DATED-FILE rung. A site that names its flyers by date
+                // ("2026-01-29 TIDAL WAVE FIX.webp") tells us which night a
+                // file was made for. Run 2026-12-26: the saved picture of a
+                // party on 2027-01-28 was that file — last year's edition,
+                // printing last year's date, DJs and charity — and the page
+                // had replaced it with this year's flyer on the same site.
+                // No rung saw a reason, so the saved one stayed (🧊 STICKY).
+                // When exactly one candidate's filename states a full date
+                // more than half a year before this event's night, and the
+                // other is a file of the same site whose name states no date
+                // or this night's (a day either side), the other is this
+                // edition's picture. Two dated files, two sites, a date
+                // near the night, or an event with no start decide nothing.
+                const datedFileDecision = this.resolveDatedImageFileConflict(valueA, valueB, context);
+                if (datedFileDecision) return datedFileDecision;
                 // OCR TITLE-EVIDENCE rung (owner design 2026-08-20: "associate
                 // the OCR of the image with the current title"). Both
                 // candidates were OCR'd at some point (og-vet at adoption, or
