@@ -13407,6 +13407,15 @@ Rules:
             }
         }
 
+        // Two streets, one event: another reading of this event stated a
+        // different numbered street and source priority kept this one
+        // (_placeContradiction, stamped by mergeParsedEvents).
+        const otherStreet = event._placeContradiction && typeof event._placeContradiction === 'object' ? event._placeContradiction : null;
+        if (otherStreet && typeof otherStreet.other === 'string' && otherStreet.other.trim()
+            && typeof event.address === 'string' && event.address === otherStreet.kept) {
+            lines.push(`⚠️ another reading of this event states "${otherStreet.other}"${otherStreet.otherBar ? ` (${otherStreet.otherBar})` : ''} — a different street than the one shown`);
+        }
+
         // Pin ↔ city center: a sanity radius, not an identity check — venues
         // sit within a metro, so >50 km says the pin landed in the wrong place
         // (same-named venue in another city, geocoder mishap).
@@ -23621,6 +23630,9 @@ Rules:
         // Set by the place-name rung below when it keeps the address of the
         // record priority would have passed over.
         let addressProvenanceRecord = null;
+        // Set when one-sided priority decides between two different
+        // numbered streets (see TWO STREETS below).
+        let placeContradiction = null;
         // Conflicts where the priority arrays are non-decisive — deferred to AI.
         // Each carries the deterministic fallback so a failed arbitration reproduces
         // today's behavior exactly.
@@ -24094,6 +24106,31 @@ Rules:
                 const priorityIsExisting = existingIndex !== -1;
                 const priorityValue = priorityIsExisting ? existingValue : newValue;
                 const otherValue = priorityIsExisting ? newValue : existingValue;
+                // TWO STREETS, ONE EVENT. Both records state a numbered
+                // street and they are not the same one: priority still
+                // decides (nothing here knows which is right), but never
+                // again without a word. Run 20261226: a venue's own page
+                // placed a party in its second room ("9 Bob Note, 270
+                // Meserole Street", in the item's location and in its text)
+                // while the party's poster printed the main room ("3 Dollar
+                // Bill, 260 Meserole Street"); the poster's reading was the
+                // priority source and the card showed it alone. The other
+                // street rides on the record (_placeContradiction,
+                // underscore — never notes) and the card's evidence says it.
+                {
+                    const parsedPriority = this.parseAddressForComparison(priorityValue);
+                    const parsedOther = this.parseAddressForComparison(otherValue);
+                    if (parsedPriority && parsedOther && !this.isSameStreetAddress(parsedPriority, parsedOther)) {
+                        const otherRecord = priorityIsExisting ? newEvent : existingEvent;
+                        placeContradiction = {
+                            kept: priorityValue,
+                            other: otherValue,
+                            otherBar: typeof otherRecord.bar === 'string' ? otherRecord.bar.trim() : '',
+                            otherSource: priorityIsExisting ? newSource : existingSource
+                        };
+                        console.warn(`📍 TWO STREETS: "${mergeEventTitle}" — the ${priorityIsExisting ? existingSource : newSource} record states "${priorityValue}", the ${placeContradiction.otherSource} record states "${otherValue}"${placeContradiction.otherBar ? ` (${placeContradiction.otherBar})` : ''}; source priority keeps the first, and the card says so`);
+                    }
+                }
                 if (!this.parseAddressForComparison(priorityValue) && this.parseAddressForComparison(otherValue)) {
                     const resolved = this.resolveConflictDeterministically(fieldName, existingValue, newValue, mergeContext);
                     if (resolved && (resolved.winner === 'a') !== priorityIsExisting) {
@@ -24226,6 +24263,17 @@ Rules:
         // side stamped (or no image at all) carries no imageSource (fail open).
         delete mergedEvent.imageSource;
         this.setProvenanceSource(mergedEvent, 'image', 'imageSource', newEvent, existingEvent);
+
+        // The street priority passed over stays on the record for the card
+        // (this merge's finding, or one an earlier merge of either record
+        // made about the address that is still the final one).
+        {
+            const finalAddress = typeof mergedEvent.address === 'string' ? mergedEvent.address : '';
+            const carried = [placeContradiction, newEvent._placeContradiction, existingEvent._placeContradiction]
+                .find(note => note && typeof note === 'object' && note.kept === finalAddress && finalAddress !== '');
+            if (carried) mergedEvent._placeContradiction = carried;
+            else delete mergedEvent._placeContradiction;
+        }
 
         // addressSource follows an address the place-name rung took from the
         // record priority would have passed over (its stamp, or none).

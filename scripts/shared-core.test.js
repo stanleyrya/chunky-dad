@@ -11879,6 +11879,46 @@ test('parser merge: a description that is only the title does not replace the ot
   assert.equal(own.description, 'Bear weekend at the camp.');
 });
 
+// Run 20261226, "TRUCK STOP": the venue's own page placed the party in its
+// second room (item location and text: "9 Bob Note, 270 Meserole Street");
+// the party's poster, read off the ticket page, printed the main room
+// ("3 Dollar Bill, 260 Meserole Street"). Source priority kept the poster's
+// street and nothing on the card said another one had been stated.
+test('parser merge: two different numbered streets under one-sided priority are kept as priority says, and the card says so', async () => {
+  const core = createCore();
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, bar: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-01-01T21:00:00.000Z');
+  const base = { title: 'TRUCK STOP', city: 'seattle', startDate: start, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const page = { ...base, source: 'squarespace', bar: 'Second Room', address: '270 Meserole Street, Brooklyn, NY, 11206' };
+  const poster = { ...base, source: 'ai-web', bar: 'Main Room', address: '260 Meserole St, Brooklyn, NY 11206' };
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => { warns.push(String(message)); };
+  let merged;
+  let again;
+  try {
+    merged = await core.mergeParsedEvents({ ...page }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+    // A later merge that leaves the address alone carries the note along.
+    again = await core.mergeParsedEvents(merged, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(merged.address, '260 Meserole St, Brooklyn, NY 11206', 'priority still decides');
+  assert.ok(warns.some(line => line.includes('📍 TWO STREETS: "TRUCK STOP"') && line.includes('270 Meserole Street') && line.includes('Second Room')),
+    `the contradiction is logged: ${JSON.stringify(warns)}`);
+  assert.equal(again._placeContradiction.other, '270 Meserole Street, Brooklyn, NY, 11206');
+  const evidence = core.buildEventEvidenceLines(again);
+  assert.ok(evidence.some(line => line.startsWith('⚠️ another reading of this event states "270 Meserole Street, Brooklyn, NY, 11206" (Second Room)')),
+    `the card says so: ${JSON.stringify(evidence)}`);
+
+  // One address in two spellings is no contradiction.
+  const same = await core.mergeParsedEvents({ ...page, address: '260 Meserole Street, Brooklyn, NY, 11206' }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(same._placeContradiction, undefined);
+  // An address that later changes drops the note about the old one.
+  assert.deepEqual(core.buildEventEvidenceLines({ ...again, address: '1 Other St' }).filter(line => line.includes('another reading')), []);
+});
+
 test('incident phase 2 (calendar flow): uncorroborated scraped bar never clobbers the calendar bar — stamped or legacy-unstamped', async () => {
   const core = createCore();
 
