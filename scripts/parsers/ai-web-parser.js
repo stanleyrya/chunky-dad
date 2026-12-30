@@ -2781,6 +2781,49 @@ class AiWebParser {
             event._flyerNameWithheld = { url, reason, ...(names ? { names } : {}) };
             withheld.push(event);
             console.log(`🖼️ FLYER NAME: withheld ${url} from "${event.title || 'event'}" — ${reason}`);
+            if (names) withholdFlyerPlace(event, url, names);
+        };
+
+        // ── ANOTHER PARTY'S FLYER TAKES ITS PLACE WITH IT ────────────────
+        // By the time a flyer is withheld here the model has already read
+        // it: its text stood in the card's prompt beside the card's own
+        // lines. Run 2026-12-26, a bear week's programme: the closing
+        // party's prompt carried the takeover night's flyer ("EAGLE PV:
+        // LÁZARO CÁRDENAS 525"), the model took the bar and the street
+        // address off it, this guard then withheld the PICTURE as another
+        // party's — and the card shipped at the takeover's bar, while the
+        // page printed a different club under its date.
+        // So when a flyer is withheld because it names another party of
+        // the page, a bar or an address that the flyer prints and the
+        // card's own text does not goes with it. No place is better than
+        // another party's place. A place the card prints itself stays,
+        // whatever the flyer says; a card whose text is unknown (no
+        // window) is only cleared of what its title does not print.
+        const foldPlace = (value) => this.foldDiacritics(String(value || '')).toLowerCase().replace(/&amp;/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+        const ocrTextByKey = new Map();
+        for (const result of ocrResults) {
+            const key = result && typeof result.url === 'string' ? imageKey(result.url) : '';
+            const text = result && typeof result.text === 'string' ? result.text : '';
+            if (key && text.trim() && !ocrTextByKey.has(key)) ocrTextByKey.set(key, text);
+        }
+        const withholdFlyerPlace = (event, url, names) => {
+            const flyerText = ` ${foldPlace(ocrTextByKey.get(imageKey(url)) || '')} `;
+            if (!flyerText.trim()) return;
+            const segment = segmentOf(event);
+            const ownLines = segment && Array.isArray(segment.lines) && !segment._flyerOnlySegment ? segment.lines : [];
+            const ownText = ` ${foldPlace([event._titleBeforeBrandPrefix, event.title, ...ownLines].filter(Boolean).join(' \n '))} `;
+            const dropped = [];
+            for (const field of ['bar', 'address']) {
+                const value = typeof event[field] === 'string' ? event[field].trim() : '';
+                const folded = foldPlace(value);
+                if (!folded) continue;
+                if (!flyerText.includes(` ${folded} `) || ownText.includes(` ${folded} `)) continue;
+                dropped.push(`${field} "${value}"`);
+                delete event[field];
+            }
+            if (dropped.length === 0) return;
+            event._flyerPlaceWithheld = { url, names, fields: dropped };
+            console.log(`🖼️📍 FLYER PLACE: "${event.title || 'event'}" drops ${dropped.join(' and ')} — printed on ${url}, the flyer of "${names}" withheld from this card, and nowhere in the card's own text`);
         };
 
         for (const event of list) {

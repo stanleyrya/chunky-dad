@@ -21620,6 +21620,45 @@ test('flyer name guard: a flyer named for another party is withheld whatever day
   assert.ok(logs.some(line => line.startsWith('🖼️ FLYER NAME: "HYDRATE POOL PARTY" takes')), logs.join('\n'));
 });
 
+// beefdip.com/planned-events, run 2026-12-26: the closing party's prompt
+// carried the takeover night's flyer, the model read the bar and the street
+// address off it, the guard withheld the picture — and the card shipped at
+// the takeover's bar while the page printed another club under its date.
+test('flyer name guard: a flyer withheld as another party\'s takes the bar and address it printed with it; a place the card prints itself stays', () => {
+  const takeoverFlyer = `${FLYER_UPLOADS}Festival---Eagle-Takeover-04.webp`;
+  const takeover = { title: 'FESTIVAL TAKEOVER 2027 AT THE EAGLE', startDate: '2027-01-26T04:00:00.000Z', bar: 'Eagle PV',
+    _multiEventSegment: { index: 1 } };
+  const closing = { title: 'SWEAT: THE LOCKER ROOM', startDate: '2027-02-01T04:00:00.000Z',
+    image: takeoverFlyer, imageVertical: takeoverFlyer, imageSource: 'page',
+    bar: 'Eagle PV', address: 'LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA', city: 'pv', _multiEventSegment: { index: 2 } };
+  // The same wrong flyer, but this card names the bar in its own text.
+  const afterParty = { title: 'AFTER HOURS', startDate: '2027-02-01T10:00:00.000Z',
+    image: takeoverFlyer, imageSource: 'page', bar: 'Eagle PV', address: 'Lázaro Cárdenas 525', _multiEventSegment: { index: 3 } };
+  const segments = [
+    { lines: ['FESTIVAL TAKEOVER 2027 AT THE EAGLE', 'Mon Jan 25 • 10PM • Eagle PV'], html: '' },
+    { lines: ['FESTIVAL 2027 — SWEAT: THE LOCKER ROOM', 'Sunday, January 31 • 10 PM – 4 AM', 'Our Dancers and the Slaughters Dance Crew will keep your heart rate up.'], html: '' },
+    { lines: ['AFTER HOURS', 'Monday, February 1 • 4 AM', 'Eagle PV, Lázaro Cárdenas 525'], html: '' }
+  ];
+  const ocrResults = [{ url: takeoverFlyer, text: 'BEAR WEEK\nTHE FESTIVAL TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV\nEAGLE PV: LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA: PUERTO VALLARTA.' }];
+  const html = flyerPageHtml(['Festival---Eagle-Takeover-04.webp']);
+
+  const { withheld, logs } = runFlyerNameGuard([takeover, closing, afterParty], { html, segments, ocrResults });
+
+  assert.ok(withheld.includes(closing) && withheld.includes(afterParty), logs.join('\n'));
+  assert.equal(closing.image, undefined);
+  assert.equal(closing.bar, undefined, 'the bar came off the other party\'s flyer');
+  assert.equal(closing.address, undefined, 'and so did the street address');
+  assert.equal(closing.city, 'pv', 'nothing else is touched');
+  assert.deepEqual(closing._flyerPlaceWithheld.fields, ['bar "Eagle PV"', 'address "LÁZARO CÁRDENAS 525, ZONA ROMÁNTICA"']);
+  assert.equal(afterParty.bar, 'Eagle PV', 'a place the card prints itself is the card\'s');
+  assert.equal(afterParty.address, 'Lázaro Cárdenas 525');
+  assert.equal(afterParty._flyerPlaceWithheld, undefined);
+  assert.equal(takeover.bar, 'Eagle PV');
+  const fired = logs.filter(line => line.startsWith('🖼️📍 FLYER PLACE:'));
+  assert.equal(fired.length, 1, logs.join('\n'));
+  assert.ok(fired[0].includes('"SWEAT: THE LOCKER ROOM"') && fired[0].includes('FESTIVAL TAKEOVER 2027 AT THE EAGLE'), fired[0]);
+});
+
 test('flyer name guard: with no flyer of its own on the page the event is left with no image', () => {
   const wetAndWild = flyerEvent('WET & WILD – POOL & BEACH PARTY', '2027-01-30T18:00:00.000Z', '2026-01-31 Wet & Wild.webp');
   const hydrate = flyerEvent('HYDRATE POOL PARTY', '2027-01-31T18:00:00.000Z', '2026-01-31 Wet & Wild.webp');
