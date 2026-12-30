@@ -27041,3 +27041,58 @@ test('programme row: normalizeAiEvent ships the naming row\'s hours and logs the
   assert.equal(new Date(event.startDate).toISOString(), '2027-01-17T00:00:00.000Z', '4 PM in Los Angeles');
   assert.equal(new Date(event.endDate).toISOString(), '2027-01-17T05:00:00.000Z', '9 PM in Los Angeles');
 });
+
+// ── ONE PICTURE SAYS ONE THING, AT EVERY SIZE ───────────────────────────
+// massbearsandcubs.org, run 2026-12-26: the 100-pixel rendition of a tea
+// dance flyer "read" a $50 ticket the full-size flyer does not print, and
+// the card shipped with a $50 cover.
+const RENDITION_ASSET = 'https://images.cdn.example/content/v1/abc/123-XYZ/2027-03-21+Tea+Stop+Light+Party+Flyer+-+square.jpg';
+
+test('rendition readings: a width-descriptor rendition takes the reading of the largest rendition of its own asset', () => {
+  const parser = createParser();
+  const full = { url: RENDITION_ASSET, text: 'BEAR TEA\nSTOP LIGHT PARTY\nSUNDAY MARCH 21\n4-10 PM\nNO COVER', imageClassification: 'event-flyer', eventSummary: 'A tea dance.', confidence: 95 };
+  const mid = { url: `${RENDITION_ASSET}?format=750w`, text: 'BEAR TEA\nSTOP LIGHT PARTY\nSUNDAY MARCH 21\n4-10 PM\nNO COVER', imageClassification: 'event-flyer', confidence: 90 };
+  const thumb = { url: `${RENDITION_ASSET}?format=100w`, text: 'BEARS ONLY. NO EXCEPTIONS.\nTICKETS: $50', imageClassification: 'ad-banner', confidence: 80 };
+  const other = { url: 'https://images.cdn.example/content/v1/abc/999/another-flyer.jpg?format=100w', text: 'ANOTHER PARTY $5', imageClassification: 'event-flyer' };
+  const results = [thumb, mid, full, other];
+  let count;
+  const logs = withCapturedLogs(() => { count = parser.unifyRenditionReadings(results); });
+  assert.equal(count, 1, logs.join('\n'));
+  assert.equal(thumb.text, full.text, 'the thumbnail says what the flyer says');
+  assert.equal(thumb.imageClassification, 'event-flyer');
+  assert.equal(thumb.eventSummary, 'A tea dance.');
+  assert.equal(thumb.url, `${RENDITION_ASSET}?format=100w`, 'the URL the card printed stays');
+  assert.equal(thumb._readingFromRendition, RENDITION_ASSET);
+  assert.equal(mid._readingFromRendition, undefined, 'a rendition that already agrees is left alone');
+  assert.equal(other.text, 'ANOTHER PARTY $5', 'another asset is never touched, however small');
+  assert.ok(logs.some(line => line.startsWith('🔎📐 ONE PICTURE:') && line.includes('format=100w')), logs.join('\n'));
+});
+
+test('rendition readings: the larger of two renditions wins with no bare original read, a lone rendition and an unread larger one change nothing', () => {
+  const parser = createParser();
+  const large = { url: `${RENDITION_ASSET}?format=1500w`, text: 'SATURDAY JUNE 13 • 2026\nDOORS OPEN 10PM' };
+  const small = { url: `${RENDITION_ASSET}?format=100w`, text: 'SATURDAY JUNE 15, 2024' };
+  assert.equal(parser.unifyRenditionReadings([small, large]), 1);
+  assert.equal(small.text, large.text);
+  assert.equal(large.text, 'SATURDAY JUNE 13 • 2026\nDOORS OPEN 10PM');
+
+  const lone = { url: `${RENDITION_ASSET}?format=100w`, text: 'TICKETS: $50' };
+  assert.equal(parser.unifyRenditionReadings([lone]), 0);
+  assert.equal(lone.text, 'TICKETS: $50', 'with nothing larger read, the reading stands (flag, don\'t drop)');
+
+  const unreadLarge = { url: RENDITION_ASSET, text: '' };
+  const small2 = { url: `${RENDITION_ASSET}?format=300w`, text: 'SOME WORDS' };
+  assert.equal(parser.unifyRenditionReadings([small2, unreadLarge]), 0);
+  assert.equal(small2.text, 'SOME WORDS');
+
+  // The top-up form: one late thumbnail against the page's earlier readings.
+  const late = { url: `${RENDITION_ASSET}?format=100w`, text: 'TICKETS: $50' };
+  assert.equal(parser.unifyRenditionReadings([late], [{ url: `${RENDITION_ASSET}?format=2500w`, text: 'NO COVER' }]), 1);
+  assert.equal(late.text, 'NO COVER');
+
+  // Only a bare width/height descriptor is a size: "?v=2w3" and "?id=100" are not.
+  assert.equal(parser.readWidthDescriptorRendition('https://x.example/a.jpg?id=100'), null);
+  assert.equal(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=2w3'), null);
+  assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
+    { original: 'https://x.example/a.jpg?v=7', size: 300 });
+});

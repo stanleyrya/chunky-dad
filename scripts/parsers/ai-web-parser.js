@@ -21012,6 +21012,9 @@ class AiWebParser {
             .map(result => this.normalizeOcrResult(result))
             .filter(r => r !== null);
 
+        // One picture says one thing at every size (see unifyRenditionReadings).
+        this.unifyRenditionReadings(ocrResults);
+
         // Deduplicate OCR results by stripped URL to prevent same image at different sizes
         // from being processed multiple times. This runs before consolidation which groups
         // by text+classification.
@@ -21224,6 +21227,9 @@ class AiWebParser {
             // recording — same key, same verdict.
             this.recordOcrImageVerdict(normalized.url, normalized);
             if (!normalized.text || normalized.text.trim().length === 0) continue;
+            // A card's own thumbnail, read after the page pass read the
+            // full-size flyer: the larger reading is the picture's.
+            this.unifyRenditionReadings([normalized], ocrResults);
             ocrResults.push(normalized);
         }
         return ocrResults;
@@ -22253,6 +22259,82 @@ class AiWebParser {
         }
 
         return deduped;
+    }
+
+    // ── ONE PICTURE SAYS ONE THING, AT EVERY SIZE ────────────────────────
+    // A query value that is nothing but a srcset width (or height)
+    // descriptor — digits and a "w" or "h": "?format=100w", "?size=750w" —
+    // asks the image server for a rendition of the one asset the path
+    // names. Each rendition a page lists is read on its own, and the small
+    // ones are not read, they are guessed: of 365 assets the OCR store
+    // held at two or more such sizes (2026-12-26), 217 had readings that
+    // disagree, and 20 small renditions "read" a price the full-size
+    // flyer does not print. One of them, a 100-pixel thumbnail's "TICKETS:
+    // $50", shipped as the cover of a free tea dance; another turned
+    // "SATURDAY JUNE 13 • 2026" into "JUNE 15, 2024".
+    // So within one page's readings, a rendition takes the reading of the
+    // largest rendition of its own asset that was read (the URL with no
+    // descriptor is the asset itself, the largest of all). The URL stays
+    // what the card printed; only the words change. No host and no
+    // parameter name is listed: the value's shape is the rule.
+    // Returns { original, size } or null.
+    readWidthDescriptorRendition(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        const queryIndex = text.indexOf('?');
+        if (!text || queryIndex < 0) return null;
+        const hashIndex = text.indexOf('#', queryIndex);
+        const hash = hashIndex >= 0 ? text.slice(hashIndex) : '';
+        const query = text.slice(queryIndex + 1, hashIndex >= 0 ? hashIndex : text.length);
+        let size = 0;
+        const kept = [];
+        for (const pair of query.split('&')) {
+            const descriptor = /^[^=]+=(\d{2,5})[wh]$/i.exec(pair);
+            if (descriptor) size = Math.max(size, parseInt(descriptor[1], 10) || 0);
+            else if (pair) kept.push(pair);
+        }
+        if (!size) return null;
+        return { original: `${text.slice(0, queryIndex)}${kept.length > 0 ? `?${kept.join('&')}` : ''}${hash}`, size };
+    }
+
+    // `results` are rewritten in place from the best reading in `pool`
+    // (default: the results themselves). Returns how many took another
+    // rendition's reading.
+    unifyRenditionReadings(results, pool = null) {
+        const list = (Array.isArray(results) ? results : []).filter(result => result && typeof result.url === 'string');
+        const source = (Array.isArray(pool) ? pool : list).filter(result => result && typeof result.url === 'string');
+        if (list.length === 0 || source.length === 0) return 0;
+        const describe = (result) => {
+            const url = this.normalizeHttpUrlValue(result.url) || result.url.trim();
+            const rendition = this.readWidthDescriptorRendition(url);
+            return rendition
+                ? { asset: rendition.original, size: rendition.size }
+                : { asset: url, size: Infinity };
+        };
+        const largestByAsset = new Map();
+        for (const result of source.concat(list)) {
+            if (typeof result.text !== 'string' || !result.text.trim() || result._readingFromRendition) continue;
+            const { asset, size } = describe(result);
+            const held = largestByAsset.get(asset);
+            if (!held || size > held.size) largestByAsset.set(asset, { size, result });
+        }
+        let unified = 0;
+        for (const result of list) {
+            const { asset, size } = describe(result);
+            if (size === Infinity) continue;
+            const largest = largestByAsset.get(asset);
+            if (!largest || largest.size <= size || largest.result === result) continue;
+            const before = this.normalizeOcrTextForComparison(result.text || '');
+            const after = this.normalizeOcrTextForComparison(largest.result.text || '');
+            if (before === after) continue;
+            result.text = largest.result.text;
+            for (const field of ['eventSummary', 'imageClassification', 'confidence', 'reason']) {
+                if (largest.result[field] !== undefined) result[field] = largest.result[field];
+            }
+            result._readingFromRendition = largest.result.url;
+            unified++;
+            console.log(`🔎📐 ONE PICTURE: ${result.url} (${size}px) takes the reading of ${largest.result.url} — one asset at two sizes, and the larger one is the one that can be read`);
+        }
+        return unified;
     }
 
     /**
