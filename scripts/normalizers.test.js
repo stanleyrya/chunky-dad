@@ -616,6 +616,71 @@ test('a venue-name simplified query still resolves through an amenity result', a
   );
 });
 
+// Run 20261226, "BEAR Pool Party": the article states "Island House, 1129
+// Fleming St." (Key West); the calendar it files under is another city of
+// the same region. Both address rungs found nothing, the name lookup found a
+// same-named guest house at 1428 Collins Avenue inside the calendar city's
+// radius, and that pin shipped as geocoded-exact with the bar "corroborated"
+// by the name the query had asked for. A Node run has no reverse geocoder to
+// object; the answer's own addressdetails say which street it is on.
+const SAME_NAME_OTHER_STREET_RESULT = {
+  lat: '40.7264142',
+  lon: '-73.9909655',
+  class: 'tourism',
+  type: 'guest_house',
+  addresstype: 'tourism',
+  name: 'Island House',
+  display_name: 'Island House, 1428, Collins Avenue, City of New York, New York, 10003, United States',
+  address: { tourism: 'Island House', house_number: '1428', road: 'Collins Avenue', city: 'City of New York', state: 'New York', postcode: '10003' }
+};
+
+test('the name lookup never pins a same-named place on a different street than the one the event states', async () => {
+  const run = async (address, result) => {
+    const normalizer = createOsmNormalizerWithNyc();
+    normalizer.delayForRateLimit = async () => {};
+    const httpAdapter = createSequencedStubAdapter([[], [], [result], [], []]);
+    const event = { title: 'BEAR Pool Party', address, city: 'nyc', bar: 'Island House' };
+    const lines = [];
+    const realWarn = console.warn;
+    const realLog = console.log;
+    console.warn = (message) => { lines.push(String(message)); };
+    console.log = (message) => { lines.push(String(message)); };
+    try {
+      await normalizer.normalizeAsync(event, httpAdapter);
+    } finally {
+      console.warn = realWarn;
+      console.log = realLog;
+    }
+    return { event, lines, httpAdapter };
+  };
+
+  const other = await run('1129 Fleming St.', SAME_NAME_OTHER_STREET_RESULT);
+  assert.equal(decodeQueryParam(other.httpAdapter.requests[2]), 'Island House, new york', 'the third request is the name lookup');
+  assert.equal(other.event.location, undefined, 'a same-named place on another street is not this venue');
+  assert.equal(other.event.address, '1129 Fleming St.', 'the stated address stays');
+  assert.ok(
+    other.lines.some(line => line.includes('🗺️ SAME NAME, OTHER STREET: "BEAR Pool Party"') && line.includes('1428 Collins Avenue')),
+    `the refusal is logged: ${other.lines.join(' | ')}`
+  );
+
+  // The same street (another spelling, the number the map has) still pins.
+  const same = await run('1428 Collins Ave', SAME_NAME_OTHER_STREET_RESULT);
+  assert.equal(same.event.location, '40.7264142, -73.9909655', 'the same street keeps the name lookup working');
+
+  // A stated line that carries the hit's postcode and no street of its own
+  // ("U-Bhf Schlesisches Tor, 10997 Berlin") agrees with the hit.
+  const station = await run('Astor Place Station, 10003 New York', SAME_NAME_OTHER_STREET_RESULT);
+  assert.equal(station.event.location, '40.7264142, -73.9909655', 'a shared postcode is agreement, not contradiction');
+  assert.ok(!station.lines.some(line => line.includes('SAME NAME, OTHER STREET')));
+});
+
+test('venueRescueHitContradictsStatedStreet: accents fold, a hit with no road says nothing', () => {
+  const normalizer = createOsmNormalizerWithNyc();
+  assert.equal(normalizer.venueRescueHitContradictsStatedStreet({ address: { road: 'Münchener Straße', house_number: '4' } }, 'Munchener Str. 4'), '');
+  assert.equal(normalizer.venueRescueHitContradictsStatedStreet({ address: { city: 'Berlin' } }, '12 Main St'), '');
+  assert.equal(normalizer.venueRescueHitContradictsStatedStreet({ address: { road: 'Collins Avenue', house_number: '1428' } }, '1129 Fleming St.'), '1428 Collins Avenue');
+});
+
 const CITIES_SF_WITH_COORDS = {
   sf: {
     timezone: 'America/Los_Angeles',
