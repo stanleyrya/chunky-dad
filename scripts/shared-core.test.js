@@ -11808,6 +11808,49 @@ test('incident phase 2 (enrich flow): corroborated bar beats uncorroborated in b
   assert.equal(mergedC.bar, 'MASSIVE');
 });
 
+// Run 20261226, "FRIENDS OF GOLDILOCKS (BEAR WKND)": the home page's card
+// (source ai-web, the only source in the priority list) said "POCONOS, PA";
+// the site's calendar widget row (source elfsight) carried the curated
+// street. Priority picked the region without a word.
+test('parser merge: a place name from the priority source does not replace the curated street the other record carries', async () => {
+  const core = new SharedCore({
+    seattle: { timezone: 'America/Los_Angeles', calendar: 'chunky-dad-seattle', patterns: ['seattle'] }
+  }, { eventSchema: EventSchema, bars: { seattle: [SEATTLE_CUFF_BAR] } });
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, addressSource: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const page = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'ai-web', address: 'CAPITOL HILL, WA', addressSource: 'page', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'elfsight', address: SEATTLE_CUFF_BAR.address, addressSource: 'curated', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.address, SEATTLE_CUFF_BAR.address, 'the street stays');
+    assert.equal(merged.addressSource, 'curated', 'and its stamp follows it');
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📍 PLACE NAME ≠ ADDRESS: "BEAR WKND" field=address') && line.includes('CAPITOL HILL, WA')),
+      `the rule says so: ${JSON.stringify(lines.filter(line => line.includes('MERGE') || line.includes('PLACE')))}`);
+  }
+
+  // Two different numbered streets are a contradiction priority still decides.
+  const otherStreet = { ...page, address: '99 Pike St, Seattle, WA' };
+  const adapter = buildArbitrationAdapter({});
+  const kept = await core.mergeParsedEvents({ ...widget }, otherStreet, { httpAdapter: adapter });
+  assert.equal(kept.address, '99 Pike St, Seattle, WA', 'priority decides between two numbered streets as before');
+
+  // No curated bar to answer: priority stands.
+  const unknownBar = await core.mergeParsedEvents({ ...widget, bar: 'Somewhere', address: '5 Side St, Seattle' }, { ...page, bar: 'Somewhere' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(unknownBar.address, 'CAPITOL HILL, WA', 'with nothing to decide by, priority stands');
+});
+
 test('incident phase 2 (calendar flow): uncorroborated scraped bar never clobbers the calendar bar — stamped or legacy-unstamped', async () => {
   const core = createCore();
 

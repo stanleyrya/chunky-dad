@@ -23618,6 +23618,9 @@ Rules:
 
         // Track merge decisions for important fields
         const mergeDecisions = [];
+        // Set by the place-name rung below when it keeps the address of the
+        // record priority would have passed over.
+        let addressProvenanceRecord = null;
         // Conflicts where the priority arrays are non-decisive — deferred to AI.
         // Each carries the deterministic fallback so a failed arbitration reproduces
         // today's behavior exactly.
@@ -24040,6 +24043,44 @@ Rules:
             const existingIndex = priorityConfig.priority.indexOf(existingSource);
             const newIndex = priorityConfig.priority.indexOf(newSource);
 
+            // A PLACE NAME IS NOT AN ADDRESS, WHOEVER SAYS IT. When only one
+            // record's source is in the priority list, priority picks its
+            // value without a word and the address ladder never runs (it is
+            // consulted on a tie only). Run 20261226, a campground's own
+            // site: the home page's card said "POCONOS, PA"; the calendar
+            // widget's row for the same weekend carried the curated "446 MT
+            // NEBO RD, EAST STROUDSBURG, PA, 18301"; the widget's source is
+            // not in the list, so the card shipped with the region for an
+            // address while its six sibling weekends had the street. Only
+            // this shape: the priority side states no numbered street, the
+            // other side does — then the same deterministic ladder every tie
+            // uses decides (same address / curated bar's address / pin
+            // evidence). When the ladder has no answer, priority stands as
+            // before; two different numbered streets are never touched here.
+            if (fieldName === 'address' && (existingIndex === -1) !== (newIndex === -1)
+                && typeof existingValue === 'string' && typeof newValue === 'string'
+                && !isEmpty(existingValue) && !isEmpty(newValue)) {
+                const priorityIsExisting = existingIndex !== -1;
+                const priorityValue = priorityIsExisting ? existingValue : newValue;
+                const otherValue = priorityIsExisting ? newValue : existingValue;
+                if (!this.parseAddressForComparison(priorityValue) && this.parseAddressForComparison(otherValue)) {
+                    const resolved = this.resolveConflictDeterministically(fieldName, existingValue, newValue, mergeContext);
+                    if (resolved && (resolved.winner === 'a') !== priorityIsExisting) {
+                        mergedEvent[fieldName] = otherValue;
+                        addressProvenanceRecord = priorityIsExisting ? newEvent : existingEvent;
+                        console.log(`📍 PLACE NAME ≠ ADDRESS: "${mergeEventTitle}" field=address — "${otherValue}" kept over "${priorityValue}" (${resolved.reason}); the ${priorityIsExisting ? existingSource : newSource} record names a place, not a street`);
+                        mergeDecisions.push({
+                            field: fieldName,
+                            existingValue: existingValue,
+                            newValue: newValue,
+                            chosenValue: otherValue,
+                            reason: `a place name is not an address — ${resolved.reason}`
+                        });
+                        return;
+                    }
+                }
+            }
+
             let chosenValue = newValue; // Default
             let reason = 'default';
 
@@ -24154,6 +24195,16 @@ Rules:
         // side stamped (or no image at all) carries no imageSource (fail open).
         delete mergedEvent.imageSource;
         this.setProvenanceSource(mergedEvent, 'image', 'imageSource', newEvent, existingEvent);
+
+        // addressSource follows an address the place-name rung took from the
+        // record priority would have passed over (its stamp, or none).
+        if (addressProvenanceRecord) {
+            if (typeof addressProvenanceRecord.addressSource === 'string' && addressProvenanceRecord.addressSource.trim()) {
+                mergedEvent.addressSource = addressProvenanceRecord.addressSource;
+            } else {
+                delete mergedEvent.addressSource;
+            }
+        }
 
         // barSource follows the finalized bar exactly like imageSource above:
         // the corroboration stamp must always describe the WINNING bar value —
