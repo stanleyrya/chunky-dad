@@ -12335,6 +12335,23 @@ function createEvidencePanelCore() {
   });
 }
 
+// Run 20261226, "TARDEO - DADDY XMAS - AQUA EMPORIO 28/12": the aggregator
+// row said venue "AQUA EMPORIO", city "Estepona"; the card took bar, pin and
+// city from the curated Torremolinos bar and kept "Estepona" as its address.
+test('evidence: a bare place name the curated bar\'s address never says is flagged on the card', () => {
+  const core = createEvidencePanelCore();
+  const curatedAddress = SEATTLE_CUFF_BAR.address;
+  const flagged = core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address: 'Tacoma', location: SEATTLE_CUFF_BAR.coordinates });
+  assert.ok(flagged.some(line => line.startsWith('⚠️ address "Tacoma" is a place the curated "The Cuff Complex" address does not name')),
+    `expected the mismatch line, got: ${JSON.stringify(flagged)}`);
+  const quiet = (address) => core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address })
+    .filter(line => line.includes('does not name'));
+  assert.deepEqual(quiet('Seattle, WA'), [], 'the calendar city\'s own name is no contradiction');
+  assert.deepEqual(quiet(curatedAddress), [], 'the curated address itself');
+  assert.deepEqual(quiet('99 Other Road, Tacoma'), [], 'a numbered street is left to the merge, never flagged here');
+  assert.deepEqual(core.buildEventEvidenceLines({ bar: 'Unknown Bar', city: 'seattle', address: 'Tacoma' }).filter(line => line.includes('does not name')), [], 'no curated bar, no line');
+});
+
 test('evidence: pin ↔ curated bar distance in meters, ⚠️ beyond 150 m', () => {
   const core = createEvidencePanelCore();
   // ~3.5 m from the curated Cuff pin → meters, no warning.

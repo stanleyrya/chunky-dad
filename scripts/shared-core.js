@@ -13334,6 +13334,33 @@ Rules:
         return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
     }
 
+    // The event's address is a bare place name (no number) and the curated
+    // bar its name matches in its city has an address that shares no word
+    // with it — nor does any name the calendar city answers to. Returns
+    // { address, bar } or null. Reads only the event, data/bars and the city
+    // config; decides nothing.
+    getAddressPlaceCuratedBarMismatch(event, cityKey) {
+        const address = event && typeof event.address === 'string' ? event.address.trim() : '';
+        const bar = event && typeof event.bar === 'string' ? event.bar.trim() : '';
+        if (!address || !bar || /\d/.test(address)) return null;
+        const cityBars = this.getCuratedCityBars(cityKey);
+        const curated = cityBars ? this.findCuratedBarByName(cityBars, bar) : null;
+        const curatedAddress = curated && typeof curated.address === 'string' ? curated.address.trim() : '';
+        if (!curatedAddress || address === curatedAddress) return null;
+        const words = (text) => this.foldDiacritics(String(text || '')).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2);
+        const stated = words(address);
+        if (stated.length === 0) return null;
+        const cityConfig = this.cities && cityKey ? (this.cities[cityKey] || this.cities[String(cityKey).toLowerCase()]) : null;
+        const known = new Set([
+            ...words(curatedAddress),
+            ...words(curated.name),
+            ...words(cityKey),
+            ...(cityConfig && Array.isArray(cityConfig.patterns) ? cityConfig.patterns.flatMap(pattern => words(pattern)) : [])
+        ]);
+        if (stated.some(word => known.has(word))) return null;
+        return { address, bar: curated };
+    }
+
     // Evidence lines for one event (or an event-shaped venue candidate).
     // context.cityKey overrides event.city for the config lookups (candidates
     // carry their own city key). Returns an array of short strings; [] when
@@ -13359,6 +13386,24 @@ Rules:
                     const warn = km > 0.15 ? '⚠️ ' : '';
                     lines.push(`${warn}pin is ${this.formatEvidenceDistance(km)} from curated "${curated.name}" pin`);
                 }
+            }
+        }
+
+        // Address ↔ curated bar: a card whose bar, pin and city are the
+        // curated bar's while its address is a bare place name that bar's
+        // address never says contradicts itself (run 20261226: an aggregator
+        // row gave venue "AQUA EMPORIO", city "Estepona"; the curated bar of
+        // that name is in Torremolinos, 60 km away — the card read "Aqua
+        // Emporio … Estepona" over a Torremolinos pin and nothing said so).
+        // Either the row's town is wrong or the bar is a namesake; that is
+        // the owner's call, so the card says it. Only a line with no number
+        // (a town or district, never a street the bar may also front), and
+        // only when it shares no word with the curated address or the names
+        // the calendar city answers to.
+        if (bar) {
+            const mismatch = this.getAddressPlaceCuratedBarMismatch(event, cityKey);
+            if (mismatch) {
+                lines.push(`⚠️ address "${mismatch.address}" is a place the curated "${mismatch.bar.name}" address does not name (${mismatch.bar.address})`);
             }
         }
 
@@ -33323,6 +33368,10 @@ Rules:
             // serialization). Computed AFTER the final merged object exists so
             // the lines describe exactly what will be written.
             analyzedEvent._evidenceLines = this.buildEventEvidenceLines(analyzedEvent, { cityKey: analyzedEvent.city });
+            {
+                const placeLine = analyzedEvent._evidenceLines.find(line => line.startsWith('⚠️ address "') && line.includes(' is a place the curated "'));
+                if (placeLine) console.log(`📍 TOWN ≠ CURATED BAR: "${analyzedEvent.title || 'Unknown'}" — ${placeLine.replace(/^⚠️ /, '')}; flagged on the card, nothing changed`);
+            }
 
             // Detection-only overlong flag for calendar-sourced values: the
             // trim pipeline only ever sees scraped values (and stamps them
