@@ -4189,6 +4189,9 @@ class SharedCore {
         if (/\b(tba|tbd|to be announced|to be determined|to be confirmed)\b/.test(text)) return true;
         if (/\b(check|see|follow|watch|dm|message)\b[^.]{0,40}\b(instagram|ig|socials?|website|site|page|facebook|twitter|x)\b/.test(text)) return true;
         if (/\b(location|venue|address)\b[^.]{0,30}\b(announced|revealed|shared|dm|day.of|later|soon)\b/.test(text)) return true;
+        // A count of places is not a place ("Multiple venues throughout
+        // Berlin" — see AiWebParser.isSeveralPlacesVenueName).
+        if (/^(?:multiple|various|several|many|different)\s+(?:venues|locations|places|bars|clubs|sites)\b/.test(text)) return true;
         return false;
     }
 

@@ -36821,7 +36821,18 @@ TEXT:
         if (/(?:^|[^a-z])(?:tba|tbc|tbd)(?:[^a-z]|$)/i.test(text)) return true;
         if (/\bto\s+be\s+(?:announced|confirmed|advised)\b/i.test(text)) return true;
         if (/^(?:venue|location|address|secret\s+(?:venue|location))$/i.test(text)) return true;
+        if (this.isSeveralPlacesVenueName(text)) return true;
         return false;
+    }
+
+    // "Multiple venues throughout Berlin", "Various locations": a count of
+    // places, not a place. A festival row on an aggregator carried the first
+    // as its venue (deck audit 2026-12-31) and the card's map link searched
+    // for it. The value opens with the quantifier and its plural noun — a
+    // bar that merely has such a word in its name ("Several Sins") is not
+    // this shape.
+    isSeveralPlacesVenueName(name) {
+        return /^(?:multiple|various|several|many|different)\s+(?:venues|locations|places|bars|clubs|sites)\b/i.test(String(name || '').trim());
     }
 
     // Coordinate candidates from the Google Maps links a ticketing page embeds
@@ -38742,6 +38753,7 @@ TEXT:
         let reason = '';
         if (this.looksLikeMarkupFragment(bar)) reason = 'markup fragment — not a venue name';
         else if (this.isAddressShapedBarValue(bar)) reason = 'address-shaped';
+        else if (this.isSeveralPlacesVenueName(bar)) reason = 'several places — a count of venues is not a venue';
         else if (this.isPlaceholderVenueName(bar)) reason = 'placeholder — venue not announced';
         else if (this.isDomainShapedBarValue(bar)) reason = 'website domain — not a venue name';
         else reason = this.getCityShapedBarRejection(bar, event, cityConfig);

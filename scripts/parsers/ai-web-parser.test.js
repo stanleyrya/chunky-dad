@@ -28193,3 +28193,24 @@ test('single-event page: the text of cards that link other pages of the site sta
     festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
   ], 'Bear Week 2027'), "a festival's own programme rows");
 });
+
+// Deck audit 2026-12-31, "Bear Summer Berlin": an aggregator's venue field
+// said "Multiple venues throughout Berlin" and the card's map link searched
+// for that phrase.
+test('bar plausibility: a count of places ("Multiple venues throughout Berlin") is not a venue; a bar with such a word in its name is', () => {
+  const parser = createParser();
+  const originalLog = console.log; const lines = []; console.log = (line) => lines.push(String(line));
+  try {
+    for (const bar of ['Multiple venues throughout Berlin', 'Various locations', 'several bars in the Castro', 'Different Venues']) {
+      const event = parser.applyBarPlausibilityGate({ title: 'Bear Summer', bar, address: 'Berlin' });
+      assert.equal(event.bar, undefined, bar);
+      assert.equal(event.address, 'Berlin', 'the town the row states stays');
+    }
+    for (const bar of ['Several Sins', 'The Various', 'Club Multiple', 'Venues Bar']) {
+      assert.equal(parser.applyBarPlausibilityGate({ title: 'Bear Night', bar }).bar, bar, bar);
+    }
+    assert.equal(lines.filter((line) => line.includes('several places — a count of venues is not a venue')).length, 4);
+  } finally { console.log = originalLog; }
+  assert.equal(SharedCore.isPlaceholderVenueText('Multiple venues throughout Berlin'), true);
+  assert.equal(SharedCore.isPlaceholderVenueText('Several Sins'), false);
+});
