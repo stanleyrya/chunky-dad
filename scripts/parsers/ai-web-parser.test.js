@@ -27306,3 +27306,37 @@ test('a record left undated by the quoted-day gate is named in the log, never lo
   assert.equal(event, null, 'no dated record');
   assert.ok(logs.some(line => line.includes('📅🚫 QUOTED DAY: "DEVIANT" on https://venue.example/event-details-2/deviant has no start date left')), logs.filter(line => line.includes('QUOTED DAY')).join('\n'));
 });
+
+// Round three: a festival's ticket page lists the weekend pass beside its
+// parts and extras, all in one category; the cover read "$25-$800".
+test('a festival priced by the ticket that carries its own name, not by its parts and extras', () => {
+  const parser = createParser();
+  const offers = [
+    { '@type': 'AggregateOffer', name: 'Bear Jamboree Weekend Pass', lowPrice: 60, highPrice: 140, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Friday Bear Jamboree Hotel Pool Cabana', price: 800, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'AggregateOffer', name: 'Friday Disco Ballz Pool Party', lowPrice: 25, highPrice: 50, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Saturday Studio FF Dance Party (Please RSVP)', price: 0, priceCurrency: 'USD', category: 'PRIMARY' }
+  ];
+  const festival = { eventName: 'Bear Jamboree 2027', startDate: '2027-06-03T16:00:00-04:00', endDate: '2027-06-07T12:00:00-04:00' };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    assert.equal(parser.formatJsonLdOffersCover(offers, festival), '$60-$140');
+    assert.ok(logs.some(line => line.includes('🎟️ PASS, NOT ITS PARTS') && line.includes('Bear Jamboree Weekend Pass')), logs.join('\n'));
+    // One night: every ticket is a way in.
+    assert.equal(parser.formatJsonLdOffersCover(offers, { ...festival, endDate: '2027-06-04T02:00:00-04:00' }), '$25-$800');
+    // No ticket named after the event, or all of them: the whole list.
+    assert.equal(parser.formatJsonLdOffersCover(offers.slice(1), festival), '$25-$800');
+    assert.equal(parser.formatJsonLdOffersCover([
+      { name: 'Bear Jamboree Weekend Pass', price: 100, priceCurrency: 'USD' },
+      { name: 'Bear Jamboree VIP Pass', price: 250, priceCurrency: 'USD' }
+    ], festival), '$100-$250');
+    // An unnamed ticket says nothing about what it is.
+    assert.equal(parser.formatJsonLdOffersCover([...offers.slice(0, 2), { price: 10, priceCurrency: 'USD' }], festival), '$10-$800');
+    // No context: as before.
+    assert.equal(parser.formatJsonLdOffersCover(offers), '$25-$800');
+  } finally {
+    console.log = original;
+  }
+});

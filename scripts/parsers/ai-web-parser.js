@@ -16489,7 +16489,7 @@ class AiWebParser {
             offerUrl = '';
         }
         const ticketUrl = offerUrl || ownUrl || '';
-        const cover = this.formatJsonLdOffersCover(node.offers);
+        const cover = this.formatJsonLdOffersCover(node.offers, { eventName: title, startDate: node.startDate, endDate: node.endDate });
         const jsonLdImageCandidates = this.pickJsonLdImageCandidates(node.image, nodesById);
 
         const event = {
@@ -16965,8 +16965,40 @@ class AiWebParser {
     // tier is sold out or unpriced, fall back to all tier prices, then to the
     // AggregateOffer lowPrice/highPrice. Defensive like the sibling pickJsonLd*
     // helpers: malformed offers must never break the JSON-LD fast path.
-    formatJsonLdOffersCover(offers) {
+    // THE PASS, NOT ITS PARTS. A festival's ticket page sells the weekend
+    // and everything inside it in one flat list — sickening.events Bear
+    // Jamboree 2027: "Bear Jamboree Weekend Pass" 60-140 beside each day's
+    // pool party, the shows, and three $800 pool cabanas, every one
+    // category "PRIMARY". Nothing in the markup tells admission from an
+    // extra; the NAMES do: one ticket type opens with the event's own
+    // name, the others name a day, a room or a party. For an event that
+    // runs more than a day, when some named ticket types open with the
+    // event's name and others do not, the event's price is the ones that
+    // carry its name. Any other listing — a single night, no ticket named
+    // after the event, every ticket named after it — is returned whole.
+    selectEventNamedOffers(offers, context = {}) {
+        const list = Array.isArray(offers) ? offers.filter(offer => offer && typeof offer === 'object') : [];
+        if (list.length < 2) return offers;
+        const startMs = Date.parse(String((context && context.startDate) || ''));
+        const endMs = Date.parse(String((context && context.endDate) || ''));
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs <= 24 * 60 * 60 * 1000) return offers;
+        const key = (value) => this.foldDiacritics(String(value || '').toLowerCase())
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+        const eventKey = key(context && context.eventName);
+        if (eventKey.length < 4) return offers;
+        if (list.some(offer => !key(offer.name))) return offers;
+        const own = list.filter(offer => key(offer.name) === eventKey || key(offer.name).startsWith(`${eventKey} `));
+        if (own.length === 0 || own.length === list.length) return offers;
+        const others = list.filter(offer => !own.includes(offer));
+        console.log(`🎟️ PASS, NOT ITS PARTS: "${context.eventName}" runs more than a day and ${own.length} of its ${list.length} ticket types carry its own name ("${this.trimToMaxLength(String(own[0].name), 60)}") — the cover reads ${own.length === 1 ? 'that one' : 'those'}, not the parts and extras sold beside it ("${this.trimToMaxLength(String(others[0].name), 60)}"${others.length > 1 ? ` and ${others.length - 1} more` : ''})`);
+        return own;
+    }
+
+    formatJsonLdOffersCover(offers, context = null) {
         try {
+            if (context) offers = this.selectEventNamedOffers(offers, context);
             const tierOffers = [];
             const aggregateOffers = [];
             const collect = (node, depth) => {
