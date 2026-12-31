@@ -884,6 +884,7 @@ const REVIEW_NOTES_LABELS = {
     imageVertical: 'Image (portrait)', imageHorizontal: 'Image (landscape)', bearSource: 'Bear verdict', bearReview: 'Bear review',
     festival: 'Festival', tea: 'Tea', recurrence: 'Recurrence', city: 'City', allDay: 'All-day event', timeUnknown: 'Time unknown', endNote: 'Ends'
 };
+const REVIEW_NOTES_FLAGS = new Set(['allDay', 'timeUnknown', 'endUnknown']);
 function reviewVisibleText(value) {
     return String(value == null ? '' : value).replace(/\u00ad/g, '·').replace(/[\u200b\u200c\u200d\ufeff]/g, '⁞');
 }
@@ -903,16 +904,25 @@ function renderReviewNotesChangeRows(display = {}, shown = {}) {
             && isSameReviewLink(change.from, storedUrl.from) && isSameReviewLink(change.to, storedUrl.to)));
     if (list.length === 0) return '';
     const none = '<span class="none">∅</span>';
-    const cell = (value) => {
+    // One picture written under two names is one change: the portrait /
+    // landscape row is left out when it repeats the Image row's two values.
+    const imageRow = list.find((change) => change && change.key === 'image') || (shown && shown.image && typeof shown.image === 'object' ? shown.image : null);
+    const rows = list.filter((change) => !(change && (change.key === 'imageVertical' || change.key === 'imageHorizontal') && imageRow
+        && String(change.from || '') === String(imageRow.from || '') && String(change.to || '') === String(imageRow.to || '')));
+    const cell = (value, key) => {
+        // A yes/no line reads as yes or no, never "true → ∅".
+        if (REVIEW_NOTES_FLAGS.has(key)) return String(value || '').trim().toLowerCase() === 'true' ? 'yes' : 'no';
         if (!value) return none;
+        // The bear verdict in the words of the card's own bear row.
+        if (key === 'bearSource') return describeBearSource(value);
         const text = reviewVisibleText(value);
         if (/^https?:\/\//i.test(text)) return reviewAnchor(text, reviewUrlLabel(text, 60));
         return escapeHtmlText(text.length > 160 ? `${text.slice(0, 160)}…` : text);
     };
-    return list.map((change) => {
+    return rows.map((change) => {
         const label = REVIEW_NOTES_LABELS[change.key] || change.key;
         const softHyphen = /\u00ad/.test(String(change.to || '')) || /\u00ad/.test(String(change.from || ''));
-        return `<div class="chg chg-notes" data-field="${escapeHtmlText(change.key)}"><span class="chg-k">${escapeHtmlText(label)}</span><span class="chg-v"><span class="was">${cell(change.from)}</span><span class="arrow">→</span><span class="now">${cell(change.to)}</span></span>${softHyphen ? '<span class="chg-n">· marks a soft hyphen (a line-break hint, invisible on the site)</span>' : ''}</div>`;
+        return `<div class="chg chg-notes" data-field="${escapeHtmlText(change.key)}"><span class="chg-k">${escapeHtmlText(label)}</span><span class="chg-v"><span class="was">${cell(change.from, change.key)}</span><span class="arrow">→</span><span class="now">${cell(change.to, change.key)}</span></span>${softHyphen ? '<span class="chg-n">· marks a soft hyphen (a line-break hint, invisible on the site)</span>' : ''}</div>`;
     }).join('');
 }
 

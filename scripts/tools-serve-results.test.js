@@ -3223,3 +3223,21 @@ test('the second-look row names what changed in words, never in field code names
   assert.ok(html.includes('Back for a second look: changed since: start, end, pin, short name, tickets.'), html);
   assert.ok(!/startDate|endDate|shortName/.test(html));
 });
+
+test('notes change rows read in words: the bear verdict as the bear row says it, a yes/no line as yes or no, one picture once', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'merge', key: 'k', proposal: {
+    kind: 'merge', title: 'T', startDate: '2030-10-04T02:00:00.000Z', timezone: 'America/New_York', city: 'nyc', changes: {}
+  }, display: { notesChanges: [
+    { key: 'bearSource', from: 'manual-bear (verdict store 2026-10-06)', to: 'manual-tagged (verdict store 2026-11-18)' },
+    { key: 'timeUnknown', from: 'true', to: '' },
+    { key: 'image', from: 'https://a.example/old.png', to: 'https://a.example/new.png' },
+    { key: 'imageVertical', from: 'https://a.example/old.png', to: 'https://a.example/new.png' },
+    { key: 'imageHorizontal', from: '', to: 'https://a.example/wide.png' }
+  ] } }, ctx);
+  assert.ok(html.includes('🐻 bear, because you said so on Oct 6') && html.includes('🏷 not bear, kept because you tagged it on Nov 18'), 'the verdict is worded, not coded');
+  assert.ok(!html.includes('manual-bear (verdict store'));
+  assert.match(html, /data-field="timeUnknown">.*?<span class="was">yes<\/span><span class="arrow">→<\/span><span class="now">no<\/span>/);
+  assert.ok(html.includes('data-field="image"') && !html.includes('data-field="imageVertical"'), 'the portrait row that repeats the image row is left out');
+  assert.ok(html.includes('data-field="imageHorizontal"'), 'a picture row with values of its own stays');
+});
