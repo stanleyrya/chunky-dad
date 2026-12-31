@@ -3306,3 +3306,15 @@ test('a day inside a sentence is worded in the event\'s own zone: "Sat, Nov 14",
   assert.ok(gone({ verdict: 'unknown', at: '2026-12-30T10:00:00.000Z' }).includes('🔎 deep check (Wed, Dec 30): could not tell — the site’s own pages did not settle it either way'));
   assert.ok(gone({ verdict: 'still-listed', at: '2026-12-30T10:00:00.000Z' }).includes('🔎 deep check (Wed, Dec 30): the site still lists it'));
 });
+
+test('an update whose new end is the 3 h default says so in the Ends row, as the date line does', () => {
+  const ctx = buildReviewCtx();
+  const card = (display) => renderReviewCard({ kind: 'merge', key: 'k', proposal: {
+    kind: 'merge', title: 'T', startDate: '2030-10-03T18:00:00.000Z', endDate: '2030-10-03T21:00:00.000Z', timezone: 'America/New_York', city: 'nyc',
+    changes: { startDate: { from: '2030-10-03T04:00:00.000Z', to: '2030-10-03T18:00:00.000Z' }, endDate: { from: '2030-10-04T03:59:00.000Z', to: '2030-10-03T21:00:00.000Z' } }
+  }, display }, ctx);
+  const defaulted = card({ endDefaulted: true });
+  assert.match(defaulted, /data-field="endDate">.*?<span class="now">5:00 PM <span class="chg-default">3 h default — no end listed<\/span><\/span>/);
+  assert.equal(defaulted.split('class="chg-default"').length - 1, 1, 'only the end is a default');
+  assert.ok(!card({}).includes('chg-default'), 'a stated end is printed as it is');
+});

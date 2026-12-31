@@ -817,7 +817,7 @@ const REVIEW_CHANGE_LABELS = { title: 'Title', startDate: 'Starts', endDate: 'En
 // { fromHtml, toHtml, noteHtml, warn } for one changed field, in the
 // language of the field: dates in the event's zone with the day printed
 // once, pins as map links with the distance moved, links as domains.
-function describeReviewChange(field, change, proposal, ctx) {
+function describeReviewChange(field, change, proposal, ctx, options = {}) {
     const from = change && change.from != null ? String(change.from) : '';
     const to = change && change.to != null ? String(change.to) : '';
     const adapter = ctx && ctx.adapter;
@@ -842,6 +842,12 @@ function describeReviewChange(field, change, proposal, ctx) {
             return { fromHtml, toHtml: escapeHtmlText(label), noteHtml: '', warn: false };
         }
         const delta = fp && tp ? describeReviewTimeDelta(from, to) : '';
+        // The new end is the one default the pipeline writes when the page
+        // states none: the row says so, as the card's date line does,
+        // instead of printing it as the party's closing time.
+        if (field === 'endDate' && tp && options && options.endDefaulted === true) {
+            return { fromHtml, toHtml: `${toHtml} <span class="chg-default">3 h default — no end listed</span>`, noteHtml: escapeHtmlText(delta), warn: false };
+        }
         return { fromHtml, toHtml, noteHtml: escapeHtmlText(delta), warn: false };
     }
     if (field === 'location') {
@@ -877,11 +883,11 @@ function describeReviewChange(field, change, proposal, ctx) {
 // `context` = { field: why } from the merge's own decision records (the
 // same wording the results card shows under its rows). For an override the
 // left column is the series night being replaced.
-function renderReviewChangeRows(changes, proposal = {}, ctx = {}, context = {}, extraRows = '') {
+function renderReviewChangeRows(changes, proposal = {}, ctx = {}, context = {}, extraRows = '', options = {}) {
     const fields = changes && typeof changes === 'object' ? Object.keys(changes) : [];
     if (fields.length === 0 && !extraRows) return '';
     const rows = fields.map((field) => {
-        const described = describeReviewChange(field, changes[field] || {}, proposal, ctx);
+        const described = describeReviewChange(field, changes[field] || {}, proposal, ctx, options);
         const label = REVIEW_CHANGE_LABELS[field] || field;
         const why = context && typeof context[field] === 'string' ? context[field] : '';
         return `<div class="chg" data-field="${escapeHtmlText(field)}"><span class="chg-k">${escapeHtmlText(label)}</span><span class="chg-v"><span class="was">${described.fromHtml}</span><span class="arrow">→</span><span class="now">${described.toHtml}</span></span>${described.noteHtml ? `<span class="chg-n${described.warn ? ' warn' : ''}">${described.noteHtml}</span>` : ''}${why ? `<span class="chg-n why">${escapeHtmlText(why)}</span>` : ''}</div>`;
@@ -1758,7 +1764,7 @@ function renderReviewCard(entry, ctx = {}) {
   ${renderReviewBearRow(display, proposal)}
   ${renderReviewFriendRows(entry)}
   ${renderReviewPictureRow(entry)}
-  ${isMerge ? renderReviewChangeRows(changes, proposal, ctx, display.changeContext, renderReviewNotesChangeRows(display, changes)) : ''}
+  ${isMerge ? renderReviewChangeRows(changes, proposal, ctx, display.changeContext, renderReviewNotesChangeRows(display, changes), { endDefaulted }) : ''}
   ${isMerge ? renderReviewDriftFacts(display) : ''}
   ${renderReviewPointerFacts(display)}
   ${description ? `<div class="desc clamped">${escapeHtmlText(description)}</div>${description.length > 220 ? '<div class="desc-more">… more</div>' : ''}` : ''}
@@ -2420,6 +2426,7 @@ body { overscroll-behavior-y:none; }
 .chg .arrow { margin:0 6px; color:var(--muted); }
 .chg .now { color:var(--ok); font-weight:600; }
 .chg .now a { color:var(--ok); }
+.chg .now .chg-default { display:block; color:var(--muted); font-weight:400; font-size:12px; }
 .chg .none { color:var(--muted); font-style:italic; font-weight:400; }
 .chg-n { grid-column:2; font-size:12px; color:var(--muted); }
 .chg-n.warn { color:var(--no); font-weight:600; }
