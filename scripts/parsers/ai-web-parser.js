@@ -36096,7 +36096,39 @@ TEXT:
     // A picture hosted by Instagram or Facebook is never downloaded for this:
     // those hosts are off limits, and a missing poster only means the check
     // reads the page text as it always did.
+    //
+    // THE WHOLE PICTURE SPEAKS FOR ITS CUT. An image address with a query
+    // is a rendition of the picture its bare address names — resized, or
+    // cut to a rectangle. When the bare picture itself has been read (this
+    // run's verdict store or the disk cache; never a new download), its
+    // reading is the poster's text and the rendition's is not asked: a
+    // landscape cut of a portrait poster (…jpg?rect=0,510,2550,1530) was
+    // read as "ANTIGUA BEAR WEEK" where both whole readings said
+    // "ANTHOLOGY: Doja Cat", and those invented words made a drag tribute
+    // night a bear event (deck audit 2026-12-31).
     async getFlyerEvidenceForImage(imageUrl, httpAdapter = null) {
+        const whole = await this.getWholePictureFlyerEvidence(imageUrl);
+        if (whole) return whole;
+        return this.getFlyerEvidenceForOneAddress(imageUrl, httpAdapter);
+    }
+
+    async getWholePictureFlyerEvidence(imageUrl) {
+        const url = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+        const queryIndex = url.indexOf('?');
+        if (!/^https?:\/\//i.test(url) || queryIndex < 0) return null;
+        const bare = url.slice(0, queryIndex);
+        if (!/\.(?:jpe?g|png|webp|gif|avif)$/i.test(bare)) return null;
+        const evidence = await this.getFlyerEvidenceForOneAddress(bare, null);
+        if (!evidence) return null;
+        if (!this._wholePictureLogged) this._wholePictureLogged = new Set();
+        if (!this._wholePictureLogged.has(url)) {
+            this._wholePictureLogged.add(url);
+            console.log(`🖼️🧩 WHOLE PICTURE: flyer text for ${url} is read from ${bare} — the address is a cut or a resize of that picture, and the picture itself has been read`);
+        }
+        return evidence;
+    }
+
+    async getFlyerEvidenceForOneAddress(imageUrl, httpAdapter = null) {
         const verdict = this.getOcrImageVerdict(imageUrl);
         if (verdict && typeof verdict.text === 'string' && verdict.text.trim()) {
             return { text: verdict.text, classification: String(verdict.classification || '') };

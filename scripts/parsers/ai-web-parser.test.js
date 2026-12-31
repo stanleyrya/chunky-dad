@@ -17542,6 +17542,37 @@ test('getCachedOcrTextForImage: verdict store first, then disk cache, on-demand 
   assert.equal(ocrCalls[0].hasAdapter, true);
 });
 
+test('getFlyerEvidenceForImage: a cut or resized address is answered by the reading of the whole picture, when that picture has been read', async () => {
+  // Deck audit 2026-12-31: the landscape cut of a portrait poster read
+  // "ANTIGUA BEAR WEEK"; both whole readings said "ANTHOLOGY: Doja Cat".
+  const parser = createParser();
+  const whole = 'https://dice-media.imgix.net/attachments/2026-12-18/3ce9aa52.jpg';
+  const cut = `${whole}?rect=0%2C510%2C2550%2C1530`;
+  parser.recordOcrImageVerdict(whole, { imageClassification: 'event-flyer', text: 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM' });
+  parser.recordOcrImageVerdict(cut, { imageClassification: 'event-flyer', text: 'ANTIGUA BEAR WEEK\nBEATS: DJ DREAM' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let fromCut; let fromResize;
+  try {
+    fromCut = await parser.getFlyerEvidenceForImage(cut);
+    fromResize = await parser.getFlyerEvidenceForImage(`${cut}&w=1300&h=630&auto=compress`);
+  } finally { console.log = original; }
+  assert.equal(fromCut.text, 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM');
+  assert.equal(fromResize.text, fromCut.text);
+  assert.equal(logs.filter(line => line.startsWith('🖼️🧩 WHOLE PICTURE: flyer text for')).length, 2, logs.join('\n'));
+  // The whole picture was never read: the rendition's own reading stands, and nothing is downloaded for the bare address.
+  const calls = [];
+  parser.getOcrTextForImage = async (url) => { calls.push(url); return null; };
+  parser.recordOcrImageVerdict('https://cdn.example/a.jpg?format=1500w', { imageClassification: 'event-flyer', text: 'BEAR NIGHT' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/a.jpg?format=1500w', {})).text, 'BEAR NIGHT');
+  assert.deepEqual(calls, []);
+  // A query that picks the picture (no file name before it) is not a rendition.
+  parser.recordOcrImageVerdict('https://cdn.example/image.php?id=7', { imageClassification: 'event-flyer', text: 'SEVEN' });
+  parser.recordOcrImageVerdict('https://cdn.example/image.php', { imageClassification: 'event-flyer', text: 'NONE' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/image.php?id=7')).text, 'SEVEN');
+});
+
 test('getFlyerEvidenceForImage: the poster text with what the picture was called, and never a download from Instagram or Facebook', async () => {
   const parser = createParser();
   parser.recordOcrImageVerdict('https://cdn.example/flyer.jpg', {
