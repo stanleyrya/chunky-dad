@@ -10885,6 +10885,28 @@ Rules:
                 if (parsedCurated) {
                     const matchesCuratedA = this.isSameStreetAddress(parsedA, parsedCurated);
                     const matchesCuratedB = this.isSameStreetAddress(parsedB, parsedCurated);
+                    // ONE DOOR, TWO ZIPS. The two candidates are the same
+                    // line word for word and differ in the postcode alone,
+                    // and the curated bar's own address carries one of the
+                    // two: the other is a mistyped postcode, not another
+                    // street. Run 20261231: a promoter's page and the curated
+                    // bar said "722 E Burnside, Portland, OR 97214"; the
+                    // ticket vendor's page said 97213, and because differing
+                    // postcodes make "two addresses", the pin rung crowned the
+                    // vendor's (only its record had been geocoded). Anything
+                    // else that differs (the town, the street) is left to the
+                    // rungs below, as before.
+                    if (parsedA && parsedB && matchesCuratedA !== matchesCuratedB
+                        && parsedA.zips.length > 0 && parsedB.zips.length > 0
+                        && parsedA.streetNumber === parsedB.streetNumber) {
+                        const lineWithoutZip = parsed => parsed.tokens.filter(token => !parsed.zips.includes(token)).join(' ');
+                        if (lineWithoutZip(parsedA) !== '' && lineWithoutZip(parsedA) === lineWithoutZip(parsedB)) {
+                            return {
+                                winner: matchesCuratedA ? 'a' : 'b',
+                                reason: `one door, two postcodes — the curated bar's own postcode stands (${curatedBar.name})`
+                            };
+                        }
+                    }
                     if (matchesCuratedA !== matchesCuratedB && !(matchesCuratedA ? parsedB : parsedA)) {
                         return {
                             winner: matchesCuratedA ? 'a' : 'b',

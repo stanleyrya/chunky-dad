@@ -38142,3 +38142,24 @@ test('calendar twins: a day span on another clock is paired on the first day it 
   assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
     && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
 });
+
+test('address: one door, two postcodes — the curated bar\'s own postcode stands; another town or an unknown bar decides nothing', () => {
+  // Run 20261231: the promoter's page and the curated bar said 97214, the
+  // ticket vendor's page 97213, and the pin rung crowned the vendor's.
+  const core = createSeattleCore({ seattle: [{ name: 'Nova', address: '722 East Burnside Street, Portland, Oregon, 97214' }] });
+  const context = { cityKey: 'seattle', barNames: ['NOVA'] };
+  const reason = "one door, two postcodes — the curated bar's own postcode stands (Nova)";
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', context), { winner: 'b', reason });
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97214', '722 E Burnside, Portland, OR 97213', context), { winner: 'a', reason });
+  // Neither postcode is the curated bar's: nothing decided here.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97215', context), null);
+  // More than the postcode differs (another town): still two addresses.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Gresham, OR 97030', '722 E Burnside, Portland, OR 97214', context), null);
+  // No curated bar on either record: as before.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', { cityKey: 'seattle', barNames: ['Elsewhere'] }), null);
+});
