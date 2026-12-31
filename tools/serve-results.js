@@ -1633,7 +1633,7 @@ function renderReviewSeriesChangeCard(entry, ctx = {}) {
   <div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>
   <div class="chgs"><div class="chgs-head"><span>saved series has</span><span>the source says, every night</span></div>${rows}</div>
   <div class="line muted">seen on ${nights.length} night${nights.length === 1 ? '' : 's'}: ${escapeHtmlText(shown)}${nights.length > 6 ? ', …' : ''}</div>
-  <div class="line muted">Nothing is written by either swipe: the phone never edits a recurring event. Yes = you will correct the series yourself (Event Builder → edit the saved series → ICS); the per-night overrides stay folded. No = not a correction; the same change is not offered again.</div>
+  <div class="line muted">Nothing is written by either swipe: the phone never edits a recurring event. → Approve = you will correct the series yourself (Event Builder → edit the saved series → ICS); the per-night overrides stay folded. ← Not yet = not a correction; the same change is not offered again.</div>
 </div>`;
 }
 

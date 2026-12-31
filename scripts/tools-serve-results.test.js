@@ -3242,6 +3242,17 @@ test('notes change rows read in words: the bear verdict as the bear row says it,
   assert.ok(html.includes('data-field="imageHorizontal"'), 'a picture row with values of its own stays');
 });
 
+test('the series correction card says which way each swipe goes', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'series-change', key: 'series-change|beer blast|eaglenyc|uid', proposal: {
+    kind: 'series-change', title: 'Beer Blast', existingTitle: 'Beer Blast', startDate: '2030-10-06T21:00:00.000Z', endDate: '2030-10-07T08:00:00.000Z',
+    timezone: 'America/New_York', bar: 'Eagle NYC', city: 'nyc', source: 'Eagle NYC', seriesUid: 'uid', seriesNights: ['2030-10-06'],
+    changes: { endDate: { from: '04:00', to: '22:00' } }
+  }, display: {} }, ctx);
+  assert.ok(html.includes('→ Approve = you will correct the series yourself') && html.includes('← Not yet = not a correction'), html);
+  assert.ok(!/\bYes = |\bNo = /.test(html), 'the buttons are Approve and Not yet, not Yes and No');
+});
+
 test('the new-bar card says each fact once: one line per night, and the distance from the centre only on the face', () => {
   const ctx = buildReviewCtx();
   const html = renderReviewCard({ kind: 'bar', key: 'bar|nyc|some hall', proposal: {
