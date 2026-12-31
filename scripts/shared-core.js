@@ -37302,9 +37302,38 @@ Rules:
             || isPrefix(a.segments, b.segments) || isPrefix(b.segments, a.segments);
         const siblings = (a, b) => a.segments.length >= 2 && a.segments.length === b.segments.length
             && a.segments.slice(0, -1).every((segment, index) => segment === b.segments[index]);
+        // ONE NAME, RE-PUNCTUATED, IS ONE STEM. A site that re-slugs a
+        // page keeps the name's letters and moves its separators: SF Eagle,
+        // run 20261231, saved "…/events/blufsfhard-10002689" and now lists
+        // the same Friday at "…/events/blufsf-hard-5" — "blufsfhard" and
+        // "blufsf-hard" read as two parties, every rung that matched the
+        // pair (stored key, same minute, same door) was refused, and the
+        // night was proposed again as new beside its saved self. Stems are
+        // compared by their letters and digits; a platform id on BOTH
+        // sides still decides first, and two different names stay two.
+        // …and so is a slug beside itself with the platform's id appended
+        // ("…/events/beer-bust-3-34-2" and "…/events/beer-bust-3-34-2-
+        // 10025317", same run): the id was added to the name, the name did
+        // not change.
+        const stemLetters = (stem) => String(stem || '').replace(/[^a-z0-9]+/g, '');
+        const leafOf = (destination) => destination.segments[destination.segments.length - 1] || '';
+        const leafSansId = (destination) => (destination.id ? leafOf(destination).replace(/[-_]?\d{5,}$/, '') : leafOf(destination));
+        const sameStemLetters = (a, b) => a.stem !== b.stem && (
+            (stemLetters(a.stem).length >= 4 && stemLetters(a.stem) === stemLetters(b.stem))
+            || (Boolean(a.id) !== Boolean(b.id) && stemLetters(leafSansId(a)).length >= 4 && leafSansId(a) === leafSansId(b)));
         const contradict = (a, b) => {
             if (a.id && b.id) return a.id !== b.id;
-            return siblings(a, b) && vendorHosts.has(a.host) && a.stem !== b.stem;
+            if (!siblings(a, b) || !vendorHosts.has(a.host) || a.stem === b.stem) return false;
+            if (sameStemLetters(a, b)) {
+                if (!this._stemSpellingLogged) this._stemSpellingLogged = new Set();
+                const logKey = [a.key, b.key].sort().join('|');
+                if (!this._stemSpellingLogged.has(logKey)) {
+                    this._stemSpellingLogged.add(logKey);
+                    console.log(`🔤 SAME SLUG NAME: ${a.key} and ${b.key} spell one name ("${stemLetters(a.stem)}") with different separators or an appended id — one page re-slugged, not two destinations`);
+                }
+                return false;
+            }
+            return true;
         };
         for (const host of new Set(destinationsA.map(destination => destination.host))) {
             const onHostA = destinationsA.filter(destination => destination.host === host);

@@ -38142,3 +38142,41 @@ test('calendar twins: a day span on another clock is paired on the first day it 
   assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
     && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
 });
+
+test('contradiction gate: one slug name under two separator spellings is one destination (BLUFSF: HARD, run 20261231)', () => {
+  const core = createGateCore();
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let reSlugged; let otherParty; let twoIds;
+  try {
+    // The venue re-slugged the page: the saved copy carries the old slug
+    // (with the platform's id), today's listing the new one. The record
+    // buys its ticket on its own page, so the host counts as a vendor.
+    const saved = { title: 'BLUFSF:HARD', url: 'https://www.sf-eagle.com/events/blufsfhard-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/blufsfhard-10002689/' };
+    const listed = { title: 'BLUFSF: HARD', website: 'https://www.sf-eagle.com/events/blufsf-hard-5/', ticketUrl: 'https://www.sf-eagle.com/events/blufsf-hard-5/' };
+    reSlugged = core.getContradictingDestinations(listed, saved);
+    core.getContradictingDestinations(listed, saved);
+    // Another name on the same host is still another destination…
+    otherParty = core.getContradictingDestinations(listed, { ...saved, url: 'https://www.sf-eagle.com/events/frolic-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/frolic-10002689/' });
+    // …and two platform ids still decide before any spelling does.
+    twoIds = core.getContradictingDestinations(
+      { ticketUrl: 'https://www.eventim.us/event/pool-party-696752' },
+      { ticketUrl: 'https://www.eventim.us/event/poolparty-700051' });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(reSlugged, null);
+  // The same slug with the platform's id appended is the same page too.
+  assert.equal(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2-10025317/' }), null);
+  assert.ok(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/frolic-3-34-2-10025317/' }), 'another name with an id appended is another page');
+  assert.ok(otherParty, 'two names stay two destinations');
+  assert.ok(twoIds, 'two ids stay two destinations');
+  const logged = lines.filter((line) => line.startsWith('🔤 SAME SLUG NAME: '));
+  assert.equal(logged.length, 1, 'one line per pair');
+  assert.ok(logged[0].includes('sf-eagle.com/events/blufsf-hard-5') && logged[0].includes('sf-eagle.com/events/blufsfhard-10002689') && logged[0].includes('"blufsfhard"'), logged[0]);
+});
