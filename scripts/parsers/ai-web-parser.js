@@ -2462,6 +2462,10 @@ class AiWebParser {
                         const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
                         if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
+                    this.applySignUpPlaceGuard(event, [
+                        ...(Array.isArray(segmentHtmlData.ocrResults) ? segmentHtmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                        ...String(segmentHtmlData.segmentText || '').split('\n')
+                    ]);
                     this.applySponsorLinkGuard(event, htmlData && htmlData.html, sourceUrl);
                     this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, segmentHtmlData.ocrResults);
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
@@ -3051,6 +3055,63 @@ class AiWebParser {
         const spelling = [...stated.values()][0];
         console.log(`🔤 POSTER SPELLING: "${event.title || 'event'}" venue "${bar}" → "${spelling}" — the poster reading is one letter off the name the page's own text states, and the page never spells it the poster's way`);
         event.bar = spelling;
+        return true;
+    }
+
+    // ── WHERE YOU SIGN UP IS NOT WHERE IT HAPPENS ───────────────────────
+    // An off-road tour's card says "Visit the … registration table at
+    // Hotel Delfin during our pool party. Registration: Tuesday" and its
+    // flyer "LOOK FOR THE … TABLE AT HOTEL DELFIN. FULL INFO AT THE SIGN
+    // UP TABLE"; the model returned the hotel as the venue of a Thursday
+    // tour whose meeting point the page does not state
+    // (beefdip.com/planned-events, run 2026-12-26). Prompt wording did
+    // not move the model (three wordings tried against the local reader,
+    // same answer), so the event's own lines decide: when EVERY line that
+    // names the venue introduces it as the place to sign up or register —
+    // sign-up wording leads up to the name in its sentence, or the name
+    // follows "table/desk/booth at" beside a sign-up line — the venue is
+    // dropped, and with it an address that has no street number and
+    // shares the venue's name. One line that names the place any other
+    // way ("Blue Chairs Rooftop" on its own, "at Hotel Delfin" under a
+    // time) keeps it.
+    findSignUpOnlyPlaceLine(placeName, sourceLines) {
+        const name = this.normalizeWhitespace(placeName).toLowerCase();
+        if (name.length < 4) return '';
+        const lines = (Array.isArray(sourceLines) ? sourceLines : []).map(line => this.normalizeWhitespace(String(line || '')));
+        const signUpWord = /\b(?:sign[\s-]?ups?|registration|register(?:ing)?)\b/i;
+        let cited = '';
+        for (let i = 0; i < lines.length; i++) {
+            const lower = lines[i].toLowerCase();
+            let at = lower.indexOf(name);
+            while (at >= 0) {
+                const sentence = lines[i].slice(0, at).split(/[.!?•|]\s+/).pop();
+                const led = new RegExp(`${signUpWord.source}[^.!?]{0,60}$`, 'i').test(sentence);
+                const atTheTable = /\b(?:table|desk|booth)\s+(?:is\s+)?(?:at|@|in|inside)\s+(?:the\s+)?$/i.test(sentence)
+                    && [lines[i - 1], lines[i], lines[i + 1]].some(line => signUpWord.test(line || ''));
+                if (!led && !atTheTable) return '';
+                if (!cited) cited = lines[i];
+                at = lower.indexOf(name, at + name.length);
+            }
+        }
+        return cited;
+    }
+
+    applySignUpPlaceGuard(event, sourceLines) {
+        if (!event || typeof event !== 'object') return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        if (!bar) return false;
+        const cited = this.findSignUpOnlyPlaceLine(bar, sourceLines);
+        if (!cited) return false;
+        const dropped = [`venue "${bar}"`];
+        delete event.bar;
+        const address = this.normalizeWhitespace(typeof event.address === 'string' ? event.address : '');
+        const words = (value) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 4);
+        if (address && !/\d/.test(address) && words(address).some(word => words(bar).includes(word))) {
+            dropped.push(`address "${address}"`);
+            delete event.address;
+            delete event.addressSource;
+        }
+        console.log(`📝 SIGN-UP PLACE: "${event.title || 'event'}" drops ${dropped.join(' and ')} — every line that names it is where to sign up ("${this.trimToMaxLength(cited, 120)}"), and nothing says the event happens there`);
         return true;
     }
 
@@ -31645,6 +31706,10 @@ TEXT:
         if (!dataFlags.segment) {
             this.fillImageFromPageMetaArtwork(event, htmlData);
             this.fillImageFromSoleBodyArtwork(event, htmlData);
+            this.applySignUpPlaceGuard(event, [
+                ...(htmlData && Array.isArray(htmlData.ocrResults) ? htmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                ...this.extractBodyParts(htmlData && htmlData.html)
+            ]);
             this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
             this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);

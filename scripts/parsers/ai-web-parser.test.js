@@ -27348,3 +27348,54 @@ test('poster spelling: a venue read off a poster takes the spelling the page tex
   }
   assert.ok(logs.some(line => /🔤 POSTER SPELLING: "ISLAND BEAR WEEKEND" venue "The Trust Pool Club" → "The Tryst Pool Club"/.test(line)), 'the rule logs when it fires');
 });
+
+test('sign-up place: a venue every line introduces as where to sign up is dropped', () => {
+  const parser = createParser();
+  const poster = [
+    'THURSDAY', 'JAN 28', 'MEETING AT 10 AM', 'BEARS ON ALL4S', 'WILD TREKS ADVENTURES', 'Delfin', 'BEACH RESORT pv',
+    'SING UP FOR OUR OPT-IN ATV TOURS AT A SPECIAL RATE JUST FOR',
+    'TAG HOLDERS. LOOK FOR THE WILD TREKS TABLE AT HOTEL DELFIN.',
+    'FULL INFO AT THE SIGN UP TABLE .'
+  ];
+  const card = [
+    'BEARS ON ALL 4’S', 'ATV ADVENTURE BY WILD TREKS', 'Thursday, January 28 • Meeting at 10 AM',
+    'Join your fellow bears for an exhilarating three-hour off-road ATV adventure through the mountains.',
+    '📍 HOW TO SIGN UP',
+    'Visit the Wild Treks registration table at Hotel Delfin during our SPLASH! Pool Party.',
+    'Registration: Tuesday, January 26 • 2 PM – 6 PM',
+    'Full tour details and meeting instructions will be provided at the registration table.'
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const tour = { title: 'Bears on All4s', bar: 'Hotel Delfin', address: 'Delfin BEACH RESORT pv', addressSource: 'page', city: 'pv' };
+    assert.equal(parser.applySignUpPlaceGuard(tour, [...poster, ...card]), true);
+    assert.deepEqual(tour, { title: 'Bears on All4s', city: 'pv' });
+
+    // A street address is a stated place of its own and stays.
+    const streeted = { title: 'Tour', bar: 'Hotel Delfin', address: 'Calle Rodolfo Gomez 111' };
+    assert.equal(parser.applySignUpPlaceGuard(streeted, card), true);
+    assert.deepEqual(streeted, { title: 'Tour', address: 'Calle Rodolfo Gomez 111' });
+
+    const keep = (event, lines, why) => {
+      const before = JSON.stringify(event);
+      assert.equal(parser.applySignUpPlaceGuard(event, lines), false, why);
+      assert.equal(JSON.stringify(event), before, why);
+    };
+    // The pool party held at the same hotel names it on a line of its own.
+    keep({ title: 'SPLASH! Pool Party', bar: 'Hotel Delfin' },
+      ['SPLASH! CLASSIC ANTHEMS POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM', 'Hotel Delfin', 'Visit the registration table at Hotel Delfin during the party.'],
+      'one line names the place as the venue');
+    keep({ title: 'Bear Run', bar: 'Hotel Zoso' },
+      ['Bear Run 2027', 'Three nights of parties at Hotel Zoso.', 'Walk-in registration starting Thursday at Hotel Zoso'],
+      'the text also says the event happens there');
+    keep({ title: 'Dinner Show', bar: 'The Tryst' }, ['DINNER SHOW', 'Reserve a table at The Tryst', 'Friday 7 PM'], 'a dinner table is not a sign-up table');
+    keep({ title: 'Karaoke', bar: 'Cuff Complex' }, ['Karaoke at Cuff Complex', 'Song sign-ups start at 8:30'], 'sign-up wording on another line');
+    keep({ title: 'Tour', bar: 'Blue Chairs Beach' }, card, 'a venue the lines do not name is not judged');
+    keep({ title: 'Tour' }, card, 'no venue');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📝 SIGN-UP PLACE: "Bears on All4s" drops venue "Hotel Delfin" and address "Delfin BEACH RESORT pv"/.test(line)), 'the rule logs when it fires');
+});
