@@ -22141,6 +22141,23 @@ Rules:
             for (const [field, value] of Object.entries(before)) {
                 if (field.startsWith('_')) merged[field] = value;
             }
+            // A PRICE A TICKET VENDOR COMPUTED IS NOT A PRICE ANYONE STATED.
+            // The page's cover came from its structured offers (stamped
+            // _coverFromJsonLdOffers: one tier's fee-inclusive total —
+            // "26.64 EUR"), and the row states a cover in its own words
+            // ("25-30 €", where the organiser says presale €25 plus fees,
+            // door €30; deck audit 2026-12-31). The stated one stands; with
+            // nothing stated the computed one fills the blank and keeps its
+            // stamp, so a stated price read later can still replace it.
+            if (child._coverFromJsonLdOffers && !blank(merged.cover)
+                && this.serializeArbitrationValue('cover', merged.cover) === this.serializeArbitrationValue('cover', child.cover)) {
+                if (!blank(before.cover) && !before._coverFromJsonLdOffers) {
+                    console.log(`🧭💶 CRAWL-OUT COVER: "${before.title || 'event'}" ← ${url}: the page's cover "${show(child.cover)}" is a ticket vendor's computed price (structured offers); the row states "${show(before.cover)}" — the stated cover stands`);
+                    merged.cover = before.cover;
+                } else {
+                    merged._coverFromJsonLdOffers = true;
+                }
+            }
             // What the record already says and its page does not say better:
             // a span of several days is never cut down to the one night (or
             // the two-hour registration desk) its page happens to state; a

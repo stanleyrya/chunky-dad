@@ -35334,6 +35334,42 @@ test('crawl-out: a line the map lent the record is not the town it named, and a 
   assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
 });
 
+test('crawl-out: a ticket vendor\'s computed price never replaces a cover the row states; with nothing stated it fills the blank and keeps its stamp', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const third = 'https://tickets.example/e/third';
+  const row = (title, days, website, extra = {}) => ({ title, startDate: new Date(night.getTime() + days * DAY_MS), bar: 'Bi Nuu', address: 'Berlin', website, isBearEvent: true, bearSource: 'keyword', ...extra });
+  const pages = {
+    'https://agg.example/events/': { events: [
+      row('Cheers Bear Party', 0, own, { cover: '25-30 €' }),
+      row('Other Bear Party', 1, second),
+      row('Third Bear Party', 2, third, { cover: '10 €' })
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '26.64 EUR', _coverFromJsonLdOffers: true }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '12.50 EUR', _coverFromJsonLdOffers: true }] },
+    [third]: { events: [{ title: 'Third Bear Party', startDate: new Date(night.getTime() + 2 * DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '15 € at the door' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [{ name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].cover, '25-30 €', logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.startsWith('🧭💶 CRAWL-OUT COVER: "Cheers Bear Party"') && line.includes('26.64 EUR') && line.includes('25-30 €')));
+  assert.equal(byTitle['Other Bear Party'].cover, '12.50 EUR', 'nothing stated: the computed price fills the blank');
+  assert.equal(byTitle['Other Bear Party']._coverFromJsonLdOffers, true, 'and stays marked as computed');
+  assert.equal(byTitle['Third Bear Party'].cover, '15 € at the door', 'a cover the page states in words still wins over the row');
+});
+
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {
   const core = crawlOutCore();
   const display = createDisplayAdapterStub();
