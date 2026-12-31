@@ -12762,6 +12762,44 @@ Rules:
         return false;
     }
 
+    // ── A link that dates itself to another year sells another edition ──
+    // A ticket or booking address can state its own dates: a slug
+    // ("…-june-11-15-2026-tickets-…") or a search window in its query
+    // ("dateFrom=2025-12-01&dateTo=2026-01-31"). When every year it states
+    // is a year the event does not touch, the link is last year's listing
+    // (deck audit 2026-12-31: a New Year cruise of Dec 30, 2027 carried a
+    // booking search for Dec 2025–Jan 2026). Only full dates count — an
+    // ISO date, or a month name followed by its days and a year; a bare
+    // year in a slug is a name ("bear-week-2026"), not a date. The event's
+    // years are those of its start (and the day before, for a night that
+    // starts after midnight) and its end.
+    // Returns { stated: ['2026-01-31', …], eventYears: [2027, 2028] } or null.
+    getLinkOtherEditionYears(url, event) {
+        const raw = typeof url === 'string' ? url.trim() : '';
+        if (!/^https?:\/\//i.test(raw) || !event || typeof event !== 'object') return null;
+        const startMs = SharedCore.toEpochMillis(event.startDate);
+        if (!Number.isFinite(startMs)) return null;
+        const endMs = SharedCore.toEpochMillis(event.endDate);
+        const eventYears = new Set();
+        for (const ms of [startMs - 86400000, startMs, startMs + 86400000, Number.isFinite(endMs) ? endMs : startMs]) {
+            eventYears.add(new Date(ms).getUTCFullYear());
+        }
+        let address = raw.replace(/^https?:\/\/[^/?#]+/i, '');
+        try { address = decodeURIComponent(address); } catch (_) { /* keep the raw spelling */ }
+        address = address.toLowerCase();
+        const stated = [];
+        for (const match of address.matchAll(/(?<![0-9])(20[0-9]{2})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])/g)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        const months = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+        const slugDate = new RegExp(`(?<![a-z])(?:${months})[-_ ](?:[0-3]?[0-9](?:st|nd|rd|th)?[-_ ]){1,3}(20[0-9]{2})(?![0-9])`, 'g');
+        for (const match of address.matchAll(slugDate)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        if (stated.length === 0 || stated.some(entry => eventYears.has(entry.year))) return null;
+        return { stated: [...new Set(stated.map(entry => entry.text))], eventYears: [...new Set([new Date(startMs).getUTCFullYear(), new Date(Number.isFinite(endMs) ? endMs : startMs).getUTCFullYear()])] };
+    }
+
     isKnownDeadLink(event, value) {
         const key = this.getHubLinkKey(value);
         if (!key) return false;
@@ -12860,6 +12898,14 @@ Rules:
             if (deadTicketUrl && this.isKnownDeadLink(event, deadTicketUrl)) {
                 delete event.ticketUrl;
                 console.log(`🔗 LINKS: dropped ticketUrl ${deadTicketUrl} for "${event.title || 'event'}" — the site answers "not found" for it`);
+            }
+            // A ticket link whose own address dates another edition
+            // (getLinkOtherEditionYears).
+            const editionTicketUrl = typeof event.ticketUrl === 'string' ? event.ticketUrl.trim() : '';
+            const otherEdition = editionTicketUrl ? this.getLinkOtherEditionYears(editionTicketUrl, event) : null;
+            if (otherEdition) {
+                delete event.ticketUrl;
+                console.log(`🔗📅 LINK YEAR: dropped ticketUrl ${editionTicketUrl} for "${event.title || 'event'}" — its own address states ${otherEdition.stated.join(', ')} and the event is in ${otherEdition.eventYears.join('/')}: another edition's ticket page`);
             }
             const deadWebsite = typeof event.website === 'string' ? event.website.trim() : '';
             if (deadWebsite && this.isKnownDeadLink(event, deadWebsite)) {

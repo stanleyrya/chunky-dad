@@ -29881,6 +29881,33 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('link year: a ticket link whose own address dates another edition is dropped; a bare year in a slug is a name', () => {
+  const core = createCore();
+  const cruise = { title: 'New Year BearCruise', startDate: new Date('2027-12-30T05:00:00.000Z'), endDate: new Date('2028-01-03T05:00:00.000Z') };
+  const search = 'https://www.virginvoyages.com/book/voyage-planner/find-a-voyage?dateFrom=2025-12-01&dateTo=2026-01-31&packageCode=5NSNY';
+  assert.deepEqual(core.getLinkOtherEditionYears(search, cruise), { stated: ['2025-12-01', '2026-01-31'], eventYears: [2027, 2028] });
+  const weekend = { title: 'FIRE ISLAND BEAR WEEKEND', startDate: new Date('2027-06-11T00:00:00.000Z'), endDate: new Date('2027-06-15T03:59:00.000Z') };
+  const lastYear = 'https://www.eventbrite.com/e/fire-island-bear-weekend-june-11-15-2026-tickets-1984483605886';
+  assert.deepEqual(core.getLinkOtherEditionYears(lastYear, weekend).stated, ['june-11-15-2026']);
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/fire-island-bear-weekend-june-10-14-2027-tickets-1', weekend), null, 'its own year');
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/1984483605886', weekend), null, 'no date stated');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/bear-week-2026/tickets', weekend), null, 'a bare year is a name');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/e/12345-2026-06-1', weekend), null, 'not a full date');
+  // New Year's Eve: a night that starts after midnight still belongs to the year its link names.
+  const nye = { title: 'NYE', startDate: new Date('2027-01-01T05:30:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z') };
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye-dec-31-2026', nye), null);
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye?date=2026-12-31', nye), null);
+
+  const record = { ...cruise, ticketUrl: search, website: 'https://bearcruise.com/valiant' };
+  const { logs } = withLogs(() => core.canonicalizeIdentityLinks([record]));
+  assert.equal(record.ticketUrl, undefined);
+  assert.equal(record.website, 'https://bearcruise.com/valiant');
+  assert.ok(logs.some(line => line.startsWith('🔗📅 LINK YEAR: dropped ticketUrl https://www.virginvoyages.com/')), logs.join('\n'));
+  const kept = { ...weekend, ticketUrl: 'https://www.eventbrite.com/e/1984483605886' };
+  core.canonicalizeIdentityLinks([kept]);
+  assert.equal(kept.ticketUrl, 'https://www.eventbrite.com/e/1984483605886');
+});
+
 test('one-night name: a dated night that folds with a rule copy under another name and keeps its own name is one night, not a series', async () => {
   // Deck audit 2026-12-31: one feed's dated row "New Years Eve at
   // Bareburger HK" folded with another feed's weekly "Bears 4 Bareburger"
