@@ -36658,6 +36658,79 @@ test('new venue candidates: a name-only lookup and finished-only events are said
   assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ _geocodeQueryHadAddress: true })), false);
 });
 
+test('new venue candidates: the card leads with what it rests on (nights, upcoming, how they were judged bear)', () => {
+  const core = createCityNameCore();
+  const now = Date.parse('2026-12-31T23:00:00Z');
+  const aggregator = { _parserConfig: { name: 'whereto.party', siteRole: 'aggregator' } };
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let thin, wide;
+  try {
+    // One finished aggregator night, judged bear on the word "thick".
+    thin = core.buildNewVenueCandidates([buildNameOnlyBarEvent({
+      ...aggregator, title: 'AZYR (UK) | Revolver Upstairs pres. by Thick as Thieves', bar: 'Revolver Upstairs',
+      startDate: new Date('2026-12-29T10:00:00.000Z'), isBearEvent: true, bearSource: 'keyword', _bearKeywords: ['thick'],
+      _geoPoiName: 'Revolver Upstairs'
+    })], { now });
+    // One vouching night plus three first-party nights that spell the hotel
+    // another way and carry no pin: all four are counted, the copy once.
+    const vouching = buildNameOnlyBarEvent({
+      ...aggregator, title: 'Tropical Bear Week', bar: 'The Grand Resort and Spa', startDate: new Date('2027-03-23T16:00:00.000Z'),
+      isBearEvent: true, bearSource: 'keyword', _bearKeywords: ['bear'], _geoPoiName: 'The Grand Resort and Spa'
+    });
+    const firstParty = (title, day) => ({ title, bar: 'Grand Resort & Spa', city: 'nyc', startDate: new Date(`2027-03-${day}T18:00:00.000Z`), isBearEvent: true, bearSource: 'ai' });
+    wide = core.buildNewVenueCandidates([vouching, { ...vouching }, firstParty('Cook-out', 24), firstParty('Bear-e-oke', 25), firstParty('Pool Party', 26)], { now });
+  } finally { restore(); }
+  assert.equal(thin.length, 1, 'report only: still raised');
+  assert.equal(thin[0].evidence[0], '📊 named by 1 night this run: 0 upcoming, 1 over · bear verdict: keyword "thick" · aggregator rows only');
+  assert.ok(thin[0].evidence.includes('⚠️ named only by events that are already over'), 'the weakness notes stay');
+  assert.ok(thin[0].evidence.some(line => line.startsWith('map POI at pin:')), 'the panel lines follow');
+  assert.equal(wide.length, 1);
+  assert.equal(wide[0].name, 'The Grand Resort and Spa', 'the name approval writes is untouched');
+  assert.equal(wide[0].evidence[0], '📊 named by 4 nights this run: 4 upcoming, 0 over · bear verdict: ai ×3; keyword "bear" ×1');
+  assert.ok(wide[0].evidence.includes('✏️ also written "Grand Resort & Spa" (3) this run'), JSON.stringify(wide[0].evidence));
+  assert.ok(lines.some(line => line.startsWith('🧾 NEW VENUE FACTS (report only): "Revolver Upstairs" (nyc) — 📊 named by 1 night')), lines.join('\n'));
+  assert.deepEqual(Object.keys(wide[0]).sort(), ['address', 'city', 'coordinates', 'evidence', 'key', 'name', 'runId', 'signals', 'sourceEvents'], 'no new field reaches the queue file');
+});
+
+test('new venue candidates: an aggregator shorthand is said beside the map\'s fuller name, never renamed', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let short, same, longer;
+  try {
+    short = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'DNA', _geoPoiName: 'DNA Lounge' })]);
+    same = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'The WoRKS', _geoPoiName: 'The Works' })]);
+    longer = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Gretchen Club', _geoPoiName: 'Gretchen' })]);
+  } finally { restore(); }
+  assert.equal(short[0].name, 'DNA');
+  assert.ok(short[0].evidence.includes('✏️ the map\'s name for this door is longer: "DNA Lounge" — "DNA" may be shorthand'), JSON.stringify(short[0].evidence));
+  assert.ok(!same[0].evidence.some(line => line.startsWith('✏️')), JSON.stringify(same[0].evidence));
+  assert.ok(!longer[0].evidence.some(line => line.startsWith('✏️')), JSON.stringify(longer[0].evidence));
+});
+
+test('new venue candidates: a street a page printed outranks the map\'s answer to a name-only search', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let candidates, mapOnly;
+  try {
+    // The map's street has more parts ("…, Oslo") and used to win on that.
+    const mapNight = buildNameOnlyBarEvent({ bar: 'Ophelia Bar', address: 'Sven Bruns gate, New York', _geoPoiName: 'Ophelia' });
+    const pageNight = buildNameOnlyBarEvent({
+      bar: 'Ophelia Bar', title: 'Bear Pub', startDate: new Date('2027-02-26T19:00:00.000Z'), address: 'Holbergs gate 19',
+      addressSource: 'page', barSource: 'page-adjacent', _geocodeQuery: 'Holbergs gate 19, new york', _geocodeQueryHadAddress: true
+    });
+    candidates = core.buildNewVenueCandidates([mapNight, pageNight]);
+    mapOnly = core.buildNewVenueCandidates([mapNight]);
+  } finally { restore(); }
+  assert.equal(candidates[0].address, 'Holbergs gate 19');
+  assert.ok(lines.includes('📄 NEW VENUE ADDRESS: "Ophelia Bar" (nyc) states "Holbergs gate 19" (printed on a page) over "Sven Bruns gate, New York" (the map\'s own)'), lines.join('\n'));
+  assert.equal(mapOnly[0].address, 'Sven Bruns gate, New York', 'with no page street the map\'s still shows');
+  assert.equal(SharedCore.rankVenueCandidateAddress({ address: 'Sven Bruns gate, Oslo', addressSource: 'page', _geocodeQueryHadAddress: false }), 1);
+  assert.equal(SharedCore.rankVenueCandidateAddress({ address: '' }), -1);
+});
+
 test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
   const core = createCityNameCore();
   const context = { cityKey: 'nyc' };
