@@ -27932,3 +27932,70 @@ test('flat text windows: which repeated lines count as printed under a card\'s d
   const held = ['Harbour Lights Nightclub', 'Sunday, January 31 • 10 PM – 4 AM', 'Text two.'];
   assert.equal(parser.restoreLineUnderCardDate(held, map), held);
 });
+
+// ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S TEXT ─────────────────────────
+// Run 2026-12-26: a fetish night's page states no date and ends in the
+// venue's upcoming nights, each a card linking its own page. The night was
+// dated by the first card's "26 Dec 2026, 23:00" — another party's.
+test('single-event page: the text of cards that link other pages of the site stays out of the prompt', () => {
+  const parser = createParser();
+  const pageUrl = 'https://venue.example/event-details-2/deviant';
+  const item = (slug, title, when, blurb) => `<li class="FwdPeD"><div><img src="https://static.cdn.example/media/${slug}~mv2.png" alt=""></div>`
+    + `<div>${when.split(',')[0]}</div><div><a href="https://venue.example/event-details/${slug}">${title} / The Venue Bar</a></div>`
+    + `<div>${when}</div><div>The Venue Bar, 15 Bloom St</div><div>${blurb}</div></li>`;
+  const page = (items, title = 'DEVIANT') => `<html><head><title>${title} | The Venue</title><meta property="og:title" content="${title}"></head><body>`
+    + `<h1>${title}</h1><img src="https://static.cdn.example/media/hero_own~mv2.png"><h2>ABOUT THE EVENT</h2>`
+    + '<p>A dark night made just for the rubber and leather lovers in the scene.</p><h2>DRESSCODE</h2><p>Rubber and Leather Only</p>'
+    + `<h2>UPCOMING EVENTS</h2><ul>${items.join('')}</ul><p>We Are Deviants, Are You?</p></body></html>`;
+  const neighbours = [
+    item('boxing-day-2026', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00', 'Keep the festive celebrations swinging this Boxing Day.'),
+    item('new-years-eve', 'New Years Eve', '31 Dec 2026, 21:30 – 01 Jan 2027, 06:30', 'The biggest New Years Eve party returns.'),
+    item('locker-room', 'Locker Room', '09 Jan 2027, 23:00 – 10 Jan 2027, 05:00', 'Sweat it out. Strip down.')
+  ];
+  const html = page(neighbours);
+  let pruned;
+  const logs = captureLogs(() => { pruned = parser.withholdOtherPageCardText({ html, url: pageUrl, fetchedAt: 'x' }); });
+  const text = parser.extractBodyParts(pruned.html).join('\n');
+  assert.ok(!/26 Dec 2026|BOXING DAY|New Years Eve|Locker Room|09 Jan/.test(text), `no neighbour's words: ${text}`);
+  for (const own of ['DEVIANT', 'ABOUT THE EVENT', 'A dark night made just for the rubber and leather lovers in the scene.', 'UPCOMING EVENTS', 'We Are Deviants, Are You?']) {
+    assert.ok(text.includes(own), `the page's own line stays: ${own}`);
+  }
+  assert.ok(pruned.html.includes('hero_own~mv2.png') && pruned.html.includes('og:title'), 'head and hero untouched');
+  assert.equal(pruned.fetchedAt, 'x');
+  assert.equal(pruned.url, pageUrl);
+  assert.equal(logs.filter(line => line.startsWith("🧾🔗 OTHER PAGE'S CARD: the text of 3 card(s)")).length, 1, logs.join('\n'));
+  assert.ok(logs[0].includes('https://venue.example/event-details/boxing-day-2026'));
+
+  const same = (variant, why, extra = {}) => {
+    const data = { html: variant, url: pageUrl, ...extra };
+    let result;
+    const said = captureLogs(() => { result = parser.withholdOtherPageCardText(data); });
+    assert.equal(result, data, why);
+    assert.equal(said.length, 0, why);
+  };
+  // The whole-page fallback of a listing: there the cards are the events.
+  same(html, 'whole-page fallback', { _wholePageFallback: true });
+  // One card is not a row of cards.
+  same(page(neighbours.slice(0, 1)), 'a single card');
+  // The page's own nights: the cards lead under this page.
+  same(page([
+    `<li class="FwdPeD"><img src="https://static.cdn.example/media/a~mv2.png"><a href="${pageUrl}/2026-12-26">26 Dec 2026, 23:00</a></li>`,
+    `<li class="FwdPeD"><img src="https://static.cdn.example/media/b~mv2.png"><a href="${pageUrl}/2027-01-30">30 Jan 2027, 23:00</a></li>`
+  ]), "the page's own nights");
+
+  // A card that names this page's event is the page's own and stays,
+  // words and all; its neighbours still go.
+  const own = item('deviant-2027-02-06', 'Deviant', '06 Feb 2027, 23:00 – 07 Feb 2027, 05:00', 'Rubber and leather only.');
+  let mixed;
+  const mixedLogs = captureLogs(() => { mixed = parser.withholdOtherPageCardText({ html: page([neighbours[0], own, neighbours[2]]), url: pageUrl }); });
+  const mixedText = parser.extractBodyParts(mixed.html).join('\n');
+  assert.ok(mixedText.includes('06 Feb 2027, 23:00 – 07 Feb 2027, 05:00') && mixedText.includes('Deviant / The Venue Bar'), mixedText);
+  assert.ok(!/26 Dec 2026|09 Jan 2027/.test(mixedText), mixedText);
+  assert.ok(mixedLogs[0].includes('the text of 2 card(s)'), mixedLogs.join('\n'));
+  // A festival page listing its own parties by name keeps every row.
+  const festival = (slug, title, when) => item(slug, `Bear Week 2027: ${title}`, when, 'Included with the pass.');
+  same(page([
+    festival('bw-pool', 'Pool Party', '24 Jan 2027, 12:00 – 18:00'),
+    festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
+  ], 'Bear Week 2027'), "a festival's own programme rows");
+});

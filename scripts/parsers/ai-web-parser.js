@@ -2202,8 +2202,9 @@ class AiWebParser {
         this.logPageSiteRoleOnce(htmlData);
         // Another page's card on this page is not this page's poster.
         const ownOcrResults = this.withholdOtherPageCardReadings(htmlData, ocrResults);
+        // Nor is its text this page's text.
         const segmentHtmlData = {
-            ...htmlData,
+            ...this.withholdOtherPageCardText(htmlData),
             ocrResults: ownOcrResults
         };
         // For single-page events, combine OCR flags with any existing structured data flags
@@ -2256,7 +2257,45 @@ class AiWebParser {
     collectOtherPageCardImages(html, sourceUrl = '') {
         const found = new Map();
         const source = String(html || '');
+        const cards = this.collectOtherPageCards(source, sourceUrl);
+        if (cards.length === 0) return found;
+        const linksByImage = new Map();
+        for (const card of cards) {
+            for (const key of card.imageKeys) {
+                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
+                linksByImage.get(key).set(card.linkKey, card.link);
+            }
+        }
+        const shownOutside = new Set();
+        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
+            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
+            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
+            const key = this.getDestinationImageKey(record.url);
+            if (key) shownOutside.add(key);
+        }
+        for (const [key, links] of linksByImage.entries()) {
+            if (links.size !== 1 || shownOutside.has(key)) continue;
+            found.set(key, [...links.values()][0]);
+        }
+        return found;
+    }
+
+    // The cards themselves (see collectOtherPageCardImages for what a card
+    // is): [{ start, end, signature, linkKey, link, imageKeys }], in page
+    // order. Memoized for the page being read.
+    collectOtherPageCards(html, sourceUrl = '') {
+        const found = [];
+        const source = String(html || '');
         if (!source || !sourceUrl) return found;
+        const noted = this._otherPageCards;
+        if (noted && noted.html === source && noted.sourceUrl === sourceUrl) return noted.cards;
+        const cards = this.computeOtherPageCards(source, sourceUrl);
+        this._otherPageCards = { html: source, sourceUrl, cards };
+        return cards;
+    }
+
+    computeOtherPageCards(source, sourceUrl) {
+        const found = [];
         const pageKey = this.getUrlDedupeKey(sourceUrl);
         const pageDomain = this.getRegistrableDomainFromUrl(sourceUrl);
         if (!pageKey || !pageDomain) return found;
@@ -2307,29 +2346,10 @@ class AiWebParser {
             if (!groups.has(card.signature)) groups.set(card.signature, []);
             groups.get(card.signature).push(card);
         }
-        const cards = [...groups.values()]
+        return [...groups.values()]
             .filter(group => new Set(group.map(card => card.linkKey)).size >= 2)
-            .flat();
-        if (cards.length === 0) return found;
-        const linksByImage = new Map();
-        for (const card of cards) {
-            for (const key of card.imageKeys) {
-                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
-                linksByImage.get(key).set(card.linkKey, card.link);
-            }
-        }
-        const shownOutside = new Set();
-        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
-            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
-            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
-            const key = this.getDestinationImageKey(record.url);
-            if (key) shownOutside.add(key);
-        }
-        for (const [key, links] of linksByImage.entries()) {
-            if (links.size !== 1 || shownOutside.has(key)) continue;
-            found.set(key, [...links.values()][0]);
-        }
-        return found;
+            .flat()
+            .sort((a, b) => a.start - b.start);
     }
 
     // The poster readings a single-event page may hand its prompt: all of
@@ -2364,6 +2384,50 @@ class AiWebParser {
     // 20260910-215043): the page links its Ticketmaster listing, our fetch of
     // Ticketmaster is bot-walled, the model cited nothing, and the homepage
     // was parked as the ticket link. The link is for humans; the wall is ours.
+    // ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S TEXT ──────────────────────
+    // The same cards (collectOtherPageCards), read for their words. Run
+    // 2026-12-26: a fetish night's page states no date of its own and ends
+    // in the venue's eight upcoming nights, each a card linking its own
+    // page; the night was dated by the first of them ("26 Dec 2026,
+    // 23:00", another party's). Each of those pages is read in its own
+    // right, so nothing is lost by not reading its card here.
+    //
+    // A card that names what THIS page is about (the page's title or main
+    // heading, whole, inside one of the card's lines) is the page's own —
+    // a brand page showing its next night among the venue's, a festival
+    // page listing its own parties by name — and stays, words and all.
+    // The cards are cut from the copy of the page the single-event prompt
+    // and its evidence gate read; the page itself is not changed. Fails
+    // open: no such cards, nothing cut.
+    withholdOtherPageCardText(htmlData) {
+        if (!htmlData || htmlData._wholePageFallback === true) return htmlData;
+        const sourceUrl = typeof htmlData.url === 'string' ? htmlData.url : '';
+        const html = typeof htmlData.html === 'string' ? htmlData.html : '';
+        const cards = this.collectOtherPageCards(html, sourceUrl);
+        if (cards.length === 0) return htmlData;
+        const fold = (value) => ` ${this.foldDiacritics(String(value || '')).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+        const subjects = [...this.collectPageSubjectKeys(html)].map(fold).filter(subject => subject.trim().length >= 3);
+        const withheld = [];
+        for (const card of cards) {
+            const lines = this.extractBodyParts(html.slice(card.start, card.end));
+            if (lines.length === 0) continue;
+            const folded = lines.map(fold);
+            if (subjects.some(subject => folded.some(line => line.includes(subject)))) continue;
+            if (withheld.length > 0 && card.start < withheld[withheld.length - 1].end) continue;
+            withheld.push({ start: card.start, end: card.end, link: card.link, firstLine: lines[0] });
+        }
+        if (withheld.length === 0) return htmlData;
+        let pruned = '';
+        let cursor = 0;
+        for (const card of withheld) {
+            pruned += `${html.slice(cursor, card.start)} `;
+            cursor = card.end;
+        }
+        pruned += html.slice(cursor);
+        console.log(`🧾🔗 OTHER PAGE'S CARD: the text of ${withheld.length} card(s) withheld from the prompt of ${sourceUrl} — each links another page of the site and does not name this page's event (${withheld.slice(0, 3).map(card => `"${this.trimToMaxLength(card.firstLine, 60)}" → ${card.link}`).join('; ')}${withheld.length > 3 ? '; …' : ''})`);
+        return { ...htmlData, html: pruned };
+    }
+
     adoptPageTicketLink(event, htmlData) {
         if (!event || typeof event !== 'object') return;
         // A bare domain root ("https://bearracuda.com") is a site, not a
