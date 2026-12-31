@@ -27766,16 +27766,19 @@ TEXT:
     // number is bounded on both sides (never a year's or a clock's digits)
     // and the month name ends at a word boundary. A price is not a day
     // ("$5 mai tais").
-    // A weekday printed right before the match must be one the value can
-    // have — in its own year, or in the year the window repair would move
-    // it to: "VIERNES 13 DICIEMBRE" does not corroborate a 13 December
-    // that falls on a Sunday (a flyer from another year). The older
-    // variants leave that to the year pin, which does not read these
-    // wordings, so the check is made here and a contradicted match
-    // corroborates nothing — the value is dropped, as it was before.
+    // A weekday printed right before the match must be the weekday of the
+    // date the value ENDS UP AS: "VIERNES 13 DICIEMBRE" does not
+    // corroborate a 13 December that falls on a Sunday (a flyer from
+    // another year), and "SAMEDI 11 AVRIL" read in December does not
+    // corroborate last April's Saturday once the window repair has moved
+    // it to next April's Sunday. The older variants leave that to the
+    // year pin, which does not read these wordings, so the check is made
+    // here and a contradicted match corroborates nothing — the value is
+    // dropped, as it was before. `options.yearHeld`: a weekday pin holds
+    // the value's year, so the repair will not move it.
     // `text` is lower-cased, whitespace-collapsed and diacritic-folded.
     // Returns { family, printed } or null.
-    findPrintedDateWording(text, dateParts) {
+    findPrintedDateWording(text, dateParts, options = {}) {
         const haystack = String(text || '');
         const month = Number(dateParts && dateParts.month);
         const day = Number(dateParts && dateParts.day);
@@ -27828,14 +27831,18 @@ TEXT:
         };
         foreignPatterns(foreignFull, false);
         foreignPatterns(foreignShort, true);
-        const valueWeekdays = new Set();
-        if (Number.isFinite(year) && year > 0) {
-            const asGiven = new Date(year, month - 1, day, 12);
-            valueWeekdays.add(asGiven.getDay());
-            const repaired = this.yearRepairedDateQuietly(asGiven);
-            if (repaired) valueWeekdays.add(repaired.getDay());
-        }
+        // The weekday of the date this value ends up as. Its year is kept
+        // when a weekday pin holds it or the page prints that year right
+        // after the match; otherwise the window repair
+        // (adjustLikelyEventYear) decides the year, and that is the date
+        // the printed weekday has to fit.
+        const hasYear = Number.isFinite(year) && year > 0;
+        const asGiven = hasYear ? new Date(year, month - 1, day, 12) : null;
+        const repaired = asGiven ? (this.yearRepairedDateQuietly(asGiven) || asGiven) : null;
+        const yearHeld = Boolean(options && options.yearHeld);
+        const yearAfter = hasYear ? new RegExp(`^\\.?,?\\s*(?:de\\s+|del\\s+)?${year}(?![0-9])`) : null;
         let contradicted = null;
+        let finalYear = year;
         let found = null;
         for (const pattern of patterns) {
             for (const match of haystack.matchAll(pattern.regex)) {
@@ -27843,7 +27850,10 @@ TEXT:
                 const start = match.index + match[0].length - printed.length;
                 const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
                 const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
-                if (statedWeekday !== null && valueWeekdays.size > 0 && !valueWeekdays.has(statedWeekday)) {
+                const keepsYear = yearHeld || (yearAfter !== null && yearAfter.test(haystack.slice(start + printed.length, start + printed.length + 12)));
+                const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
+                if (statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday) {
+                    finalYear = finalDate.getFullYear();
                     if (!contradicted) contradicted = { family: pattern.family, printed: `${before[1]} ${printed}` };
                     continue;
                 }
@@ -27856,7 +27866,7 @@ TEXT:
             const logKey = `${year}-${month}-${day}|${contradicted.printed}`;
             if (!logged.has(logKey)) {
                 logged.add(logKey);
-                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} cannot be that weekday — another year's date, not corroborated`);
+                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, is not that weekday — another year's date, not corroborated`);
             }
             return null;
         }
@@ -27887,7 +27897,7 @@ TEXT:
         return Array.from(new Set(spellings));
     }
 
-    hasDateEvidence(evidenceContext, value) {
+    hasDateEvidence(evidenceContext, value, validationContext = null) {
         const dateParts = this.extractDateEvidenceParts(value);
         if (!dateParts) {
             return this.hasExactEvidence(evidenceContext, value);
@@ -27902,7 +27912,11 @@ TEXT:
             if (typeof evidenceContext.foldedForDateWording !== 'string') {
                 evidenceContext.foldedForDateWording = this.foldDiacritics(normalizedEvidence);
             }
-            const wording = this.findPrintedDateWording(evidenceContext.foldedForDateWording, dateParts);
+            const pinnedYears = validationContext && validationContext.weekdayPinnedYears && typeof validationContext.weekdayPinnedYears === 'object'
+                ? validationContext.weekdayPinnedYears
+                : null;
+            const yearHeld = Boolean(pinnedYears && (pinnedYears.start === true || pinnedYears.end === true));
+            const wording = this.findPrintedDateWording(evidenceContext.foldedForDateWording, dateParts, { yearHeld });
             if (wording) {
                 hasDateMatch = true;
                 const logged = evidenceContext.dateWordingLogged || (evidenceContext.dateWordingLogged = new Set());
@@ -28268,7 +28282,7 @@ TEXT:
             case 'coords':
                 return this.hasCoordinateEvidence(evidenceContext, valueText);
             case 'date':
-                return this.hasDateEvidence(evidenceContext, valueText);
+                return this.hasDateEvidence(evidenceContext, valueText, validationContext);
             case 'time':
                 return this.hasTimeEvidence(evidenceContext, valueText);
             case 'cover':

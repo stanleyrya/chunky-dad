@@ -21236,7 +21236,7 @@ test('date wording: the page check reads an ordinal before the month', () => {
     assert.equal(parser.hasDateEvidence(ctx('link copied Bear Watch Friday 25th September 20:00 - 00:00'), '2026-09-25'), true);
     assert.equal(parser.hasDateEvidence(ctx('SUNDAY 6TH SEPTEMBER HORSE MEAT DISCO'), '2026-09-06'), true);
     assert.equal(parser.hasDateEvidence(ctx('16th September 2026'), '2026-09-16'), true);
-    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 12.00 to 16.00'), '2026-04-11'), true);
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 10TH OF OCTOBER 12.00 to 16.00'), '2026-10-10'), true);
     assert.equal(parser.hasDateEvidence(ctx('Games Night! Di. 3. Nov · 18:30'), '2026-11-03'), true, 'a dotted day');
     assert.equal(parser.hasDateEvidence(ctx('Sat 06Feb2027 Sun 07Feb2027 departure'), '2027-02-07'), true, 'no gap');
     assert.equal(parser.hasDateEvidence(ctx('Friday 25th September 20:00 - 00:00'), '2026-09-25T20:00'), true, 'the time is still checked');
@@ -21251,11 +21251,19 @@ test('date wording: the page check reads an ordinal before the month', () => {
     assert.equal(parser.hasDateEvidence(ctx('FRIDAY 13TH DECEMBER'), '2026-12-13'), false, '13 Dec 2026 is a Sunday');
     // …but a wrong year the window repair will move onto that weekday is the repair's to fix.
     assert.equal(parser.hasDateEvidence(ctx('SUN • 25TH. OCT free entry'), '2025-10-25'), true, '25 Oct 2026 is a Sunday');
+    // The weekday is checked against the date the value ENDS UP AS. Last
+    // April's Saturday, read in September with no year beside it, would be
+    // moved to next April's Sunday: not corroborated.
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 12.00 to 16.00'), '2026-04-11'), false, 'the repair would move it to 2027-04-11, a Sunday');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 2026'), '2026-04-11'), true, 'the page prints the year: it stays 2026');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 12.00 to 16.00'), '2026-04-11', { weekdayPinnedYears: { start: true } }), true, 'a weekday pin holds the year');
+    assert.equal(parser.hasDateEvidence(ctx('from Friday 3rd September to Sunday 12th September, 2027'), '2027-09-03', { weekdayPinnedYears: { start: true } }), true, 'a pinned date a year out');
   } finally {
     console.log = originalLog;
   }
   assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-09-25" is on the page as "25th september" \(ordinal before the month\)/.test(line)), 'the rule logs when it fires');
-  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "friday 13th december" but 2026-12-13 cannot be that weekday/.test(line)), 'the refusal logs too');
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "friday 13th december" but 2026-12-13, the date "2026-12-13" ends up as, is not that weekday/.test(line)), 'the refusal logs too');
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "saturday 11th of april" but 2027-04-11, the date "2026-04-11" ends up as, is not that weekday/.test(line)));
   assert.equal(logs.filter(line => /DATE WORDING: "2026-09-16"/.test(line)).length, 1);
 });
 
@@ -21290,11 +21298,15 @@ test('date wording: the page check reads the month in the page\'s own language',
   console.log = (line) => logs.push(String(line));
   try {
     // The real shapes (Montreal, Barcelona, Berlin, Paris pages and posters).
+    assert.equal(parser.hasDateEvidence(ctx('SAMEDI 11 AVRIL 18.00 à 22.00'), '2026-04-11'), true, 'no year beside it, and the date is coming');
+    parser.now = () => new Date('2026-12-01T12:00:00Z');
+    assert.equal(parser.hasDateEvidence(ctx('SAMEDI 11 AVRIL 18.00 à 22.00'), '2026-04-11'), false, 'read in December it would become 2027-04-11, a Sunday');
+    parser.now = () => new Date('2026-03-20T12:00:00Z');
     assert.equal(parser.hasDateEvidence(ctx('SNACK BEAR SAMEDI 11 AVRIL 2026 18.00 à 22.00 BAR LE STUD'), '2026-04-11'), true);
     assert.equal(parser.hasDateEvidence(ctx('11 DÉCEMBRE - 19H'), '2026-12-11'), true, 'accents fold');
     assert.equal(parser.hasDateEvidence(ctx('Du 28 MAI AU 1ER JUIN 2026'), '2026-06-01'), true);
     assert.equal(parser.hasDateEvidence(ctx('octobre 30'), '2026-10-30'), true, 'month first');
-    assert.equal(parser.hasDateEvidence(ctx('PROXIMA POP AIR VIERNES 4 DICIEMBRE SAFARI DISCO CLUB'), '2026-12-04'), true);
+    assert.equal(parser.hasDateEvidence(ctx('PROXIMA POP AIR VIERNES 5 JUNIO SAFARI DISCO CLUB'), '2026-06-05'), true);
     assert.equal(parser.hasDateEvidence(ctx('viernes 9 de octubre · 10 pm BABEL CLUB'), '2026-10-09'), true);
     assert.equal(parser.hasDateEvidence(ctx('Del 3 al 13 de SEPTIEMBRE'), '2026-09-13'), true);
     assert.equal(parser.hasDateEvidence(ctx('Do. 31. Dez · 22:00'), '2026-12-31'), true, 'a short form beside a dotted day');
@@ -21313,7 +21325,7 @@ test('date wording: the page check reads the month in the page\'s own language',
   }
   assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-04-11" is on the page as "11 avril" \(month name in another language\)/.test(line)), 'the rule logs when it fires');
   assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-12-31" is on the page as "31\. dez" \(short month name in another language\)/.test(line)));
-  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "viernes 13 diciembre" but 2026-12-13 cannot be that weekday/.test(line)));
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "viernes 13 diciembre" but 2026-12-13, the date "2026-12-13" ends up as, is not that weekday/.test(line)));
 });
 
 test('date wording: a word names a weekday only when it can name one day', () => {
