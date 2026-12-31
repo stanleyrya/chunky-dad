@@ -3210,3 +3210,9 @@ test('the route line carries the place check under it: an all-clear is one green
   const pinned = renderReviewCard({ kind: 'new', key: 'k', proposal: base, display: { gmaps: 'https://www.google.com/maps/search/?api=1&query=40.7327%2C-74.0097' } }, ctx);
   assert.ok(pinned.includes('· the pin</span></a>'));
 });
+
+test('the twin card keeps both copies inside the card: its columns may shrink below their longest link', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('.twin-pair { display:grid; grid-template-columns:minmax(0, 1fr);'), 'a plain 1fr column grows to its longest unbreakable line');
+  assert.match(html, /\.twin-side \{[^}]*min-width:0;[^}]*overflow-wrap:anywhere;/);
+});
