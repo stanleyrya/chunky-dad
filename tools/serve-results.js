@@ -1205,10 +1205,15 @@ function renderReviewBarCard(entry, ctx = {}) {
         if (Number.isFinite(km)) distance = `${core.formatEvidenceDistance(km)} from ${cityName || 'the city'} center`;
     }
     const facts = [distance, proposal.signals && proposal.signals.length ? `seen as ${proposal.signals.join(', ')}` : ''].filter(Boolean);
+    // One night listed by two sources is one line here.
+    const seenSources = new Set();
     const sources = (proposal.sourceEvents || []).map((event) => {
         const parts = reviewDateParts(event.date, null);
         return `<li>${escapeHtmlText(event.title || '')}${parts ? ` <span class="muted">— ${escapeHtmlText(parts.day)}</span>` : ''}</li>`;
-    }).join('');
+    }).filter((line) => !seenSources.has(line) && seenSources.add(line)).join('');
+    // The distance from the centre is on the face already: its evidence
+    // line would say it a second time.
+    const evidence = (Array.isArray(proposal.evidence) ? proposal.evidence : []).filter((line) => !(distance && /^pin is [\d.,]+ k?m from .* cent(?:er|re)$/i.test(String(line || '').trim())));
     const embed = adapter ? adapter.buildOsmEmbedUrl(proposal.coordinates) : '';
     return `<div class="card-body">
   <div class="kind kind-bar">🏳️‍🌈 New bar</div>
@@ -1218,7 +1223,7 @@ function renderReviewBarCard(entry, ctx = {}) {
   <div class="chips">${reviewChip(ctx, 'website', '🔗', proposal.website)}${reviewChip(ctx, 'instagram', '📸', adapter ? adapter.normalizeInstagramChipUrl(proposal.instagram) : proposal.instagram)}</div>
   ${embed ? `<div class="map"><iframe src="${escapeHtmlText(embed)}" loading="lazy" title="map"></iframe></div>` : ''}
   ${sources ? `<div class="label">Events seen here</div><ul class="sources">${sources}</ul>` : ''}
-  ${renderReviewEvidence(proposal.evidence)}
+  ${renderReviewEvidence(evidence)}
 </div>`;
 }
 

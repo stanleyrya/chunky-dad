@@ -1272,7 +1272,7 @@ test('renderReviewCard (bar): route line, distance from the city center, labelle
   assert.ok(html.includes('>🔗 thewoods.example/</a>') && !html.includes('📸'), 'blank links render no chip');
   assert.ok(html.includes('openstreetmap.org/export/embed.html'), 'inline map');
   assert.ok(html.includes('<li>BEAR NIGHT <span class="muted">— Sat, Feb 2</span></li>'));
-  assert.ok(html.includes('<li>pin is 4.1 km from nyc center</li>'));
+  assert.ok(!html.includes('<li>pin is 4.1 km from nyc center</li>'), 'the distance on the face is not repeated as evidence');
 });
 
 test('renderReviewCard: the brand site leads the links, a curated bar gets its tick, a stored verdict shows as the active button', () => {
@@ -3240,4 +3240,17 @@ test('notes change rows read in words: the bear verdict as the bear row says it,
   assert.match(html, /data-field="timeUnknown">.*?<span class="was">yes<\/span><span class="arrow">→<\/span><span class="now">no<\/span>/);
   assert.ok(html.includes('data-field="image"') && !html.includes('data-field="imageVertical"'), 'the portrait row that repeats the image row is left out');
   assert.ok(html.includes('data-field="imageHorizontal"'), 'a picture row with values of its own stays');
+});
+
+test('the new-bar card says each fact once: one line per night, and the distance from the centre only on the face', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'bar', key: 'bar|nyc|some hall', proposal: {
+    kind: 'bar', name: 'Some Hall', city: 'nyc', address: '1 Main St', coordinates: '40.7200, -74.0000', signals: ['geo-poi'],
+    sourceEvents: [{ title: 'Bear Tea', date: '2030-10-04T02:00:00.000Z' }, { title: 'Bear Tea', date: '2030-10-04T02:00:00.000Z' }, { title: 'Bear Tea', date: '2030-10-11T02:00:00.000Z' }],
+    evidence: ['pin is 0.9 km from nyc center', 'bar corroborated: geo-poi', '⚠️ pin is 61.0 km from nyc center']
+  }, display: {} }, ctx);
+  assert.equal(html.split('<li>Bear Tea').length - 1, 2, 'the same night twice is one line; another night stays');
+  assert.ok(/\d+ m from new york center/.test(html), 'the distance is on the face');
+  assert.ok(!html.includes('pin is 0.9 km from nyc center'), 'and not again in the evidence');
+  assert.ok(html.includes('bar corroborated: geo-poi') && html.includes('pin is 61.0 km from nyc center'), 'other evidence, and a warned distance, stay');
 });
