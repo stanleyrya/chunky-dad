@@ -1431,6 +1431,17 @@ function buildReviewDisplayContext(event, payload, core, extras = {}) {
         slotWins: Array.isArray(event._slotWins) ? event._slotWins.map((entry) => entry && entry.from ? `${entry.from} (${entry.fromCadence || 'unknown'})` : '').filter(Boolean).slice(0, 3) : [],
         slotTakeover: event._slotTakeover && typeof event._slotTakeover === 'object' ? { from: String(event._slotTakeover.from || ''), fromCadence: String(event._slotTakeover.fromCadence || '') } : null,
         venueOverlaps: Array.isArray(event._venueOverlap) ? event._venueOverlap.map((entry) => entry && (entry.withTitle || entry.title)).filter(Boolean).slice(0, 3) : [],
+        // A saved event this reading was held away from (`_refusedFolds`),
+        // or whose slot it sits in while the run matched nothing to it
+        // (`_sameSlotAsSaved`, SharedCore.buildGoneFromSourceCandidates):
+        // approving the card as new leaves both on the calendar, so the
+        // card names the saved one.
+        refusedFolds: Array.isArray(event._refusedFolds)
+            ? event._refusedFolds.filter((fold) => fold && typeof fold === 'object').slice(0, 2).map((fold) => ({ title: String(fold.title || ''), startDate: fold.startDate || null, contradiction: String(fold.contradiction || '') }))
+            : [],
+        sameSlotAsSaved: Array.isArray(event._sameSlotAsSaved)
+            ? event._sameSlotAsSaved.filter((slot) => slot && typeof slot === 'object').slice(0, 2).map((slot) => ({ title: String(slot.title || ''), startDate: slot.startDate || null, endDate: slot.endDate || null, bar: String(slot.bar || ''), place: String(slot.place || ''), hours: String(slot.hours || ''), sameName: slot.sameName === true }))
+            : [],
         image,
         imageOrientation: image ? core.classifyImageOrientation(image) : 'unknown',
         imageDimensions: image ? core.getImageDimensionsFromUrl(image) : null,
@@ -2441,6 +2452,7 @@ function buildDeck(runPayload, store, options = {}) {
         flags: [display.bigDrift && 'a big change', display.aggregatorUnbacked && 'a listing nothing backs', display.loneCrawl && 'a lone page', display.imageReusedFrom && 'a reused picture'].filter(Boolean),
         clashes: [
             Array.isArray(display.venueOverlaps) && display.venueOverlaps.length > 0 && `overlaps ${display.venueOverlaps.join(', ')} at the venue`,
+            Array.isArray(display.sameSlotAsSaved) && display.sameSlotAsSaved.length > 0 && `sits in the slot of the saved ${display.sameSlotAsSaved.map((slot) => slot.title).join(', ')}`,
             Array.isArray(display.slotWins) && display.slotWins.length > 0 && `takes the slot from ${display.slotWins.join(', ')}`,
             display.slotTakeover && display.slotTakeover.from && `takes the slot of the saved ${display.slotTakeover.from}`
         ].filter(Boolean),

@@ -38259,3 +38259,92 @@ test('calendar twins: a day span on another clock is paired on the first day it 
   assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
     && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
 });
+
+test('contradiction gate: one slug name under two separator spellings is one destination (BLUFSF: HARD, run 20261231)', () => {
+  const core = createGateCore();
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let reSlugged; let otherParty; let twoIds;
+  try {
+    // The venue re-slugged the page: the saved copy carries the old slug
+    // (with the platform's id), today's listing the new one. The record
+    // buys its ticket on its own page, so the host counts as a vendor.
+    const saved = { title: 'BLUFSF:HARD', url: 'https://www.sf-eagle.com/events/blufsfhard-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/blufsfhard-10002689/' };
+    const listed = { title: 'BLUFSF: HARD', website: 'https://www.sf-eagle.com/events/blufsf-hard-5/', ticketUrl: 'https://www.sf-eagle.com/events/blufsf-hard-5/' };
+    reSlugged = core.getContradictingDestinations(listed, saved);
+    core.getContradictingDestinations(listed, saved);
+    // Another name on the same host is still another destination…
+    otherParty = core.getContradictingDestinations(listed, { ...saved, url: 'https://www.sf-eagle.com/events/frolic-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/frolic-10002689/' });
+    // …and two platform ids still decide before any spelling does.
+    twoIds = core.getContradictingDestinations(
+      { ticketUrl: 'https://www.eventim.us/event/pool-party-696752' },
+      { ticketUrl: 'https://www.eventim.us/event/poolparty-700051' });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(reSlugged, null);
+  // The same slug with the platform's id appended is the same page too.
+  assert.equal(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2-10025317/' }), null);
+  assert.ok(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/frolic-3-34-2-10025317/' }), 'another name with an id appended is another page');
+  assert.ok(otherParty, 'two names stay two destinations');
+  assert.ok(twoIds, 'two ids stay two destinations');
+  const logged = lines.filter((line) => line.startsWith('🔤 SAME SLUG NAME: '));
+  assert.equal(logged.length, 1, 'one line per pair');
+  assert.ok(logged[0].includes('sf-eagle.com/events/blufsf-hard-5') && logged[0].includes('sf-eagle.com/events/blufsfhard-10002689') && logged[0].includes('"blufsfhard"'), logged[0]);
+});
+
+test('one night, one verdict: a stored not-bear on a listing row follows the row\'s own link to the page read from it (First Friday Express Lane, run 20261231)', () => {
+  const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
+  const rowPage = 'https://atlantaeagle.com/event/first-friday-express-lane/';
+  const row = (overrides = {}) => ({
+    title: 'First Friday Express Lane', startDate: new Date('2027-01-02T01:00:00.000Z'), endDate: new Date('2027-01-02T07:00:00.000Z'),
+    bar: 'Atlanta Eagle', address: '1492 Piedmont Avenue Northeast, Atlanta', city: 'atlanta', timezone: 'America/New_York',
+    website: rowPage, ticketUrl: rowPage, ...overrides
+  });
+  const pageRecord = (overrides = {}) => ({
+    title: 'First Friday', startDate: new Date('2027-01-02T02:00:00.000Z'), endDate: new Date('2027-01-02T05:00:00.000Z'),
+    bar: 'Atlanta Eagle', address: '1492 PIEDMONT AVE, ATLANTA GA 30309', city: 'atlanta', timezone: 'America/New_York',
+    website: 'https://atlantaeagle.com/first-friday/tickets/', recurrenceRule: 'FREQ=MONTHLY;BYDAY=1FR', bearSource: 'tagged', _sourcePageUrl: rowPage, ...overrides
+  });
+  const judged = (event = row()) => [{ title: event.title, startDate: event.startDate, venue: event.bar, reason: 'manual store: not_bear (verdict stamped 2026-10-01)', host: 'atlantaeagle.com', event }];
+  const quiet = (fn) => {
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => { logs.push(args.join(' ')); };
+    try { return { result: fn(), logs }; } finally { console.log = original; }
+  };
+  const neighbour = { title: 'ONYX Gear Night', startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', website: 'https://atlantaeagle.com/event/onyx-gear-night/', _sourcePageUrl: 'https://atlantaeagle.com/events/' };
+  const kept = [pageRecord(), neighbour];
+  const { result, logs } = quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, judged()));
+  assert.deepEqual(kept, [neighbour], 'the page copy leaves the plan; the neighbour of the same slot stays');
+  assert.equal(result.demoted.length, 1);
+  assert.equal(result.demoted[0].title, 'First Friday');
+  assert.equal(result.demoted[0].ownerVerdictVia.signal, 'row-link-page');
+  assert.equal(result.demoted[0].reason, 'manual store: not_bear (verdict stamped 2026-10-01) — the same night as "First Friday Express Lane", by row-link-page (read from atlantaeagle.com/event/first-friday-express-lane, the page the judged row\'s own link opens)');
+  assert.ok(logs.some((line) => line.startsWith('🧷 ONE NIGHT: "First Friday" → DROP — the same night as "First Friday Express Lane", by row-link-page')), logs.join('\n'));
+
+  const carried = (keptList, dropped = judged()) => quiet(() => core.carryOwnerVerdictsAcrossCopies(keptList, dropped)).result.demoted.length;
+  // Fail closed: a page that gave the run two records is a hub…
+  assert.equal(carried([pageRecord(), pageRecord({ title: 'Second Saturday', startDate: new Date('2027-01-02T03:00:00.000Z') })]), 0);
+  // …a page two differently named rows call their own is a hub too…
+  assert.equal(carried([pageRecord()], judged().concat([{ title: 'Second Saturday Express Lane', startDate: new Date('2027-01-10T01:00:00.000Z'), venue: 'Atlanta Eagle', reason: 'ai: no bear wording', host: 'atlantaeagle.com', event: row({ title: 'Second Saturday Express Lane', startDate: new Date('2027-01-10T01:00:00.000Z'), endDate: new Date('2027-01-10T07:00:00.000Z') }) }])), 0);
+  // …a bare root is no page…
+  assert.equal(carried([pageRecord({ _sourcePageUrl: 'https://atlantaeagle.com/' })], judged(row({ website: 'https://atlantaeagle.com/', ticketUrl: '' }))), 0);
+  // …another local day is another night…
+  assert.equal(carried([pageRecord({ startDate: new Date('2027-02-06T02:00:00.000Z'), endDate: new Date('2027-02-06T05:00:00.000Z') })]), 0);
+  // …a record read from some other page is not this row's page…
+  assert.equal(carried([pageRecord({ _sourcePageUrl: 'https://atlantaeagle.com/event/onyx-gear-night/' })]), 0);
+  // …and a machine drop carries nothing.
+  assert.equal(carried([pageRecord()], [{ ...judged()[0], reason: 'ai: no bear wording' }]), 0);
+  // A copy he kept himself is the store holding the night both ways: logged, kept.
+  const ownKept = [pageRecord({ bearSource: 'manual-bear (verdict store 2026-11-01)' })];
+  const both = quiet(() => core.carryOwnerVerdictsAcrossCopies(ownKept, judged())).result;
+  assert.equal(both.demoted.length, 0);
+  assert.equal(both.bothWays, 1);
+  assert.equal(ownKept.length, 1);
+});

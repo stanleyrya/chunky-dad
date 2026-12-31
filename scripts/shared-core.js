@@ -2602,6 +2602,36 @@ class SharedCore {
             return null;
         };
         const ownerKept = (record) => this.isManualBearSource(record.bearSource);
+        // THE PAGE THE JUDGED ROW'S OWN LINK OPENS. A listing row and the
+        // page its link opens are one listing, whatever each calls it:
+        // Atlanta Eagle's row "First Friday Express Lane" (his not-bear of
+        // 2026-10-01) links to /event/first-friday-express-lane/, and the
+        // crawl read that page as "First Friday" an hour later — no rung
+        // folds the pair (other clock, a shorter name), the store's title
+        // key misses the shorter name, and the page's copy was proposed as
+        // a monthly series (run 20261231). The store keeps no link, so the
+        // verdict follows the link here, inside the run: a kept record
+        // read FROM the page a judged row names as its own (website, url
+        // or ticket link — a bare root is no page), on the row's local
+        // day, with no hard fact against it. Fail closed on a hub: the
+        // page must have given the run this one record, and no other row
+        // may name it as its own.
+        const pageKeyOf = (value) => (typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? this.normalizeTicketUrlForIdentity(value.trim()) : '');
+        const ownLinkKeys = (record) => [record.website, record.url, record.ticketUrl].map(pageKeyOf).filter(Boolean);
+        const readFromRowsOwnPage = (judged, copy) => {
+            const page = pageKeyOf(copy._sourcePageUrl);
+            if (!page || !ownLinkKeys(judged).includes(page)) return '';
+            if (pageKeyOf(judged._sourcePageUrl) === page) return '';
+            if (!this.areIdentityDatesOnSameLocalDay(this.buildIdentityComparisonShape(judged), this.buildIdentityComparisonShape(copy))) return '';
+            if (kept.filter(record => record && typeof record === 'object' && pageKeyOf(record._sourcePageUrl) === page).length !== 1) return '';
+            const fold = (value) => this.normalizeIdentityText(String(value || ''));
+            const naming = new Set();
+            for (const record of kept) if (record && typeof record === 'object' && record !== copy && ownLinkKeys(record).includes(page)) naming.add(fold(record.title));
+            for (const entry of droppedEntries) if (entry && entry.event && typeof entry.event === 'object' && ownLinkKeys(entry.event).includes(page)) naming.add(fold(entry.event.title));
+            if (naming.size !== 1) return '';
+            if (this.getIdentityContradiction(judged, copy, { requireCloseStartTimes: false, softBarNames: true })) return '';
+            return page;
+        };
 
         // Not bear / maybe: every kept copy of the judged night leaves the plan.
         for (const dropped of droppedEntries) {
@@ -2612,7 +2642,11 @@ class SharedCore {
             for (let index = kept.length - 1; index >= 0; index--) {
                 const candidate = kept[index];
                 if (!candidate || typeof candidate !== 'object' || !near(droppedStart, startOf(candidate))) continue;
-                const same = sameNight(droppedEvent, candidate);
+                let same = sameNight(droppedEvent, candidate);
+                if (!same) {
+                    const page = readFromRowsOwnPage(droppedEvent, candidate);
+                    if (page) same = { signal: 'row-link-page', fact: `read from ${page}, the page the judged row's own link opens` };
+                }
                 if (!same) continue;
                 const { signal, fact } = same;
                 const from = sourceOf(droppedEvent);
@@ -22794,9 +22828,102 @@ Rules:
             analyzedIndex.get(key).push({
                 action: String(event._action || ''),
                 existingIdentifier: existing && existing.identifier ? String(existing.identifier) : '',
-                existingTitle: existing && existing.title ? String(existing.title) : ''
+                existingTitle: existing && existing.title ? String(existing.title) : '',
+                event
             });
         });
+        // SAME SLOT, ANOTHER NAME (noteSameSlot below): what was said, so
+        // one pair is said once.
+        const sameSlots = [];
+        const sameSlotSaid = new Set();
+        // SAME SLOT, ANOTHER NAME. A saved event the run matched nothing
+        // to, and a row of its own site the run proposes as NEW, at the
+        // same place on the same night with overlapping hours: the site
+        // may have renamed the night, and approving the new card leaves
+        // both on the calendar. BeefDip, run 20261231: "SPECIAL EVENT" in
+        // the slot of the saved "CARNAVAL NIGHT: MARDI GRAS", "BEARLAND
+        // FOAM POOL PARTY" over "MAD.BEAR FOAM POOL PARTY", "DINNER SHOW"
+        // over "DINNER UNDER THE STARS", "WELCOME T-DANCE" over "WELCOME
+        // PARTY"; the Boatslip's "DOG TAG TEA" over "HALLOWEEN UNIFORM
+        // TEA" — every fact on each card right, and nothing on it said
+        // the slot was taken. A name is no hard fact, so nothing is folded
+        // and nothing is picked: the new card says whose slot it sits in
+        // (`_sameSlotAsSaved`, first evidence line) and the owner decides.
+        // Place: the same key or door (sameDoor), or — only when the two
+        // start AND end at the identical instants — two bar names that
+        // open with the same two words ("Blue Chairs Rooftop" / "Blue
+        // Chairs Resort"). Hours: both state a clock; a whole-day record
+        // claims no slot.
+        const DAY_SPAN_MS = 20 * 60 * 60 * 1000;
+        const slotWindow = (startValue, endValue) => {
+            const startMs = SharedCore.toEpochMillis(startValue);
+            if (startMs === null) return null;
+            const endMs = SharedCore.toEpochMillis(endValue);
+            const stated = endMs !== null && endMs > startMs;
+            if (stated && endMs - startMs >= DAY_SPAN_MS) return null;
+            return { startMs, endMs: stated ? endMs : startMs + 60 * 60 * 1000, stated };
+        };
+        const sameSlotAs = (record, fields, siteRecord, row) => {
+            if (record.isAllDay === true || siteRecord.isAllDay === true) return null;
+            const savedWindow = slotWindow(record.startDate, record.endDate);
+            const siteWindow = slotWindow(siteRecord.startDate, siteRecord.endDate);
+            if (!savedWindow || !siteWindow) return null;
+            if (!(savedWindow.startMs < siteWindow.endMs && siteWindow.startMs < savedWindow.endMs)) return null;
+            const identical = savedWindow.stated && siteWindow.stated
+                && savedWindow.startMs === siteWindow.startMs && savedWindow.endMs === siteWindow.endMs;
+            let place = row.samePlace ? (row.sameDoorBy ? `one place by ${row.sameDoorBy}` : 'the same place') : '';
+            if (!place && identical) {
+                const savedWords = placeWords(fields.bar);
+                const siteWords = placeWords(siteRecord.bar);
+                if (savedWords.length >= 2 && siteWords.length >= 2 && savedWords[0] === siteWords[0] && savedWords[1] === siteWords[1]) {
+                    place = `places that both open "${savedWords.slice(0, 2).join(' ')}"`;
+                }
+            }
+            if (!place) return null;
+            return { place, hours: identical ? 'the identical start and end' : 'overlapping hours', siteEnd: iso(siteRecord.endDate) };
+        };
+        // The run's NEW proposals by start instant: a card's title can be
+        // a trim of the row's ("DINNER SHOW @ THE TRYST" → "DINNER SHOW"),
+        // so the row finds its card by the instant and a name one of which
+        // opens the other.
+        const newByStart = new Map();
+        analyzedEvents.forEach((event) => {
+            if (!event || typeof event !== 'object' || event._action !== 'new' || (event._existingEvent && typeof event._existingEvent === 'object')) return;
+            const startMs = SharedCore.toEpochMillis(event.startDate);
+            if (startMs === null) return;
+            if (!newByStart.has(startMs)) newByStart.set(startMs, []);
+            newByStart.get(startMs).push(event);
+        });
+        const opensWith = (a, b) => Boolean(a) && Boolean(b) && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
+        const noteSameSlot = (city, uid, identifier, record, fields, day, host, row, slot) => {
+            const rowFold = fold(row.title);
+            (newByStart.get(SharedCore.toEpochMillis(row.startDate)) || []).forEach((event) => {
+                if (!opensWith(fold(event.title), rowFold)) return;
+                const rowPlace = placeKeyOf(row.bar, '');
+                const eventPlace = placeKeyOf(event.bar, '');
+                if (rowPlace && eventPlace && rowPlace !== eventPlace) return;
+                const saidKey = `${uid}|${fold(row.title)}|${row.startDate}`;
+                if (sameSlotSaid.has(saidKey)) return;
+                sameSlotSaid.add(saidKey);
+                const entry = {
+                    city, uid, identifier, title: String(record.title || ''), startDate: iso(record.startDate), endDate: iso(record.endDate),
+                    bar: String(fields.bar || ''), host, listed: row.title, listedStart: row.startDate, place: slot.place, hours: slot.hours
+                };
+                sameSlots.push(entry);
+                // A refused fold already puts this saved record first on the card.
+                const alreadyShown = Array.isArray(event._refusedFolds) && event._refusedFolds.some((refusal) => refusal && (String(refusal.uid || '') === uid || SharedCore.savedEventUid(refusal.identifier) === uid));
+                if (!Array.isArray(event._sameSlotAsSaved)) event._sameSlotAsSaved = [];
+                // The same name is the same night read again; another name may be a rename.
+                const sameName = fold(entry.title) === fold(event.title);
+                const reading = sameName ? 'the same name, proposed again as new' : 'a possible rename';
+                event._sameSlotAsSaved.push({ uid, identifier, title: entry.title, startDate: entry.startDate, endDate: entry.endDate, bar: entry.bar, place: slot.place, hours: slot.hours, sameName });
+                if (!alreadyShown) {
+                    if (!Array.isArray(event._evidenceLines)) event._evidenceLines = [];
+                    event._evidenceLines.unshift(`⚠️ same slot as the saved "${entry.title}" (${entry.startDate || '?'} → ${entry.endDate || '?'}${entry.bar ? `, ${entry.bar}` : ''}) — ${slot.place}, ${slot.hours}, and the run matched nothing from ${host} to that saved event: ${reading}. Approved as new, both stay on the calendar`);
+                }
+                console.log(`🔁 SAME SLOT: "${event.title || row.title}" (${city}, ${day}, new) sits in the slot of the saved "${entry.title}"${entry.bar ? ` at ${entry.bar}` : ''} — ${slot.place}, ${slot.hours}, both from ${host}, and the run matched nothing to the saved one: ${reading}${alreadyShown ? ' (the refused fold is already on the card)' : ', said first on the card'}; nothing folded, nothing removed`);
+            });
+        };
         const sitesUsed = new Set();
         Object.keys(cities).forEach((city) => {
             const entry = cities[city];
@@ -22879,6 +23006,7 @@ Rules:
                 const savedPlace = placeKeyOf(fields.bar, fields.address);
                 const sameNight = [];
                 const sameTitle = [];
+                const slotRows = [];
                 [...(target.events || []), ...(target.dropped || []).map((dropped) => Object.assign({}, dropped, { _gone_dropped: true }))].forEach((siteRecord) => {
                     if (!siteRecord || typeof siteRecord !== 'object') return;
                     const siteDay = SharedCore.sourceLedgerLocalDay(siteRecord.startDate, siteRecord.timezone || timezone);
@@ -22903,7 +23031,12 @@ Rules:
                     };
                     if (siteDay === day) sameNight.push(row);
                     else if (alike && siteDay >= todayKey) sameTitle.push(row);
+                    if (siteDay === day && !row.dropped) {
+                        const slot = sameSlotAs(record, fields, siteRecord, row);
+                        if (slot) slotRows.push({ row, slot });
+                    }
                 });
+                slotRows.forEach(({ row, slot }) => noteSameSlot(city, uid, identifier, record, fields, day, facts.host, row, slot));
                 sameNight.sort((a, b) => (b.samePlace ? 1 : 0) - (a.samePlace ? 1 : 0) || b.titleOverlap - a.titleOverlap);
                 sameTitle.sort((a, b) => a.day.localeCompare(b.day));
                 // The site DOES list it that night at that place: it is not
@@ -23107,7 +23240,8 @@ Rules:
         });
         summary.sites = sitesUsed.size;
         candidates.sort((a, b) => b.misses - a.misses || String(a.startDate || '').localeCompare(String(b.startDate || '')));
-        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()] };
+        summary.sameSlots = sameSlots.length;
+        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()], sameSlots };
     }
 
     // One key per page: scheme dropped, host lowercased without "www.", the
@@ -30616,6 +30750,7 @@ Rules:
             '_calendarLinkHistory',
             '_slotYield',
             '_refusedFolds',
+            '_sameSlotAsSaved',
             '_slotTakeover',
             '_slotWins',
             'overrideUid',
@@ -37478,9 +37613,38 @@ Rules:
             || isPrefix(a.segments, b.segments) || isPrefix(b.segments, a.segments);
         const siblings = (a, b) => a.segments.length >= 2 && a.segments.length === b.segments.length
             && a.segments.slice(0, -1).every((segment, index) => segment === b.segments[index]);
+        // ONE NAME, RE-PUNCTUATED, IS ONE STEM. A site that re-slugs a
+        // page keeps the name's letters and moves its separators: SF Eagle,
+        // run 20261231, saved "…/events/blufsfhard-10002689" and now lists
+        // the same Friday at "…/events/blufsf-hard-5" — "blufsfhard" and
+        // "blufsf-hard" read as two parties, every rung that matched the
+        // pair (stored key, same minute, same door) was refused, and the
+        // night was proposed again as new beside its saved self. Stems are
+        // compared by their letters and digits; a platform id on BOTH
+        // sides still decides first, and two different names stay two.
+        // …and so is a slug beside itself with the platform's id appended
+        // ("…/events/beer-bust-3-34-2" and "…/events/beer-bust-3-34-2-
+        // 10025317", same run): the id was added to the name, the name did
+        // not change.
+        const stemLetters = (stem) => String(stem || '').replace(/[^a-z0-9]+/g, '');
+        const leafOf = (destination) => destination.segments[destination.segments.length - 1] || '';
+        const leafSansId = (destination) => (destination.id ? leafOf(destination).replace(/[-_]?\d{5,}$/, '') : leafOf(destination));
+        const sameStemLetters = (a, b) => a.stem !== b.stem && (
+            (stemLetters(a.stem).length >= 4 && stemLetters(a.stem) === stemLetters(b.stem))
+            || (Boolean(a.id) !== Boolean(b.id) && stemLetters(leafSansId(a)).length >= 4 && leafSansId(a) === leafSansId(b)));
         const contradict = (a, b) => {
             if (a.id && b.id) return a.id !== b.id;
-            return siblings(a, b) && vendorHosts.has(a.host) && a.stem !== b.stem;
+            if (!siblings(a, b) || !vendorHosts.has(a.host) || a.stem === b.stem) return false;
+            if (sameStemLetters(a, b)) {
+                if (!this._stemSpellingLogged) this._stemSpellingLogged = new Set();
+                const logKey = [a.key, b.key].sort().join('|');
+                if (!this._stemSpellingLogged.has(logKey)) {
+                    this._stemSpellingLogged.add(logKey);
+                    console.log(`🔤 SAME SLUG NAME: ${a.key} and ${b.key} spell one name ("${stemLetters(a.stem)}") with different separators or an appended id — one page re-slugged, not two destinations`);
+                }
+                return false;
+            }
+            return true;
         };
         for (const host of new Set(destinationsA.map(destination => destination.host))) {
             const onHostA = destinationsA.filter(destination => destination.host === host);

@@ -3327,3 +3327,37 @@ test('the compare-nights table says it scrolls sideways: a line of words and an 
   assert.match(html, /\.night-table \{ overflow-x:auto;[^}]*no-repeat local,[^}]*no-repeat scroll;/, 'the glow stays, its cover scrolls with the table');
   assert.ok(html.includes('@media (min-width:700px) { .night-hint { display:none; } }'));
 });
+
+test('renderReviewCard (new event): names the saved event it would stand beside — a refused fold, a taken slot', () => {
+  const ctx = buildReviewCtx();
+  const card = (display) => renderReviewCard({ kind: 'new', key: 'k', proposal: {
+    title: 'SPECIAL EVENT', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', timezone: 'America/Mexico_City',
+    bar: 'CC Slaughters', city: 'pv', source: 'ai-web', changes: {}
+  }, display: { parserName: 'BeefDip', pageHost: 'beefdip.com', ...display } }, ctx);
+  const slot = { title: 'CARNAVAL NIGHT: <MARDI GRAS>', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', bar: 'CC Slaughters', place: 'the same place', hours: 'the identical start and end', sameName: false };
+  const renamed = card({ sameSlotAsSaved: [slot] });
+  assert.ok(renamed.includes('🔁 same slot as the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” at CC Slaughters — the same place, the identical start and end; a rename? · approve = both on the calendar'), renamed.match(/🔁[^<]*/));
+  const again = card({ sameSlotAsSaved: [{ ...slot, title: 'Special Event', sameName: true }] });
+  assert.ok(again.includes('the same name, proposed again as new · approve = both on the calendar'));
+  // A refused fold names the same saved event: one badge, the refusal.
+  const refused = card({ sameSlotAsSaved: [slot], refusedFolds: [{ title: slot.title, startDate: slot.startDate, contradiction: 'destinations (a vs b)' }] });
+  assert.ok(refused.includes('🛑 not folded into the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” — their destinations (a vs b) contradict · approve = both on the calendar'));
+  assert.ok(!refused.includes('🔁 same slot as the saved'));
+  assert.ok(!card({}).includes('same slot as the saved') && !card({}).includes('not folded into the saved'));
+});
+
+test('renderReviewCard (gone): an extra copy or a moved night does not say the site stopped listing it', () => {
+  const ctx = buildReviewCtx();
+  const card = (extra) => renderReviewCard({ kind: 'gone', key: 'gone|london|U1', proposal: {
+    kind: 'gone', city: 'london', uid: 'U1', title: 'BEEFMINCE: BOATMINCE', startDate: '2027-08-29T11:15:00.000Z', endDate: '2027-08-29T16:00:00.000Z', timezone: 'Europe/London',
+    bar: 'Westminster Pier', host: 'beefmince.com', source: 'BEEFMINCE', siteEvents: 12, horizonDay: '2027-08-29', misses: 66,
+    instead: { sameNight: [], sameTitle: [] }, ...extra
+  } }, ctx);
+  const duplicate = card({ reason: 'duplicate', duplicateOf: { uid: 'U2', title: 'BEEFMINCE: BOATMINCE' } });
+  assert.ok(duplicate.includes('and the run has matched nothing to this saved copy for <b>66 runs</b> in a row'));
+  assert.ok(!duplicate.includes('has not listed this one'));
+  assert.ok(duplicate.includes('The site does list it'));
+  assert.ok(card({ reason: 'moved' }).includes('the run has matched nothing to this saved copy for <b>66 runs</b>'));
+  assert.ok(card({ reason: 'gone' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
+  assert.ok(card({ reason: 'date-moved' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
+});

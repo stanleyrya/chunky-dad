@@ -980,6 +980,17 @@ function renderReviewBadges(display = {}) {
     if (Array.isArray(display.slotWins) && display.slotWins.length > 0) badges.push(`<span class="badge">🪑 takes the slot from ${escapeHtmlText(display.slotWins.join(', '))} — that night is withheld</span>`);
     if (display.slotTakeover && display.slotTakeover.from) badges.push(`<span class="badge">🪑 takes the slot of the saved ${escapeHtmlText(display.slotTakeover.fromCadence || '')} night “${escapeHtmlText(display.slotTakeover.from)}”</span>`);
     if (Array.isArray(display.venueOverlaps) && display.venueOverlaps.length > 0) badges.push(`<span class="badge warn">⚔️ overlaps ${escapeHtmlText(display.venueOverlaps.join(', '))}</span>`);
+    // A saved event this card would stand beside: the one it was refused
+    // the fold into, or the one whose slot it sits in. Skipped for a slot
+    // the refused fold already names.
+    const refusedFolds = Array.isArray(display.refusedFolds) ? display.refusedFolds.filter((fold) => fold && fold.title) : [];
+    for (const fold of refusedFolds) {
+        badges.push(`<span class="badge warn">🛑 not folded into the saved “${escapeHtmlText(fold.title)}”${fold.contradiction ? ` — their ${escapeHtmlText(fold.contradiction)} contradict` : ''} · approve = both on the calendar</span>`);
+    }
+    for (const slot of Array.isArray(display.sameSlotAsSaved) ? display.sameSlotAsSaved : []) {
+        if (!slot || !slot.title || refusedFolds.some((fold) => fold.title === slot.title && String(fold.startDate || '') === String(slot.startDate || ''))) continue;
+        badges.push(`<span class="badge warn">🔁 same slot as the saved “${escapeHtmlText(slot.title)}”${slot.bar ? ` at ${escapeHtmlText(slot.bar)}` : ''} — ${escapeHtmlText([slot.place, slot.hours].filter(Boolean).join(', '))}; ${slot.sameName ? 'the same name, proposed again as new' : 'a rename?'} · approve = both on the calendar</span>`);
+    }
     return badges.length > 0 ? `<div class="badges">${badges.join('')}</div>` : '';
 }
 
@@ -1336,7 +1347,13 @@ function renderReviewGoneCard(entry, ctx = {}) {
     const cityConfig = adapter && adapter.cities && p.city ? adapter.cities[p.city] : null;
     const calendarName = cityConfig && typeof cityConfig.calendar === 'string' ? cityConfig.calendar : '';
     const horizon = p.horizonDay ? reviewDateParts(`${p.horizonDay}T12:00:00Z`, 'UTC') : null;
-    const readLine = `${escapeHtmlText(p.source || p.host || 'the source')} read ${escapeHtmlText(p.host || p.site || '')} this run — ${Number(p.siteEvents) || 0} event${Number(p.siteEvents) === 1 ? '' : 's'}${horizon ? `, listings through ${escapeHtmlText(horizon.day)}` : ''} — and has not listed this one for <b>${Number(p.misses) || 0} run${Number(p.misses) === 1 ? '' : 's'}</b> in a row`;
+    // The streak counts runs that matched nothing to THIS saved record.
+    // For a gone or date-moved card that is "the site has not listed it";
+    // for an extra copy or a moved night the site DOES list it (the next
+    // line says so), and "not listed for 66 runs" above "the site does
+    // list it" was the card contradicting itself (BEEFMINCE: BOATMINCE,
+    // SUNDAY BEER BUST of Jan 17, deck of 2026-12-31).
+    const readLine = `${escapeHtmlText(p.source || p.host || 'the source')} read ${escapeHtmlText(p.host || p.site || '')} this run — ${Number(p.siteEvents) || 0} event${Number(p.siteEvents) === 1 ? '' : 's'}${horizon ? `, listings through ${escapeHtmlText(horizon.day)}` : ''} — and ${p.reason === 'duplicate' || p.reason === 'moved' ? 'the run has matched nothing to this saved copy' : 'has not listed this one'} for <b>${Number(p.misses) || 0} run${Number(p.misses) === 1 ? '' : 's'}</b> in a row`;
     const reasonLine = p.reason === 'duplicate' && p.duplicateOf
         ? `<div class="line">👯 The site does list it — and the run matched that to the saved “${escapeHtmlText(p.duplicateOf.title || '')}” (${escapeHtmlText(String(p.duplicateOf.uid || '').slice(0, 8))}…). This record (${escapeHtmlText(String(p.uid || '').slice(0, 8))}…) is the extra copy.</div>`
         : p.reason === 'moved'
