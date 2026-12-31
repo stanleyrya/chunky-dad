@@ -2446,6 +2446,43 @@ test('venue-POI adoption via the Photon rescue when Nominatim finds nothing', as
   assert.equal(event.addressSource, 'geo-poi');
 });
 
+test('the kind of place the map reports is kept beside the POI name it belongs to', async () => {
+  // Photon: a restaurant found by its name alone.
+  const normalizer = createOsmNormalizerFor(CITIES_WITH_BOSTON);
+  const httpAdapter = createSequencedStubAdapter([[], { features: [{
+    geometry: { coordinates: [-71.0648, 42.3499] },
+    properties: { name: 'Nosh Box', osm_key: 'amenity', osm_value: 'restaurant', housenumber: '1116', street: 'Folsom Street', city: 'Boston' }
+  }] }]);
+  const event = { title: 'Bears Night Out', bar: 'Nosh Box', city: 'boston' };
+  const captured = captureConsole(() => {});
+  try {
+    await normalizer.normalizeAsync(event, httpAdapter);
+  } finally {
+    captured.restore();
+  }
+  assert.equal(event._geoPoiName, 'Nosh Box');
+  assert.equal(event._geoPoiKind, 'restaurant');
+  assert.ok(captured.lines.includes('🏷️ MAP PLACE KIND: "Bears Night Out" — the map files "Nosh Box" as restaurant'), captured.lines.join(' | '));
+
+  // Nominatim: the class/type pair of the picked result.
+  const nominatim = createOsmNormalizer();
+  nominatim.delayForRateLimit = async () => {};
+  const nominatimEvent = { title: 'BEARRACUDA', address: '619 E Pine St, Seattle', bar: 'MASSIVE', barSource: 'uncorroborated' };
+  await withCapturedConsole(() => nominatim.normalizeAsync(nominatimEvent, createRoutedStubAdapter([['nominatim', [{ ...MASSIVE_POI_RESULT, class: 'leisure', type: 'bowling_alley' }]]])));
+  assert.equal(nominatimEvent._geoPoiKind, 'bowling alley');
+
+  // The tag pair as the map states it; nothing usable means no stamp.
+  assert.equal(nominatim.describeMapPlaceKind('amenity', 'community_centre'), 'community centre');
+  assert.equal(nominatim.describeMapPlaceKind('building', 'yes'), 'building');
+  assert.equal(nominatim.describeMapPlaceKind('', ''), '');
+  assert.equal(nominatim.describeMapPlaceKind(undefined, '<b>'), '');
+  const bare = createOsmNormalizer();
+  bare.delayForRateLimit = async () => {};
+  const bareEvent = { title: 'BEARRACUDA', address: '619 E Pine St, Seattle', bar: 'Massive', barSource: 'uncorroborated' };
+  await withCapturedConsole(() => bare.normalizeAsync(bareEvent, createRoutedStubAdapter([['nominatim', [PINE_STREET_ADDRESS_RESULT]]])));
+  assert.ok(!('_geoPoiKind' in bareEvent), 'no POI harvested → no kind');
+});
+
 test('fusion detection: a POI matching only a bar-name prefix flags, never corrects', async () => {
   const normalizer = createOsmNormalizerFor(CITIES_WITH_TORREMOLINOS);
   // Aqua Club, ~200 m from Torremolinos center — exact-grade nightclub.

@@ -13240,6 +13240,10 @@ Rules:
         // by searching the map for the bar's name alone, and how many are
         // already over.
         const weakByKey = new Map();
+        // Where each candidate's address came from (rank of the event that
+        // gave it — see rankVenueCandidateAddress). A side map, like the
+        // POI one: the candidate itself is written verbatim to the queue.
+        const addressRankByKey = new Map();
         for (const event of Array.isArray(events) ? events : []) {
             if (!this.isNewVenueCandidateEvent(event)) continue;
             const bar = event.bar.trim();
@@ -13291,12 +13295,24 @@ Rules:
                 // verbatim into results/venue-queue files.
                 poiByKey.set(key, {
                     _geoPoiName: typeof event._geoPoiName === 'string' ? event._geoPoiName : '',
-                    _geoPoiBarMatch: event._geoPoiBarMatch
+                    _geoPoiBarMatch: event._geoPoiBarMatch,
+                    _geoPoiKind: typeof event._geoPoiKind === 'string' ? event._geoPoiKind.trim() : ''
                 });
             }
             candidate.name = this.pickBetterCasedVenueName(candidate.name, bar);
-            if (this.isMoreCompleteVenueAddress(address, candidate.address)) {
+            // A STREET A PAGE PRINTED OUTRANKS THE MAP'S. "Most complete"
+            // alone let the map's answer to a name-only search ("Sven Bruns
+            // gate, Oslo", two segments) beat the street the organiser's
+            // page printed ("Holbergs gate 19", one). The address's own
+            // provenance is compared first; completeness only breaks a tie.
+            const addressRank = SharedCore.rankVenueCandidateAddress(event);
+            const heldRank = addressRankByKey.has(key) ? addressRankByKey.get(key) : -1;
+            if (address && (addressRank > heldRank || (addressRank === heldRank && this.isMoreCompleteVenueAddress(address, candidate.address)))) {
+                if (candidate.address && addressRank > heldRank && candidate.address !== address) {
+                    console.log(`📄 NEW VENUE ADDRESS: "${candidate.name}" (${cityKey}) states "${address}" (${SharedCore.describeVenueCandidateAddressRank(addressRank)}) over "${candidate.address}" (${SharedCore.describeVenueCandidateAddressRank(heldRank)})`);
+                }
                 candidate.address = address;
+                addressRankByKey.set(key, addressRank);
             }
             if (!candidate.signals.includes(barSource)) candidate.signals.push(barSource);
             const weak = weakByKey.get(key) || { events: 0, selfFound: 0, over: 0 };
@@ -13322,6 +13338,7 @@ Rules:
         // the event cards use. pinSource is 'geocoded-exact' by construction
         // (isNewVenueCandidateEvent requires it) and the barSource shown is
         // the first observed signal.
+        const backingByKey = this.collectNewVenueCandidateBacking(events, byKey, nowMs);
         for (const candidate of byKey.values()) {
             const poi = poiByKey.get(candidate.key) || {};
             candidate.evidence = this.buildEventEvidenceLines({
@@ -13345,6 +13362,19 @@ Rules:
             // nights already over. So the card says what it rests on, the
             // log counts it, and nothing is withheld.
             const weak = weakByKey.get(candidate.key);
+            // WHAT THE CARD RESTS ON, SAID FIRST (report only — nothing is
+            // withheld and nothing the approval writes changes). The deck
+            // shows six evidence lines, so the facts an owner judges by
+            // lead and the panel's generic lines follow.
+            const baseLines = candidate.evidence;
+            const selfFoundAll = Boolean(weak && weak.events > 0 && weak.selfFound === weak.events);
+            const facts = this.buildNewVenueCandidateFactLines(candidate, backingByKey.get(candidate.key), {
+                poi, selfFoundAll, addressRank: addressRankByKey.has(candidate.key) ? addressRankByKey.get(candidate.key) : -1
+            });
+            candidate.evidence = [...facts.lead];
+            if (facts.lead.length + facts.trail.length > 0) {
+                console.log(`🧾 NEW VENUE FACTS (report only): "${candidate.name}" (${candidate.city}) — ${[...facts.lead, ...facts.trail].join(' | ')}`);
+            }
             if (weak && weak.events > 0 && weak.selfFound === weak.events) {
                 candidate.evidence.push('⚠️ place found by searching the map for the name alone — that match is the lookup itself, not a second witness');
                 console.log(`🪞 NEW VENUE (report only): "${candidate.name}" (${candidate.city}) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration`);
@@ -13353,8 +13383,154 @@ Rules:
                 candidate.evidence.push('⚠️ named only by events that are already over');
                 console.log(`⌛ NEW VENUE (report only): "${candidate.name}" (${candidate.city}) is named only by events that are already over`);
             }
+            candidate.evidence.push(...facts.trail, ...baseLines);
         }
         return Array.from(byKey.values());
+    }
+
+    // Every night of the run that names a candidate's place — not only the
+    // ones that vouch for it. Counted per distinct night (title + start),
+    // under the candidate's key or under another spelling of the same name
+    // in the same city ("Club Cafe" for "Club Café", "Grand Resort & Spa"
+    // for "The Grand Resort and Spa").
+    collectNewVenueCandidateBacking(events, byKey, nowMs) {
+        const backing = new Map();
+        const looseToKey = new Map();
+        for (const candidate of byKey.values()) {
+            const loose = `${candidate.city}|${this.looseVenueNameKey(candidate.name)}`;
+            if (!looseToKey.has(loose)) looseToKey.set(loose, candidate.key);
+        }
+        for (const event of Array.isArray(events) ? events : []) {
+            if (!event || typeof event !== 'object') continue;
+            const bar = typeof event.bar === 'string' ? event.bar.trim() : '';
+            const cityKey = typeof event.city === 'string' ? event.city.trim().toLowerCase() : '';
+            if (!bar || !cityKey) continue;
+            const exactKey = `${cityKey}|${SharedCore.bareBarNameKey(bar, this.normalizeBarNameKey(bar))}`;
+            const key = byKey.has(exactKey) ? exactKey : looseToKey.get(`${cityKey}|${this.looseVenueNameKey(bar)}`);
+            if (!key) continue;
+            const candidate = byKey.get(key);
+            const entry = backing.get(key) || { nights: new Set(), upcoming: 0, over: 0, bearHow: new Map(), bearWords: new Set(), aggregatorOnly: true, spellings: new Map() };
+            backing.set(key, entry);
+            const startMs = this.toEpochMillis(event.startDate);
+            const night = `${String(event.title || '').trim().toLowerCase()}|${startMs === null ? '' : startMs}`;
+            if (entry.nights.has(night)) continue;
+            entry.nights.add(night);
+            const endMs = this.toEpochMillis(event.endDate);
+            const lastMs = endMs !== null ? endMs : startMs;
+            if (event._pastCreateWithheld || (lastMs !== null && lastMs < nowMs)) entry.over += 1; else entry.upcoming += 1;
+            const how = SharedCore.describeBearVerdictSource(event);
+            entry.bearHow.set(how, (entry.bearHow.get(how) || 0) + 1);
+            if (how === 'keyword' && Array.isArray(event._bearKeywords)) {
+                for (const word of event._bearKeywords) {
+                    if (typeof word === 'string' && word.trim()) entry.bearWords.add(word.trim().toLowerCase());
+                }
+            }
+            if (!this.isAggregatorRecord(event)) entry.aggregatorOnly = false;
+            // Another spelling, not another casing ("MASSIVE" is "Massive").
+            if (bar.toLowerCase() !== candidate.name.toLowerCase()) {
+                entry.spellings.set(bar, (entry.spellings.get(bar) || 0) + 1);
+            }
+        }
+        return backing;
+    }
+
+    // A venue name with its spelling set aside: accents folded, "the" and
+    // "and"/"&" dropped, punctuation and spacing gone.
+    looseVenueNameKey(name) {
+        return this.foldDiacritics(String(name || '')).toLowerCase()
+            .split(/[^a-z0-9]+/).filter(token => token && token !== 'the' && token !== 'and').join('');
+    }
+
+    // How one event came by its bear verdict, in a word or two.
+    static describeBearVerdictSource(event) {
+        if (!event || event.isBearEvent === false) return 'not judged bear';
+        const source = String(event.bearSource || '').trim();
+        if (!source) return 'none recorded';
+        if (source.toLowerCase().startsWith('tagged')) return 'tags only, no bear verdict';
+        return source.split(/[^A-Za-z-]/)[0] || source;
+    }
+
+    // The candidate's facts as short evidence lines. `lead` goes before the
+    // two weakness notes, `trail` after them. Pure.
+    buildNewVenueCandidateFactLines(candidate, backing, context = {}) {
+        const lead = [];
+        const trail = [];
+        if (backing && backing.nights.size > 0) {
+            const total = backing.nights.size;
+            const words = Array.from(backing.bearWords).slice(0, 3).map(word => `"${word}"`).join(', ');
+            const hows = Array.from(backing.bearHow.entries()).sort((a, b) => b[1] - a[1])
+                .map(([how, count]) => `${how === 'keyword' && words ? `keyword ${words}` : how}${backing.bearHow.size > 1 ? ` ×${count}` : ''}`);
+            lead.push(`📊 named by ${total} ${total === 1 ? 'night' : 'nights'} this run: ${backing.upcoming} upcoming, ${backing.over} over · bear verdict: ${hows.slice(0, 3).join('; ')}${backing.aggregatorOnly ? ' · aggregator rows only' : ''}`);
+        }
+        // WHERE THE ADDRESS CAME FROM. The Oslo cards showed the map's
+        // cross street ("Sven Bruns gate, Oslo") with nothing saying no
+        // page had printed it, and five cards showed a street with no
+        // number. Said on the card; the address itself is not changed.
+        const address = typeof candidate.address === 'string' ? candidate.address.trim() : '';
+        const rank = Number.isFinite(context.addressRank) ? context.addressRank : -1;
+        if (address && rank >= 0) {
+            const noNumber = !SharedCore.addressStatesStreetNumber(address);
+            if (rank >= 2) {
+                lead.push(`📄 address as a page printed it${noNumber ? ' — it names no street number' : ''}`);
+            } else if (rank === 1) {
+                lead.push(`⚠️ address not verified: the pin came from a name-only map search, not from this address${noNumber ? ' · no street number' : ''}`);
+            } else if (!context.selfFoundAll) {
+                lead.push(`⚠️ address is the map's own, from a name-only search — no page printed it${noNumber ? ' · no street number' : ''}`);
+            } else if (noNumber) {
+                // The name-only note below already says whose address it is.
+                lead.push('⚠️ the map\'s address has no street number');
+            }
+        }
+        const poi = context.poi || {};
+        const poiName = typeof poi._geoPoiName === 'string' ? poi._geoPoiName.trim() : '';
+        // WHAT THE MAP SAYS THE PLACE IS (_geoPoiKind, the normalizer's
+        // stamp). Whether a restaurant, a hotel or a hall belongs in the
+        // bars list is the owner's call: the card is labelled, never hidden.
+        const poiKind = typeof poi._geoPoiKind === 'string' ? poi._geoPoiKind.trim() : '';
+        if (poiKind && poiName && poi._geoPoiBarMatch === true) {
+            lead.push(`🏷️ the map files this place as: ${poiKind}`);
+        }
+        if (poiName && poi._geoPoiBarMatch === true) {
+            const tokens = (value) => this.foldDiacritics(String(value || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+            const own = tokens(candidate.name);
+            const map = tokens(poiName);
+            if (own.length > 0 && map.length > own.length && own.every(token => map.includes(token))) {
+                trail.push(`✏️ the map's name for this door is longer: "${poiName}" — "${candidate.name}" may be shorthand`);
+            }
+        }
+        if (backing && backing.spellings.size > 0) {
+            const others = Array.from(backing.spellings.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3)
+                .map(([name, count]) => `"${name}" (${count})`);
+            trail.push(`✏️ also written ${others.join(', ')} this run`);
+        }
+        return { lead, trail };
+    }
+
+    // Where a vouching event's address came from, as a rank: 2 a page
+    // printed it and the pin was placed from it; 1 an address is on the
+    // record but the pin came from a name-only map search; 0 the address is
+    // the map's own answer to that search; -1 no address.
+    static rankVenueCandidateAddress(event) {
+        const stamp = (value) => (typeof value === 'string' ? value.trim() : '');
+        if (!event || typeof event !== 'object' || !stamp(event.address)) return -1;
+        if (stamp(event.addressSource) === 'geo-poi') return 0;
+        if (event._geocodeQueryHadAddress === false) return 1;
+        return 2;
+    }
+
+    // Does an address state a street number? Postal codes (five or more
+    // digits, or four with a leading zero) are not one. Fails open: any
+    // other short number counts, so a card is never wrongly marked.
+    static addressStatesStreetNumber(address) {
+        const text = String(address || '').replace(/\b\d{5,}\b/g, ' ').replace(/\b0\d{3}\b/g, ' ');
+        return /(^|[\s,])\d{1,4}[a-z]?(?=$|[\s,\-–])/i.test(text);
+    }
+
+    static describeVenueCandidateAddressRank(rank) {
+        if (rank >= 2) return 'printed on a page';
+        if (rank === 1) return 'on a record pinned by a name-only map search';
+        if (rank === 0) return 'the map\'s own';
+        return 'none';
     }
 
     // Did the bar's place come from searching the map for the bar's NAME?
