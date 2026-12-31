@@ -38546,3 +38546,102 @@ test('parser merge: a stated street that is the door of a listed sibling branch 
   assert.equal(core.resolveSiblingDoorAddressConflict(stated.address, filled.address, { cityKey: 'nyc', records: { a: stated, b: { ...filled, addressSource: 'page' } } }), null);
   assert.equal(core.resolveSiblingDoorAddressConflict('1 Nowhere St, New York', filled.address, { cityKey: 'nyc', records: { a: { ...stated, address: '1 Nowhere St, New York' }, b: filled } }), null);
 });
+
+test('address: one door, two postcodes — the curated bar\'s own postcode stands; another town or an unknown bar decides nothing', () => {
+  // Run 20261231: the promoter's page and the curated bar said 97214, the
+  // ticket vendor's page 97213, and the pin rung crowned the vendor's.
+  const core = createSeattleCore({ seattle: [{ name: 'Nova', address: '722 East Burnside Street, Portland, Oregon, 97214' }] });
+  const context = { cityKey: 'seattle', barNames: ['NOVA'] };
+  const reason = "one door, two postcodes — the curated bar's own postcode stands (Nova)";
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', context), { winner: 'b', reason });
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97214', '722 E Burnside, Portland, OR 97213', context), { winner: 'a', reason });
+  // Neither postcode is the curated bar's: nothing decided here.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97215', context), null);
+  // More than the postcode differs (another town): still two addresses.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Gresham, OR 97030', '722 E Burnside, Portland, OR 97214', context), null);
+  // No curated bar on either record: as before.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', { cityKey: 'seattle', barNames: ['Elsewhere'] }), null);
+});
+
+// Run 20261231, a festival programme page: its cards print "Tuesday, January
+// 26 • Noon – 7 PM" and "Monday, January 25 • Noon – 6 PM"; the saved nights
+// said 11 AM and an end at 5 the next morning, and the arbiter kept both as
+// "more plausible".
+test('the page\'s own date line states the clock: a model-read record whose clock its card prints replaces the saved one by rule', async () => {
+  const core = w1210Core();
+  const priorities = { endDate: { merge: 'ai' }, startDate: { merge: 'ai' } };
+  const line = 'Tuesday, January 26 • Noon – 7 PM';
+  const saved = (overrides = {}) => buildSavedTysNight({ name: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), ...overrides });
+  const row = (overrides = {}) => buildTysNight({ title: 'SPLASH POOL PARTY', startDate: new Date('2027-01-26T17:00:00.000Z'), endDate: new Date('2027-01-27T00:00:00.000Z'), _extractionSource: 'ai', _fieldPriorities: priorities, _cardDateLineClock: { startMinutes: 720, endMinutes: 1140, line }, ...overrides });
+
+  const { result, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), row(), {}));
+  assert.equal(new Date(result.startDate).toISOString(), '2027-01-26T17:00:00.000Z', 'noon, as the card says');
+  assert.equal(new Date(result.endDate).toISOString(), '2027-01-27T00:00:00.000Z', '7 PM, as the card says');
+  assert.equal(logs.filter((entry) => /🕰️ MERGE: ".*" field=(startDate|endDate) takes the source's stated clock/.test(entry) && entry.includes(`the page's own date line ("${line}")`)).length, 2, logs.join('\n'));
+  assert.ok(!logs.some((entry) => /AI MERGE/.test(entry)), 'nothing was sent to arbitration');
+
+  const calendarSide = { title: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), timezone: 'America/New_York', city: 'nyc' };
+  const stands = (overrides = {}, field = 'startDate') => { const record = row(overrides); return core.sourceStatedClockStands(field, record, calendarSide, record); };
+  assert.match(stands(), /the page's own date line/);
+  assert.equal(stands({ _cardDateLineClock: undefined }), null, 'no card line: a model\'s read is an opinion, as before');
+  assert.equal(stands({ startDate: new Date('2027-01-26T18:00:00.000Z') }), null, 'the record no longer carries the clock the line states');
+  assert.equal(stands({ _parserConfig: W1210_THOTYSSEY }), null, 'an aggregator never changes a saved field');
+  assert.equal(stands({ _timezoneUnresolved: true }), null);
+  assert.equal(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }, 'endDate'), null, 'the line states no end');
+  assert.match(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }), /states this start/);
+  assert.equal(stands({ endDate: new Date('2027-01-27T01:00:00.000Z') }, 'endDate'), null, 'the record\'s end is not the one the line states');
+
+  // The stamp follows the start through a parser merge, and dies when the start came from elsewhere.
+  const quiet = await w1210Quiet(() => core.mergeParsedEvents(row({ _cardDateLineClock: undefined, description: 'a' }), row({ description: 'a' }), {}));
+  assert.deepEqual(quiet.result._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line });
+  assert.equal(core.getCardDateLineStatedClock('startDate', { ...row(), startDate: new Date('2027-01-26T19:00:00.000Z') }), null);
+});
+
+// Run 20261231, "Bear Cave" (Oslo): the aggregator's row ended at 3 am and
+// linked the party's own post, which the link budget never reached; the
+// organizer's listing on the same site, opened through other rows' links,
+// said "10:00 pm - 2:00 am" and its record was dropped as a sibling.
+test('crawl-out: a page that is read also answers a record pointing at another page of the same site; siblings nobody listed stay out', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const listing = 'https://club.example/en/events/';
+  const post = 'https://club.example/en/2026/11/bear-cave-8/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', ticketUrl: listing, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(2, 0, 3), timezone: 'UTC', bar: 'The Cellar', website: post, isBearEvent: true }
+    ] },
+    [listing]: { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', address: '1 Hall St, Springfield' },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(1, 0, 3), timezone: 'UTC', bar: 'The Cellar', address: '2 Cellar St, Springfield' },
+      { title: 'Bear Pub', startDate: at(19, 0, 5), endDate: at(23, 0, 5), timezone: 'UTC', bar: 'The Pub', address: '3 Pub St, Springfield' }
+    ] },
+    [post]: { events: [] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], maxAdditionalUrls: 1, ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const events = results.parserResults[0].events;
+  const ms = (value) => SharedCore.toEpochMillis(value);
+  const cave = events.find(event => event.title === 'Bear Cave');
+  assert.ok(cave, events.map(event => event.title).join(', '));
+  assert.equal(ms(cave.endDate), at(1, 0, 3).getTime(), 'the end the site\'s own listing states');
+  assert.equal(cave.address, '2 Cellar St, Springfield');
+  assert.equal(cave.website, post, 'the record keeps its own link');
+  assert.ok(!events.some(event => event.title === 'Bear Pub'), 'a sibling no record points at is never added');
+  assert.ok(logs.some(line => line.startsWith('🧭🏠 CRAWL-OUT SAME SITE: Bear Listing — 1 record(s)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.includes('🧭 CRAWL-OUT: "Bear Cave" ← ' + listing + ' (another page of the site its link points into)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+});
