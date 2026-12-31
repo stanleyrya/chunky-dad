@@ -2578,3 +2578,21 @@ test('series save: the exact file the deck hands over, read back as the publishe
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('low risk: a card in the slot of a saved event the run matched nothing to stays in the stack and names that event', () => {
+  const store = approvedFirstNight();
+  const slot = { uid: 'U1', identifier: 'cal:U1', title: 'FURBALL: OLD NAME', startDate: '2030-11-01T02:00:00.000Z', endDate: '2030-11-01T06:00:00.000Z', bar: 'Rockbar', place: 'the same place', hours: 'overlapping hours', sameName: false };
+  const refusal = { identifier: 'cal:U2', uid: 'U2', title: 'FURBALL', startDate: '2030-11-01T02:00:00.000Z', endDate: '2030-11-01T06:00:00.000Z', rung: 'place-exact-start', contradiction: 'destinations (a vs b)' };
+  const deck = deckOf(runPayload({ analyzedEvents: [
+    furballNight(21, { _sameSlotAsSaved: [slot], _refusedFolds: [refusal] }),
+    furballNight(28)
+  ] }), store);
+  const [taken, clean] = deck.cards;
+  assert.deepEqual(taken.display.sameSlotAsSaved, [{ title: 'FURBALL: OLD NAME', startDate: slot.startDate, endDate: slot.endDate, bar: 'Rockbar', place: 'the same place', hours: 'overlapping hours', sameName: false }]);
+  assert.deepEqual(taken.display.refusedFolds, [{ title: 'FURBALL', startDate: refusal.startDate, contradiction: 'destinations (a vs b)' }]);
+  assert.deepEqual(taken.shape.failed, ['slot-clash']);
+  assert.equal(taken.lowRisk, undefined);
+  assert.deepEqual(clean.display.sameSlotAsSaved, []);
+  assert.deepEqual(clean.display.refusedFolds, []);
+  assert.equal(clean.lowRisk, 'repeat');
+});

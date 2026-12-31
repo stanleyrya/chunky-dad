@@ -3191,3 +3191,21 @@ test('series save: the deck page carries the waiting list, the mode and a card t
   const enforcedHtml = renderReviewPage(enforcedDeck, { runs: [], scriptName: 'display-saved-run', ctx: { ...buildReviewCtx(), seriesSaveMode: enforcedDeck.seriesSave.mode } });
   assert.ok(enforcedHtml.includes('recurring — the phone writes it once approved') && enforcedHtml.includes('"seriesSaveMode":"enforce"'));
 });
+
+test('renderReviewCard (new event): names the saved event it would stand beside — a refused fold, a taken slot', () => {
+  const ctx = buildReviewCtx();
+  const card = (display) => renderReviewCard({ kind: 'new', key: 'k', proposal: {
+    title: 'SPECIAL EVENT', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', timezone: 'America/Mexico_City',
+    bar: 'CC Slaughters', city: 'pv', source: 'ai-web', changes: {}
+  }, display: { parserName: 'BeefDip', pageHost: 'beefdip.com', ...display } }, ctx);
+  const slot = { title: 'CARNAVAL NIGHT: <MARDI GRAS>', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', bar: 'CC Slaughters', place: 'the same place', hours: 'the identical start and end', sameName: false };
+  const renamed = card({ sameSlotAsSaved: [slot] });
+  assert.ok(renamed.includes('🔁 same slot as the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” at CC Slaughters — the same place, the identical start and end; a rename? · approve = both on the calendar'), renamed.match(/🔁[^<]*/));
+  const again = card({ sameSlotAsSaved: [{ ...slot, title: 'Special Event', sameName: true }] });
+  assert.ok(again.includes('the same name, proposed again as new · approve = both on the calendar'));
+  // A refused fold names the same saved event: one badge, the refusal.
+  const refused = card({ sameSlotAsSaved: [slot], refusedFolds: [{ title: slot.title, startDate: slot.startDate, contradiction: 'destinations (a vs b)' }] });
+  assert.ok(refused.includes('🛑 not folded into the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” — their destinations (a vs b) contradict · approve = both on the calendar'));
+  assert.ok(!refused.includes('🔁 same slot as the saved'));
+  assert.ok(!card({}).includes('same slot as the saved') && !card({}).includes('not folded into the saved'));
+});

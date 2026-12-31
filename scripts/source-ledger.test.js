@@ -1176,3 +1176,93 @@ test('buildGoneFromSourceCandidates: a row that states no bar and no address is 
   assert.equal(moved.candidates[0].reason, 'moved');
 
 });
+
+test('buildGoneFromSourceCandidates: a NEW reading in the slot of a saved event the run matched nothing to says so on its card (BeefDip, run 20261231)', () => {
+  const { EventSchema } = require('./event-schema');
+  const core = new SharedCore({ pv: { timezone: 'America/Mexico_City', patterns: ['puerto vallarta'] } }, { eventSchema: EventSchema });
+  const row = (title, start, end, bar, extra = {}) => ({ title, startDate: start, endDate: end, bar, city: 'pv', timezone: 'America/Mexico_City', website: 'https://beefdip.com/', isBearEvent: true, ...extra });
+  const rows = [
+    row('SPECIAL EVENT', '2027-01-29T04:00:00.000Z', '2027-01-29T11:00:00.000Z', 'CC Slaughters'),
+    row('DINNER SHOW @ THE TRYST', '2027-01-26T01:00:00.000Z', '2027-01-26T03:00:00.000Z', 'The Tryst Hotel Restaurant'),
+    row('WELCOME T-DANCE', '2027-01-24T21:00:00.000Z', '2027-01-25T06:00:00.000Z', 'Blue Chairs Rooftop'),
+    // Controls: another hour at the same bar; the same two opening words
+    // but other hours; a row the run matched to its saved event; a whole day.
+    row('BLACK BALL', '2027-01-31T04:00:00.000Z', '2027-01-31T07:00:00.000Z', 'CC Slaughters'),
+    row('ROOFTOP BINGO', '2027-01-27T03:00:00.000Z', '2027-01-27T05:00:00.000Z', 'Blue Chairs Rooftop'),
+    row('WHITE PARTY', '2027-01-28T04:00:00.000Z', '2027-01-28T11:00:00.000Z', 'CC Slaughters'),
+    row('BEEFDIP DAY SIX', '2027-01-30T06:00:00.000Z', '2027-01-31T05:59:59.000Z', 'CC Slaughters')
+  ];
+  const parserResults = [{
+    name: 'BeefDip', totalEvents: rows.length, config: { name: 'BeefDip', urls: ['https://beefdip.com/planned-events/'] },
+    urlClassifications: { 'https://beefdip.com/planned-events/': 'multi-event-page' },
+    events: rows
+  }];
+  const saved = (uid, title, start, end, bar) => ({
+    identifier: `cal:${uid}`, title, startDate: new Date(start), endDate: new Date(end), location: '',
+    notes: `bar: ${bar}\nwebsite: https://beefdip.com`, url: '', isAllDay: false
+  });
+  const savedByCity = { pv: { events: [
+    saved('CARNAVAL', 'CARNAVAL NIGHT: MARDI GRAS', '2027-01-29T04:00:00.000Z', '2027-01-29T11:00:00.000Z', 'CC Slaughters'),
+    saved('DINNER', 'DINNER UNDER THE STARS', '2027-01-25T18:00:00.000Z', '2027-01-26T03:00:00.000Z', 'The Tryst Hotel Restaurant'),
+    saved('WELCOME', 'WELCOME PARTY', '2027-01-24T21:00:00.000Z', '2027-01-25T06:00:00.000Z', 'Blue Chairs Resort'),
+    saved('EARLY', 'SUNSET DRINKS', '2027-01-30T23:00:00.000Z', '2027-01-31T02:00:00.000Z', 'CC Slaughters'),
+    saved('BEARAOKE', 'BEARAOKE', '2027-01-27T03:00:00.000Z', '2027-01-27T06:00:00.000Z', 'Blue Chairs Resort'),
+    saved('WHITE', 'WHITE PARTY', '2027-01-28T04:00:00.000Z', '2027-01-28T11:00:00.000Z', 'CC Slaughters'),
+    saved('GEAR', 'GEAR NIGHT', '2027-01-30T04:00:00.000Z', '2027-01-30T10:00:00.000Z', 'CC Slaughters')
+  ] } };
+  const asNew = (index, extra = {}) => ({ ...rows[index], _action: 'new', _evidenceLines: ['provenance: bear=ai'], ...extra });
+  const analyzedEvents = [
+    asNew(0),
+    // The card's title is a trim of the row's.
+    asNew(1, { title: 'DINNER SHOW' }),
+    asNew(2),
+    asNew(3),
+    asNew(4),
+    { ...rows[5], _action: 'merge', _existingEvent: { identifier: 'cal:WHITE', title: 'WHITE PARTY' } },
+    asNew(6)
+  ];
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let gone;
+  try {
+    gone = core.buildGoneFromSourceCandidates({ parserResults, analyzedEvents }, savedByCity, { now: new Date('2026-12-31T22:00:00Z') });
+  } finally {
+    console.log = original;
+  }
+  assert.deepEqual(gone.sameSlots.map((slot) => [slot.listed, slot.title, slot.place, slot.hours]), [
+    ['SPECIAL EVENT', 'CARNAVAL NIGHT: MARDI GRAS', 'the same place', 'the identical start and end'],
+    ['DINNER SHOW @ THE TRYST', 'DINNER UNDER THE STARS', 'the same place', 'overlapping hours'],
+    ['WELCOME T-DANCE', 'WELCOME PARTY', 'places that both open "blue chairs"', 'the identical start and end']
+  ]);
+  assert.equal(gone.summary.sameSlots, 3);
+  const [special, dinner, welcome, blackBall, bingo, white, daySix] = analyzedEvents;
+  assert.deepEqual(special._sameSlotAsSaved.map((slot) => [slot.uid, slot.title, slot.sameName]), [['CARNAVAL', 'CARNAVAL NIGHT: MARDI GRAS', false]]);
+  assert.ok(special._evidenceLines[0].startsWith('⚠️ same slot as the saved "CARNAVAL NIGHT: MARDI GRAS" (2027-01-29T04:00:00.000Z → 2027-01-29T11:00:00.000Z, CC Slaughters) — the same place, the identical start and end, and the run matched nothing from beefdip.com to that saved event: a possible rename.'), special._evidenceLines[0]);
+  assert.equal(special._evidenceLines[1], 'provenance: bear=ai');
+  assert.equal(dinner._sameSlotAsSaved[0].title, 'DINNER UNDER THE STARS');
+  assert.equal(welcome._sameSlotAsSaved[0].title, 'WELCOME PARTY');
+  // Another hour, other hours behind a shared prefix, a matched saved
+  // event and a whole-day row say nothing.
+  for (const quiet of [blackBall, bingo, white, daySix]) {
+    assert.equal(quiet._sameSlotAsSaved, undefined, quiet.title);
+  }
+  const said = lines.filter((line) => line.startsWith('🔁 SAME SLOT: '));
+  assert.equal(said.length, 3, JSON.stringify(said));
+  assert.ok(said[1].startsWith('🔁 SAME SLOT: "DINNER SHOW" (pv, 2027-01-25, new) sits in the slot of the saved "DINNER UNDER THE STARS" at The Tryst Hotel Restaurant — the same place, overlapping hours, both from beefdip.com') && said[1].endsWith('nothing folded, nothing removed'), said[1]);
+  // Nothing about the removal cards changes: no card is made or withheld by the note.
+  assert.deepEqual(gone.candidates, []);
+  assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_sameSlotAsSaved'));
+
+  // A refused fold already names the saved event first on the card: the
+  // stamp is kept, no second line is added.
+  const refusedCard = asNew(0, { _refusedFolds: [{ identifier: 'cal:CARNAVAL', uid: 'CARNAVAL', title: 'CARNAVAL NIGHT: MARDI GRAS', rung: 'place-exact-start', contradiction: 'destinations (a vs b)' }], _evidenceLines: ['⚠️ not folded into the saved "CARNAVAL NIGHT: MARDI GRAS"'] });
+  console.log = () => {};
+  try {
+    core.buildGoneFromSourceCandidates({ parserResults, analyzedEvents: [refusedCard] }, savedByCity, { now: new Date('2026-12-31T22:00:00Z') });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(refusedCard._sameSlotAsSaved.length, 1);
+  assert.deepEqual(refusedCard._evidenceLines, ['⚠️ not folded into the saved "CARNAVAL NIGHT: MARDI GRAS"']);
+});

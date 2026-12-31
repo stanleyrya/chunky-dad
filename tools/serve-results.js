@@ -917,6 +917,17 @@ function renderReviewBadges(display = {}) {
     if (Array.isArray(display.slotWins) && display.slotWins.length > 0) badges.push(`<span class="badge">🪑 takes the slot from ${escapeHtmlText(display.slotWins.join(', '))} — that night is withheld</span>`);
     if (display.slotTakeover && display.slotTakeover.from) badges.push(`<span class="badge">🪑 takes the slot of the saved ${escapeHtmlText(display.slotTakeover.fromCadence || '')} night “${escapeHtmlText(display.slotTakeover.from)}”</span>`);
     if (Array.isArray(display.venueOverlaps) && display.venueOverlaps.length > 0) badges.push(`<span class="badge warn">⚔️ overlaps ${escapeHtmlText(display.venueOverlaps.join(', '))}</span>`);
+    // A saved event this card would stand beside: the one it was refused
+    // the fold into, or the one whose slot it sits in. Skipped for a slot
+    // the refused fold already names.
+    const refusedFolds = Array.isArray(display.refusedFolds) ? display.refusedFolds.filter((fold) => fold && fold.title) : [];
+    for (const fold of refusedFolds) {
+        badges.push(`<span class="badge warn">🛑 not folded into the saved “${escapeHtmlText(fold.title)}”${fold.contradiction ? ` — their ${escapeHtmlText(fold.contradiction)} contradict` : ''} · approve = both on the calendar</span>`);
+    }
+    for (const slot of Array.isArray(display.sameSlotAsSaved) ? display.sameSlotAsSaved : []) {
+        if (!slot || !slot.title || refusedFolds.some((fold) => fold.title === slot.title && String(fold.startDate || '') === String(slot.startDate || ''))) continue;
+        badges.push(`<span class="badge warn">🔁 same slot as the saved “${escapeHtmlText(slot.title)}”${slot.bar ? ` at ${escapeHtmlText(slot.bar)}` : ''} — ${escapeHtmlText([slot.place, slot.hours].filter(Boolean).join(', '))}; ${slot.sameName ? 'the same name, proposed again as new' : 'a rename?'} · approve = both on the calendar</span>`);
+    }
     return badges.length > 0 ? `<div class="badges">${badges.join('')}</div>` : '';
 }
 
