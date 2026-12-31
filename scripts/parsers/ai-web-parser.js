@@ -34753,9 +34753,13 @@ TEXT:
             }
             if (!chosen) continue;
             const day = event.startDate;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(
                 day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), chosen.clock.hour, chosen.clock.minute));
-            if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
+            if (dayEdgeEnd) {
+                event.endDate = null;
+                console.log(`🕒 DAY EDGE: "${event.title}" — its 23:59 end was the edge of the all-day row, not a stated end; with a clock read from ${chosen.source.label}, no end kept`);
+            } else if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
                 event.endDate = new Date(event.startDate);
             }
             if (chosen.source.kind === 'title') event._startTimeFromTitle = true;
@@ -34764,6 +34768,24 @@ TEXT:
             console.log(`🕒 ${chosen.source.kind === 'title' ? 'TITLE' : 'CAPTION'} CLOCK: "${event.title}" listed with no time — ${chosen.source.label} states ${chosen.clock.raw}; start set to ${String(chosen.clock.hour).padStart(2, '0')}:${String(chosen.clock.minute).padStart(2, '0')} wall clock`);
         }
         return adopted;
+    }
+
+    // THE EDGE OF AN ALL-DAY ROW IS NOT AN END. A feed row flagged all-day
+    // is shaped midnight → 23:59:59 of its day. When the party's own
+    // poster, title or caption then gives the night its clock ("9PM -
+    // CLOSE": The Bear Calendar's CUM 2 DADDY, deck audit 2026-12-31) the
+    // start moves to 21:00 and the row's 23:59:59 stayed behind as the end
+    // — a 2 h 59 min party that nobody stated. On the start's own day that
+    // end is the day's edge: with a clock adopted and no end read, there
+    // is no end (the one end contract). A later day's edge is a span of
+    // days and is kept.
+    isAllDayEdgeEnd(endDate, dayStart) {
+        if (!(endDate instanceof Date) || Number.isNaN(endDate.getTime())) return false;
+        if (!(dayStart instanceof Date) || Number.isNaN(dayStart.getTime())) return false;
+        return endDate.getUTCHours() === 23 && endDate.getUTCMinutes() === 59
+            && endDate.getUTCFullYear() === dayStart.getUTCFullYear()
+            && endDate.getUTCMonth() === dayStart.getUTCMonth()
+            && endDate.getUTCDate() === dayStart.getUTCDate();
     }
 
     adoptFlyerClockForPlaceholderTimes(events) {
@@ -34786,15 +34808,18 @@ TEXT:
             const anyDatePattern = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?!\d)|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i;
             const namesThisDate = datePattern.test(text);
             if (!namesThisDate && anyDatePattern.test(text)) continue;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.start.hour, clock.start.minute));
             if (clock.end) {
                 let endDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.end.hour, clock.end.minute));
                 if (endDate.getTime() <= event.startDate.getTime()) endDate = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
                 event.endDate = endDate;
+            } else if (dayEdgeEnd) {
+                event.endDate = null;
             }
             event._startTimeFromFlyer = true;
             adopted++;
-            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock`);
+            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock${!clock.end && dayEdgeEnd ? '; its 23:59 end was the edge of the all-day row, not a stated end — no end kept' : ''}`);
         }
         return adopted;
     }

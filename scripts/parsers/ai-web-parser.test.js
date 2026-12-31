@@ -14623,6 +14623,35 @@ test('a listing with no time adopts the single clock its own poster states — f
   assert.equal(timed.startDate.toISOString(), '2026-09-14T21:00:00.000Z', 'a timed event is untouched');
 });
 
+// Deck audit 2026-12-31, The Bear Calendar's "CUM 2 DADDY": an all-day row
+// (midnight → 23:59:59) whose poster says "9PM - CLOSE" was carded 9:00 PM –
+// 11:59 PM: the row's edge left behind as an end nobody stated.
+test('w7 time: a clock adopted on an all-day row drops the day-edge end; a later day\'s edge and a stated end stay', () => {
+  const parser = createParser();
+  const day = (d, h = 0, m = 0, sec = 0) => new Date(Date.UTC(2027, 3, d, h, m, sec));
+  parser.recordOcrImageTextEvidence('https://v.example/daddy.jpg', { text: 'CUM 2 DADDY\nDADDY ISSUES\nAPRIL 19TH\nSEATTLE EAGLE // 9PM - CLOSE' });
+  parser.recordOcrImageTextEvidence('https://v.example/range.jpg', { text: 'TEA DANCE APRIL 19TH 4pm - 8pm' });
+  const allDay = { title: 'CUM 2 DADDY', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const weekend = { title: 'CUM 2 DADDY WEEKEND', startDate: day(19), endDate: day(21, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const ranged = { title: 'TEA DANCE', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/range.jpg', _timezoneUnresolved: true };
+  const titled = { title: 'Bear Night 10PM', startDate: day(19), endDate: day(19, 23, 59, 59), _timezoneUnresolved: true };
+  const logs = [];
+  const originalLog = console.log; console.log = (...args) => { logs.push(args.join(' ')); };
+  try {
+    parser.adoptFlyerClockForPlaceholderTimes([allDay, weekend, ranged]);
+    parser.adoptTitleStatedClockForPlaceholderTimes([titled]);
+  } finally { console.log = originalLog; }
+  assert.equal(allDay.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(allDay.endDate, null, 'no end stated is no end');
+  assert.ok(logs.some(line => line.startsWith('🕒 FLYER CLOCK: "CUM 2 DADDY"') && line.includes('no end kept')));
+  assert.equal(weekend.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(weekend.endDate.toISOString(), '2027-04-21T23:59:59.000Z', 'a span of days keeps its last day');
+  assert.equal(ranged.endDate.toISOString(), '2027-04-19T20:00:00.000Z', 'the poster\'s own end');
+  assert.equal(titled.startDate.toISOString(), '2027-04-19T22:00:00.000Z');
+  assert.equal(titled.endDate, null);
+  assert.ok(logs.some(line => line.startsWith('🕒 DAY EDGE:')));
+});
+
 test('MEC grid reader: the page\'s own month plus the replayed feeds, de-duplicated per page+day; only on a MEC page', () => {
   const parser = createParser();
   const page = `${MEC_MONTH_GRID_PAGE_HTML}${MEC_CELLS_GRID}`;
