@@ -13462,6 +13462,25 @@ Rules:
                 .map(([how, count]) => `${how === 'keyword' && words ? `keyword ${words}` : how}${backing.bearHow.size > 1 ? ` ×${count}` : ''}`);
             lead.push(`📊 named by ${total} ${total === 1 ? 'night' : 'nights'} this run: ${backing.upcoming} upcoming, ${backing.over} over · bear verdict: ${hows.slice(0, 3).join('; ')}${backing.aggregatorOnly ? ' · aggregator rows only' : ''}`);
         }
+        // WHERE THE ADDRESS CAME FROM. The Oslo cards showed the map's
+        // cross street ("Sven Bruns gate, Oslo") with nothing saying no
+        // page had printed it, and five cards showed a street with no
+        // number. Said on the card; the address itself is not changed.
+        const address = typeof candidate.address === 'string' ? candidate.address.trim() : '';
+        const rank = Number.isFinite(context.addressRank) ? context.addressRank : -1;
+        if (address && rank >= 0) {
+            const noNumber = !SharedCore.addressStatesStreetNumber(address);
+            if (rank >= 2) {
+                lead.push(`📄 address as a page printed it${noNumber ? ' — it names no street number' : ''}`);
+            } else if (rank === 1) {
+                lead.push(`⚠️ address not verified: the pin came from a name-only map search, not from this address${noNumber ? ' · no street number' : ''}`);
+            } else if (!context.selfFoundAll) {
+                lead.push(`⚠️ address is the map's own, from a name-only search — no page printed it${noNumber ? ' · no street number' : ''}`);
+            } else if (noNumber) {
+                // The name-only note below already says whose address it is.
+                lead.push('⚠️ the map\'s address has no street number');
+            }
+        }
         const poi = context.poi || {};
         const poiName = typeof poi._geoPoiName === 'string' ? poi._geoPoiName.trim() : '';
         if (poiName && poi._geoPoiBarMatch === true) {
@@ -13490,6 +13509,14 @@ Rules:
         if (stamp(event.addressSource) === 'geo-poi') return 0;
         if (event._geocodeQueryHadAddress === false) return 1;
         return 2;
+    }
+
+    // Does an address state a street number? Postal codes (five or more
+    // digits, or four with a leading zero) are not one. Fails open: any
+    // other short number counts, so a card is never wrongly marked.
+    static addressStatesStreetNumber(address) {
+        const text = String(address || '').replace(/\b\d{5,}\b/g, ' ').replace(/\b0\d{3}\b/g, ' ');
+        return /(^|[\s,])\d{1,4}[a-z]?(?=$|[\s,\-–])/i.test(text);
     }
 
     static describeVenueCandidateAddressRank(rank) {

@@ -36731,6 +36731,32 @@ test('new venue candidates: a street a page printed outranks the map\'s answer t
   assert.equal(SharedCore.rankVenueCandidateAddress({ address: '' }), -1);
 });
 
+test('new venue candidates: the card says where its address came from and when it has no street number', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  const address = (candidates) => candidates[0].evidence.filter(line => line.includes('address'));
+  let merged, mapNoNumber, mapNumbered, printed;
+  try {
+    // The Oslo shape: the record says "page" but its pin came from the name.
+    merged = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Ophelia Bar', address: 'Sven Bruns gate, Oslo', addressSource: 'page', _geoPoiName: 'Ophelia' })]);
+    mapNoNumber = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'SLM Oslo', address: 'Nedre Slottsgate, Oslo', _geoPoiName: 'SLM Oslo' })]);
+    mapNumbered = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge' })]);
+    printed = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge', address: '317 E Houston St, New York, NY 10002', addressSource: 'page', barSource: 'page-adjacent', _geocodeQueryHadAddress: true })]);
+  } finally { restore(); }
+  assert.deepEqual(address(merged), ['⚠️ address not verified: the pin came from a name-only map search, not from this address · no street number']);
+  assert.equal(merged[0].address, 'Sven Bruns gate, Oslo', 'the address itself is not touched');
+  assert.deepEqual(address(mapNoNumber), ['⚠️ the map\'s address has no street number']);
+  assert.deepEqual(address(mapNumbered), [], 'the name-only note already says whose address it is');
+  assert.deepEqual(address(printed), ['📄 address as a page printed it', 'provenance: bar=page-adjacent, pin=geocoded-exact'].filter(line => line.includes('address')));
+  assert.equal(SharedCore.addressStatesStreetNumber('Bi Nuu, 10997 Berlin, BE'), false, 'a postal code is not a street number');
+  assert.equal(SharedCore.addressStatesStreetNumber('Torggata 16, 0181 Oslo, Norge'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('0181 Oslo'), false);
+  assert.equal(SharedCore.addressStatesStreetNumber('3-6 Kleiststraße, Berlin'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('Osterhaus’ gate 3D, Oslo'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('North Birch Road, Fort Lauderdale, Florida'), false);
+});
+
 test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
   const core = createCityNameCore();
   const context = { cityKey: 'nyc' };
