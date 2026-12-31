@@ -2602,6 +2602,36 @@ class SharedCore {
             return null;
         };
         const ownerKept = (record) => this.isManualBearSource(record.bearSource);
+        // THE PAGE THE JUDGED ROW'S OWN LINK OPENS. A listing row and the
+        // page its link opens are one listing, whatever each calls it:
+        // Atlanta Eagle's row "First Friday Express Lane" (his not-bear of
+        // 2026-10-01) links to /event/first-friday-express-lane/, and the
+        // crawl read that page as "First Friday" an hour later — no rung
+        // folds the pair (other clock, a shorter name), the store's title
+        // key misses the shorter name, and the page's copy was proposed as
+        // a monthly series (run 20261231). The store keeps no link, so the
+        // verdict follows the link here, inside the run: a kept record
+        // read FROM the page a judged row names as its own (website, url
+        // or ticket link — a bare root is no page), on the row's local
+        // day, with no hard fact against it. Fail closed on a hub: the
+        // page must have given the run this one record, and no other row
+        // may name it as its own.
+        const pageKeyOf = (value) => (typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? this.normalizeTicketUrlForIdentity(value.trim()) : '');
+        const ownLinkKeys = (record) => [record.website, record.url, record.ticketUrl].map(pageKeyOf).filter(Boolean);
+        const readFromRowsOwnPage = (judged, copy) => {
+            const page = pageKeyOf(copy._sourcePageUrl);
+            if (!page || !ownLinkKeys(judged).includes(page)) return '';
+            if (pageKeyOf(judged._sourcePageUrl) === page) return '';
+            if (!this.areIdentityDatesOnSameLocalDay(this.buildIdentityComparisonShape(judged), this.buildIdentityComparisonShape(copy))) return '';
+            if (kept.filter(record => record && typeof record === 'object' && pageKeyOf(record._sourcePageUrl) === page).length !== 1) return '';
+            const fold = (value) => this.normalizeIdentityText(String(value || ''));
+            const naming = new Set();
+            for (const record of kept) if (record && typeof record === 'object' && record !== copy && ownLinkKeys(record).includes(page)) naming.add(fold(record.title));
+            for (const entry of droppedEntries) if (entry && entry.event && typeof entry.event === 'object' && ownLinkKeys(entry.event).includes(page)) naming.add(fold(entry.event.title));
+            if (naming.size !== 1) return '';
+            if (this.getIdentityContradiction(judged, copy, { requireCloseStartTimes: false, softBarNames: true })) return '';
+            return page;
+        };
 
         // Not bear / maybe: every kept copy of the judged night leaves the plan.
         for (const dropped of droppedEntries) {
@@ -2612,7 +2642,11 @@ class SharedCore {
             for (let index = kept.length - 1; index >= 0; index--) {
                 const candidate = kept[index];
                 if (!candidate || typeof candidate !== 'object' || !near(droppedStart, startOf(candidate))) continue;
-                const same = sameNight(droppedEvent, candidate);
+                let same = sameNight(droppedEvent, candidate);
+                if (!same) {
+                    const page = readFromRowsOwnPage(droppedEvent, candidate);
+                    if (page) same = { signal: 'row-link-page', fact: `read from ${page}, the page the judged row's own link opens` };
+                }
                 if (!same) continue;
                 const { signal, fact } = same;
                 const from = sourceOf(droppedEvent);
