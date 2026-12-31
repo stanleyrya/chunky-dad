@@ -509,6 +509,66 @@ test('buildSourceLedger: the gone-from-source streak state rides in source-upcom
   assert.deepEqual(Object.keys(checked.upcoming.gone.la), ['uid-2']);
 });
 
+test('buildGoneFromSourceCandidates: a saved record this run was refused the fold into, by a reading with no other saved copy, gets no removal card — held away is not gone', () => {
+  const { EventSchema } = require('./event-schema');
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] } }, { eventSchema: EventSchema });
+  const site = (title, day, extra = {}) => ({ title, startDate: `${day}T05:00:00.000Z`, bar: 'Eagle LA', city: 'la', timezone: 'America/Los_Angeles', website: `https://eaglela.com/events/${title.toLowerCase().replace(/\s+/g, '-')}/`, isBearEvent: true, ...extra });
+  const parserResults = [{
+    name: 'Eagle LA', totalEvents: 3, config: { name: 'Eagle LA', urls: ['https://eaglela.com/events/'] },
+    urlClassifications: { 'https://eaglela.com/events/': 'multi-event-page' },
+    events: [site('BLUF LA', '2026-10-24'), site('Underwear Night Party', '2026-10-25', { bar: 'Precinct DTLA' }), site('Bear Night', '2026-11-20')]
+  }];
+  const saved = (uid, title, day) => ({
+    identifier: `cal:${uid}`, title, startDate: new Date(`${day}T05:00:00.000Z`), endDate: new Date(`${day}T09:00:00.000Z`), location: '34.0, -118.0',
+    notes: `bar: Eagle LA\naddress: 4219 Santa Monica Blvd\nwebsite: https://eaglela.com/events/${title.toLowerCase().replace(/\s+/g, '-')}/`, url: '', isAllDay: false
+  });
+  const savedByCity = { la: { events: [saved('A', 'BLUF LA', '2026-10-24'), saved('B', 'Underwear Night', '2026-10-25')] } };
+  const matchedA = { ...site('BLUF LA', '2026-10-24'), _action: 'merge', _existingEvent: { identifier: 'cal:A', title: 'BLUF LA' } };
+  const refusal = { identifier: 'cal:B', uid: 'B', title: 'Underwear Night', startDate: '2026-10-25T05:00:00.000Z', endDate: '2026-10-25T09:00:00.000Z', rung: 'the stored key "underwear-night|2026-10-25|eagle la"', contradiction: 'stated days' };
+  const reading = (action, extra = {}) => ({ ...site('Underwear Night Party', '2026-10-25', { bar: 'Precinct DTLA' }), _action: action, _refusedFolds: [refusal], ...extra });
+  const previous = (results) => ({ hosts: {}, gone: core.buildGoneFromSourceCandidates(results, savedByCity, { now: new Date('2026-10-06T12:00:00Z') }).state });
+  const now = new Date('2026-10-07T12:00:00Z');
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let plain; let held; let housed; let seen;
+  try {
+    // No refusal: the second miss is the "moved" card, as before.
+    const plainRun = { parserResults, analyzedEvents: [matchedA] };
+    plain = core.buildGoneFromSourceCandidates(plainRun, savedByCity, { now, previousUpcoming: previous(plainRun) });
+    // The reading was refused the fold into B and left as NEW: B is the
+    // only saved copy of what the site lists — no card.
+    const heldRun = { parserResults, analyzedEvents: [matchedA, reading('new')] };
+    held = core.buildGoneFromSourceCandidates(heldRun, savedByCity, { now, previousUpcoming: previous(heldRun) });
+    // The reading folded into ANOTHER saved record: it has its home, and B
+    // is judged as before.
+    const housedRun = { parserResults, analyzedEvents: [matchedA, reading('merge', { _existingEvent: { identifier: 'cal:B9', title: 'Underwear Night Party' } })] };
+    housed = core.buildGoneFromSourceCandidates(housedRun, savedByCity, { now, previousUpcoming: previous(housedRun) });
+    // Another reading of this run DID fold into B: it is seen, not refused.
+    const seenRun = { parserResults, analyzedEvents: [matchedA, reading('new'), { ...site('Underwear Night', '2026-10-25'), _action: 'merge', _existingEvent: { identifier: 'cal:B', title: 'Underwear Night' } }] };
+    seen = core.buildGoneFromSourceCandidates(seenRun, savedByCity, { now, previousUpcoming: previous(seenRun) });
+  } finally {
+    console.log = original;
+  }
+  assert.deepEqual(plain.candidates.map((card) => `${card.key}:${card.reason}`), ['gone|la|B:moved']);
+  assert.deepEqual(plain.refused, []);
+  assert.equal(plain.summary.foldRefused, undefined);
+
+  assert.deepEqual(held.candidates, []);
+  assert.equal(held.summary.foldRefused, 1);
+  assert.deepEqual(held.refused, [{ uid: 'B', by: 'Underwear Night Party', action: 'new', rung: refusal.rung, contradiction: 'stated days' }]);
+  assert.deepEqual(held.held.filter((entry) => entry.reason === 'fold-refused').map((entry) => [entry.uid, entry.detail]),
+    [['B', 'this run read "Underwear Night Party" and was refused the fold into it (their stated days contradict)']]);
+  assert.equal(lines.filter((line) => line.startsWith('🛑🕳️ GONE WITHHELD: saved "Underwear Night" (la, 2026-10-24) was due a "moved" removal card, but this run read "Underwear Night Party" and was refused the fold into it (their stated days contradict)')).length, 1, JSON.stringify(lines.filter((line) => line.includes('WITHHELD'))));
+
+  assert.deepEqual(housed.candidates.map((card) => `${card.key}:${card.reason}`), ['gone|la|B:moved']);
+  assert.deepEqual(housed.refused, [], 'a reading with a saved home of its own withholds nothing');
+
+  assert.deepEqual(seen.candidates, []);
+  assert.deepEqual(seen.refused, [], 'matched by another reading of this run');
+  assert.equal(seen.summary.foldRefused, undefined);
+});
+
 test('buildGoneFromSourceCandidates: a saved event pointing into a site a first-party source read, that nothing matched, is a miss; the second miss is a card with what the site lists instead — matched, beyond-horizon, series, thin-read and unattributed records never are', () => {
   const { EventSchema } = require('./event-schema');
   const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] } }, { eventSchema: EventSchema });
