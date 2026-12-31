@@ -1092,23 +1092,39 @@ function describeBearSource(source) {
 
 // The tags line: what approving writes, and which tags keep a not-bear
 // event on the site (EVENT_TAGS `keeps`) versus only describe it.
-function describeEventTags(tags, dropped, bear) {
+function describeEventTags(tags, dropped, bear, by = {}) {
     const list = (Array.isArray(tags) ? tags : []).filter(Boolean);
     if (list.length === 0) return '';
     let vocabulary = {};
     try { vocabulary = require(path.join(repoRoot, 'scripts', 'event-schema')).EventSchema.EVENT_TAGS || {}; } catch (_) { vocabulary = {}; }
+    // Who gave each tag, in a word: "you" (your own verdict on the party),
+    // "festival" (derived from a bear run's dates), "rule" (a tag only you
+    // give, stamped here by a rule on the bar's mark), "AI" (a word in the
+    // event's text that the AI confirmed). Read from the vocabulary's `who`
+    // and the card's own stored verdict; nothing is guessed past that.
+    const ownerTags = new Set(Array.isArray(by.ownerTags) ? by.ownerTags : []);
+    const source = String(by.bearSource || '').trim();
+    const decider = (tag, entry) => {
+        if (ownerTags.has(tag)) return 'you';
+        if (entry.who === 'derived') return 'festival';
+        if (entry.who === 'owner') return new RegExp(`^tagged\\s*\\(\\s*${tag}\\b`).test(source) ? 'rule' : 'you';
+        return entry.who === 'machine' ? 'AI' : '';
+    };
+    // Tags are chips of their own shape (square, small capitals), never the
+    // round link chips: they are facts about the night, not links. On a
+    // not-bear night the orange ones are what keeps it on the site.
     const named = list.map((tag) => {
         const entry = vocabulary[tag] || {};
-        const label = escapeHtmlText(entry.label || tag);
-        return entry.keeps && !bear ? `<b>${label}</b>` : label;
-    });
+        const who = decider(tag, entry);
+        return `<span class="tag-chip${entry.keeps && !bear ? ' keeps' : ''}" data-tag="${escapeHtmlText(tag)}">${escapeHtmlText(entry.label || tag)}${who ? `<span class="by">${who}</span>` : ''}</span>`;
+    }).join('');
     const keeps = list.some((tag) => vocabulary[tag] && vocabulary[tag].keeps);
     // On a bear event a tag only describes (owner, 2026-11-19, reading
     // "leather (bold keeps a not-bear night on the site)" on a bear card:
     // "Why is this leather and not bear?").
-    if (bear) return `<span class="bear-tags">🏷 It is bear. Approving also saves the ${list.length === 1 ? 'tag' : 'tags'}: ${named.join(', ')}</span>`;
-    const lead = dropped ? '🏷 Tags it would carry' : '🏷 Approving also saves the tags';
-    return `<span class="bear-tags">${lead}: ${named.join(', ')}${keeps ? ' (bold keeps a not-bear night on the site)' : ''}</span>`;
+    if (bear) return `<span class="bear-tags">🏷 Approving saves: ${named}</span>`;
+    const lead = dropped ? '🏷 Tags it would carry' : '🏷 Approving saves';
+    return `<span class="bear-tags">${lead}: ${named}${keeps && !dropped ? ' <span class="muted">orange keeps a not-bear night on the site</span>' : ''}</span>`;
 }
 
 // The bear check, as information: what the run decided and why, plus any
@@ -1142,7 +1158,7 @@ function renderReviewBearRow(display = {}, proposal = {}) {
     }
     const storedLabel = stored === 'bear' ? '🐻 bear' : stored === 'tagged' ? `🏷 kept for ${escapeHtmlText(storedTags.join(', ') || 'its tags')}` : '🚫 not bear';
     const readsBear = proposal.kind !== 'dropped' && !display.bearReview && !/^(?:manual-)?tagged\b|^manual-not-bear\b/.test(String(display.bearSource || '').trim());
-    const tagText = describeEventTags(eventTags, proposal.kind === 'dropped', readsBear);
+    const tagText = describeEventTags(eventTags, proposal.kind === 'dropped', readsBear, { ownerTags: storedTags, bearSource: display.bearSource });
     const storedText = stored
         ? `<span class="bear-stored">you said: ${storedLabel}${display.bearVerdictStampedAt ? ` (${escapeHtmlText(String(display.bearVerdictStampedAt).slice(0, 10))})` : ''}${display.bearVerdictOn ? ` — on the same party, listed as “${escapeHtmlText(display.bearVerdictOn)}”` : ''}${display.bearVerdictVia ? ` — on the same night, listed${display.bearVerdictVia.source ? ` by ${escapeHtmlText(display.bearVerdictVia.source)}` : ''} as “${escapeHtmlText(display.bearVerdictVia.title || '')}”` : ''}</span>`
         : '';
@@ -2564,6 +2580,10 @@ body { overscroll-behavior-y:none; }
 .series-split { font:inherit; font-size:12px; background:none; border:1px solid var(--line); border-radius:8px; color:var(--ink); padding:2px 8px; cursor:pointer; }
 .prior { margin:0 0 8px; padding:6px 10px; border:1px dashed var(--no); border-radius:10px; font-size:13px; }
 .bear-stored { font-weight:600; }
+.bear-tags, .bear-stored { display:block; margin-top:4px; }
+.tag-chip { display:inline-block; margin:1px 4px 1px 0; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; background:rgba(102,126,234,.2); color:#c9d1ff; white-space:nowrap; }
+.tag-chip.keeps { background:rgba(255,123,47,.2); color:var(--accent-soft); }
+.tag-chip .by { margin-left:5px; font-weight:500; letter-spacing:0; text-transform:none; opacity:.75; }
 h2 { font-size:20px; line-height:1.2; margin:0 0 8px; text-wrap:balance; }
 .line { margin:3px 0; }
 .muted { color:var(--muted); }

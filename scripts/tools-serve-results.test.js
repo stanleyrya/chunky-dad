@@ -3007,8 +3007,14 @@ test('describeBearSource / describeEventTags: why it is on the site and what app
   assert.strictEqual(describeBearSource('keyword'), '🐻 bear: a bear word in its name or description');
   assert.strictEqual(describeEventTags([], false), '');
   const line = describeEventTags(['leather', 'kink'], false);
-  assert.ok(line.includes('Approving also saves the tags') && line.includes('<b>Leather</b>') && !line.includes('<b>Kink</b>') && line.includes('bold keeps'), line);
-  assert.ok(describeEventTags(['kink'], true).includes('Tags it would carry') && !describeEventTags(['kink'], true).includes('bold keeps'));
+  assert.ok(line.includes('Approving saves:') && line.includes('<span class="tag-chip keeps" data-tag="leather">Leather<span class="by">AI</span></span>') && line.includes('<span class="tag-chip" data-tag="kink">Kink') && line.includes('orange keeps a not-bear night'), line);
+  assert.ok(describeEventTags(['kink'], true).includes('Tags it would carry') && !describeEventTags(['kink'], true).includes('orange keeps'));
+  // Who gave each tag: your stored verdict, a festival's dates, a rule on the bar's mark, or the AI.
+  const by = describeEventTags(['kink', 'bear-crowd', 'bear-run', 'leather'], false, false, { ownerTags: ['kink'], bearSource: 'tagged (bear-crowd: a beer bust at Lone Star Saloon, a bear bar)' });
+  assert.ok(by.includes('>Kink<span class="by">you</span>') && by.includes('>Bear crowd<span class="by">rule</span>') && by.includes('>Bear run<span class="by">festival</span>') && by.includes('>Leather<span class="by">AI</span>'), by);
+  assert.ok(describeEventTags(['bear-crowd'], false, false, { bearSource: 'manual-tagged (verdict store 2026-11-18)' }).includes('>Bear crowd<span class="by">you</span>'), 'a tag only you give, with no rule named, is yours');
+  const onBear = describeEventTags(['leather'], false, true);
+  assert.ok(onBear.includes('🏷 Approving saves:') && onBear.includes('class="tag-chip"') && !onBear.includes('keeps'), 'on a bear night a tag only describes');
 });
 
 test('party card: a saved party shown whole — flyer, night, why it is on the site, its tags, every night it covers (owner 2026-11-14)', () => {
