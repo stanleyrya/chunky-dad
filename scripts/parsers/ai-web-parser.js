@@ -5957,6 +5957,9 @@ class AiWebParser {
     buildMultiEventSegmentHtmlData(htmlData, segment, index, totalSegments, ocrResults = [], pageDateContext = null) {
         const sourceUrl = htmlData && typeof htmlData.url === 'string' ? htmlData.url : '';
         const segmentHtml = segment && typeof segment.html === 'string' ? segment.html : '';
+        for (const returned of (segment && Array.isArray(segment.linesReturnedUnderDate) ? segment.linesReturnedUnderDate : [])) {
+            console.log(`🧷 OWN LINE: "${returned.line}" is read with "${returned.dateLine}" — the page prints it under more than one card's date, and the text reader had kept only the first copy`);
+        }
         // THIS page's chrome, again: the windows are built one at a time with
         // a whole extraction pass between them, and the link/title rules
         // below are scoped to the noted page (memoized — re-noting the same
@@ -6968,9 +6971,11 @@ class AiWebParser {
     // use) is not overwritten.
     buildFlatTextMultiEventSegments(html, options = {}) {
         const recordStats = !(options && options.recordStats === false);
-        const scannedParts = this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit)
+        const repeatedLines = [];
+        const scannedParts = this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit, { repeatedLines })
             .map(line => this.normalizeWhitespace(line))
             .filter(Boolean);
+        const linesUnderCardDates = this.collectRepeatedLinesUnderCardDates(scannedParts, repeatedLines, html);
         let bodyParts = this.trimLeadingMultiEventNoise(scannedParts);
         if (bodyParts.length === 0) return [];
         const headingKeys = this.collectHeadingLineKeys(html);
@@ -7130,9 +7135,10 @@ class AiWebParser {
                 console.log(`🤖 AI Web: Segment cap reached (${segmentBudget}) — later content on this page was not segmented and will not produce events`);
                 break;
             }
-            const normalizedLines = Array.isArray(lines)
+            const pageLines = Array.isArray(lines)
                 ? (nextSectionDayHeadings.has(lines) ? lines.slice(0, -1) : lines).map(line => this.normalizeWhitespace(line)).filter(Boolean)
                 : [];
+            const normalizedLines = this.restoreLineUnderCardDate(pageLines, linesUnderCardDates);
             // Compact-only segments (every line is a self-contained dated event) require
             // only 1 line; regular segments require minSegmentLines.
             const isCompactOnly = normalizedLines.length > 0 &&
@@ -7148,10 +7154,25 @@ class AiWebParser {
             const dedupeKey = segmentText.toLowerCase();
             if (seen.has(dedupeKey)) continue;
             seen.add(dedupeKey);
+            // The window's markup is found by its lines in page order, each
+            // read once; a line given back is not one of those.
+            // (When the markup cannot be found the lines stand in for it,
+            // the returned one among them.)
+            const locatorLines = normalizedLines === pageLines
+                ? trimmedLines
+                : this.trimSegmentLinesToChars(pageLines, this.extractionLimits.multiEventMaxSegmentChars);
+            const locatedHtml = this.extractRawHtmlForMultiEventSegment(html, locatorLines);
             const segment = {
                 lines: trimmedLines,
-                html: this.extractRawHtmlForMultiEventSegment(html, trimmedLines)
+                html: locatorLines !== trimmedLines && locatedHtml === locatorLines.join('\n') ? trimmedLines.join('\n') : locatedHtml
             };
+            // Said when the window is read (the audit builds windows it
+            // then discards): buildMultiEventSegmentHtmlData.
+            if (normalizedLines !== pageLines) {
+                segment.linesReturnedUnderDate = trimmedLines
+                    .map((line, index) => ({ line, dateLine: trimmedLines[index - 1] }))
+                    .filter(entry => entry.dateLine && linesUnderCardDates.get(entry.dateLine.toLowerCase()) === entry.line && !pageLines.includes(entry.line));
+            }
             if (headingTitledWindows.has(lines)) segment.titledByHeading = true;
             uniqueSegments.push(segment);
         }
@@ -7161,6 +7182,92 @@ class AiWebParser {
     // The text of every heading element (h1–h6) of the page, folded the
     // way the body lines are — so "is this line a heading?" can be asked
     // of a line the text splitter holds.
+    // ── THE LINE UNDER A CARD'S DATE IS THAT CARD'S ──────────────────────
+    // The flat text reader works on the page's lines with every repeat
+    // left out, so that a footer or a button printed on every card is read
+    // once. A bear week whose parties share one club prints the club under
+    // each party's date: the first party kept the line and the closing
+    // party's window went to the model with no venue at all ("Sunday,
+    // January 31 • 10 PM – 4 AM" and then the description), run 2026-12-26.
+    //
+    // The page says where the line belongs, twice over:
+    //   • it was printed directly under a date line that names nothing
+    //     else (a day of a month, with or without a clock; a month tab
+    //     "Sep" is not one) — the dropped copy;
+    //   • the copy that was kept sits directly under such a date line too:
+    //     on this page, that is the slot under a card's date.
+    // The line itself states no date and no clock, is title-short, and is
+    // not the label of a link anywhere on the page ("details", "Buy
+    // tickets", a category tab: a button every card carries is read once,
+    // as before). Only the first line under the date is asked.
+    // Returns Map(date line, lower-cased → the line printed under it).
+    collectRepeatedLinesUnderCardDates(bodyLines, repeatedLines, html = '') {
+        const found = new Map();
+        const lines = Array.isArray(bodyLines) ? bodyLines : [];
+        if (!Array.isArray(repeatedLines) || repeatedLines.length === 0 || lines.length < 2) return found;
+        const isBareDateLine = (value) => this.hasMultiEventDateSignal(value)
+            && !this.lineNamesSomethingBesideItsDate(value)
+            && this.statedDayKeys(value).length > 0;
+        const indexByKey = new Map();
+        lines.forEach((line, index) => {
+            const key = String(line || '').toLowerCase();
+            if (!indexByKey.has(key)) indexByKey.set(key, index);
+        });
+        let linkLabels = null;
+        const isLinkLabel = (line) => {
+            if (linkLabels === null) {
+                linkLabels = new Set();
+                const anchorPattern = /<(a|button)\b[^>]*>([\s\S]{0,600}?)<\/\1\s*>/gi;
+                let anchor;
+                while ((anchor = anchorPattern.exec(String(html || ''))) !== null) {
+                    const label = this.normalizeWhitespace(this.decodeBasicEntities(anchor[2].replace(/<[^>]+>/g, ' '))).toLowerCase();
+                    if (label) linkLabels.add(label);
+                }
+            }
+            return linkLabels.has(line.toLowerCase());
+        };
+        const asked = new Set();
+        for (const entry of repeatedLines) {
+            if (!entry || asked.has(entry.after)) continue;
+            asked.add(entry.after);
+            const dateLine = lines[entry.after];
+            const line = this.normalizeWhitespace(entry.line);
+            if (!dateLine || !line || !isBareDateLine(dateLine)) continue;
+            if (line.length > this.extractionLimits.multiEventTitleMaxChars || !/\p{L}{2,}/u.test(line)) continue;
+            if (this.hasMultiEventDateSignal(line) || this.statesListingClockTime(line) || this.isMultiEventCallToActionLine(line)) continue;
+            const keptAt = indexByKey.get(line.toLowerCase());
+            if (!Number.isInteger(keptAt) || keptAt < 1 || !isBareDateLine(lines[keptAt - 1])) continue;
+            if (isLinkLabel(line)) continue;
+            found.set(dateLine.toLowerCase(), line);
+        }
+        return found;
+    }
+
+    // Gives a window the line the page printed under its date (see
+    // collectRepeatedLinesUnderCardDates). Returns the SAME array when
+    // nothing is given back.
+    restoreLineUnderCardDate(windowLines, linesUnderCardDates) {
+        const lines = Array.isArray(windowLines) ? windowLines : [];
+        if (!(linesUnderCardDates instanceof Map) || linesUnderCardDates.size === 0 || lines.length === 0) return windowLines;
+        let restored = null;
+        lines.forEach((line, index) => {
+            const own = linesUnderCardDates.get(String(line || '').toLowerCase());
+            // A date that closes a window opens the next card: what the
+            // page prints under it is not this window's.
+            if (!own || index === lines.length - 1) return;
+            const lowered = own.toLowerCase();
+            if (lines.some(entry => String(entry || '').toLowerCase() === lowered)) return;
+            if (!restored) restored = [];
+            restored.push({ index, own, dateLine: line });
+        });
+        if (!restored) return windowLines;
+        const result = lines.slice();
+        for (const entry of restored.reverse()) {
+            result.splice(entry.index + 1, 0, entry.own);
+        }
+        return result;
+    }
+
     collectHeadingLineKeys(html) {
         const keys = new Set();
         const source = String(html || '');
@@ -39007,7 +39114,14 @@ TEXT:
     // logged — a cap that drops page text without saying so is exactly how
     // www.3dollarbillbk.com/rsvp lost 96 lines (and sickening.events/events
     // 590) with nothing in the run log to show for it.
-    extractBodyParts(html, limit = null) {
+    //
+    // `options.repeatedLines` (an array) is filled with the page lines the
+    // dedup below leaves out, each with the index of the kept line it was
+    // printed under: { after, line }. Nothing else changes — the caller
+    // decides whether a line the page printed twice belongs to two cards
+    // (see restoreLineUnderCardDate).
+    extractBodyParts(html, limit = null, options = {}) {
+        const repeatedLines = options && Array.isArray(options.repeatedLines) ? options.repeatedLines : null;
         const requestedLimit = Number(limit);
         const cap = Number.isFinite(requestedLimit) && requestedLimit > 0
             ? Math.floor(requestedLimit)
@@ -39072,7 +39186,12 @@ TEXT:
                 if (line.length < 3) continue;
                 if (this.noiseLineRegex.test(line)) continue;
                 if (this.looksLikeCssContent(line)) continue;
-                if (seen.has(lower)) continue;
+                if (seen.has(lower)) {
+                    if (repeatedLines && chunk.corpus === 'page' && results.length > 0 && results.length < cap) {
+                        repeatedLines.push({ after: results.length - 1, line });
+                    }
+                    continue;
+                }
                 seen.add(lower);
                 if (results.length >= cap) {
                     droppedCount++;
