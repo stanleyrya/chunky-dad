@@ -1149,7 +1149,7 @@ test('renderReviewCard (new event): whole flyer with a lightbox, zoned date + UT
   assert.ok(html.includes('>📌 40.7331, -74.0055</a>') && html.includes('>🧭 Route</a>'));
   assert.ok(html.includes('Furball · from furball.nyc · 📱 chunky-dad-nyc'), 'parser name, page host and target calendar');
   assert.ok(html.includes('>Rockbar</a> <span class="curated" title="curated bar">✓</span>') === false, 'no curated tick without a curated barSource');
-  assert.ok(html.includes('>🔗 furball.nyc/events/x</a>') && html.includes('>🎟 tickets.example/x</a>') && html.includes('>📸 @furballnyc</a>') && html.includes('>🗺 maps</a>'), 'links keep their path; only handles and the maps link get short labels');
+  assert.ok(html.includes('>🔗 furball.nyc/events/x</a>') && html.includes('>🎟 tickets.example/x</a>') && html.includes('>📸 @furballnyc</a>') && html.includes('>🗺 maps <span class="muted">· word search</span></a>'), 'links keep their path; only handles and the maps link get short labels');
   assert.ok(html.includes('💵 $20'));
   assert.ok(html.includes('class="thumb portrait"') && !html.includes('onclick=') && html.includes('src="https://furball.nyc/flyer-portrait.jpg"') && html.includes('aspect-ratio:800/1000'), 'portrait asset, whole, no inline handlers (the page wires taps)');
   assert.ok(!html.includes('class="evidence"') && !html.includes('provenance:'), 'no evidence blurb on the face');
@@ -3190,4 +3190,23 @@ test('series save: the deck page carries the waiting list, the mode and a card t
   const enforcedDeck = reviewQueue.buildDeck(enforced, reviewQueue.emptyDecisionStore(), { curatedBars: {} });
   const enforcedHtml = renderReviewPage(enforcedDeck, { runs: [], scriptName: 'display-saved-run', ctx: { ...buildReviewCtx(), seriesSaveMode: enforcedDeck.seriesSave.mode } });
   assert.ok(enforcedHtml.includes('recurring — the phone writes it once approved') && enforcedHtml.includes('"seriesSaveMode":"enforce"'));
+});
+
+test('the route line carries the place check under it: an all-clear is one green line, a disagreement leads in its colour, and the maps chip says what the link is', () => {
+  const { renderReviewRouteLine, renderReviewPlaceCheck } = require('../tools/serve-results');
+  const ctx = buildReviewCtx();
+  const ok = renderReviewPlaceCheck({ level: 'ok', lines: [{ level: 'ok', text: 'Pin is on your listed bar (4 m off)' }, { level: 'note', text: 'extra' }] });
+  assert.equal(ok, '<div class="place-check pc-ok"><div class="pc-line pc-ok"><span class="pc-mark">✓</span> Pin is on your listed bar (4 m off)</div></div>');
+  const check = renderReviewPlaceCheck({ level: 'check', lines: [{ level: 'note', text: 'Not a bar on your list; pin looked up from the street' }, { level: 'check', text: 'The map names that spot “<b>”, the card says “X”' }] });
+  assert.ok(check.indexOf('pc-line pc-check') < check.indexOf('pc-line pc-note'), 'the worst line leads');
+  assert.ok(check.includes('&lt;b&gt;'), 'page words are escaped');
+  assert.equal(renderReviewPlaceCheck(null), '');
+  const line = renderReviewRouteLine(ctx, { bar: 'Rockbar', address: '185 Christopher St', city: 'nyc', coordinates: '40.7327, -74.0097', check: { level: 'warn', lines: [{ level: 'warn', text: 'Pin is 4.2 km from your listed bar Rockbar' }] } });
+  assert.match(line, /<div class="line route">.*<\/div><div class="place-check pc-warn">.*Pin is 4\.2 km from your listed bar Rockbar/);
+  const base = { title: 'T', startDate: '2030-10-04T02:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', location: '40.7327, -74.0097' };
+  const html = renderReviewCard({ kind: 'new', key: 'k', proposal: base, display: { gmaps: 'https://www.google.com/maps/search/?api=1&query=Rockbar%2C%20185%20Christopher%20St', placeCheck: { level: 'ok', lines: [{ level: 'ok', text: 'Pin is on your listed bar (0 m off)' }] } } }, ctx);
+  assert.ok(html.includes('Pin is on your listed bar (0 m off)'));
+  assert.ok(html.includes('· word search</span></a>'), 'a maps link that searches for words says so');
+  const pinned = renderReviewCard({ kind: 'new', key: 'k', proposal: base, display: { gmaps: 'https://www.google.com/maps/search/?api=1&query=40.7327%2C-74.0097' } }, ctx);
+  assert.ok(pinned.includes('· the pin</span></a>'));
 });

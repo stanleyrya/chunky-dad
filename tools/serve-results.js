@@ -734,7 +734,26 @@ function reviewChip(ctx, kind, icon, url) {
     const label = adapter && (kind === 'instagram' || kind === 'facebook' || kind === 'gmaps')
         ? adapter.formatLinkChipLabel(kind, text)
         : reviewUrlLabel(text, 48);
-    return `<a class="chip" href="${escapeHtmlText(text)}" target="_blank" rel="noopener noreferrer" title="${escapeHtmlText(text)}">${icon ? `${icon} ` : ''}${escapeHtmlText(label)}</a>`;
+    // The maps chip says what the link is: the listed place itself, the
+    // pin, or a search for words (which a map may answer with another door).
+    const mapsKind = kind === 'gmaps' ? REVIEW_MAPS_LINK_WORDS[reviewQueue.classifyMapsLink(text, ctx && ctx.core)] || '' : '';
+    return `<a class="chip" href="${escapeHtmlText(text)}" target="_blank" rel="noopener noreferrer" title="${escapeHtmlText(text)}">${icon ? `${icon} ` : ''}${escapeHtmlText(label)}${mapsKind ? ` <span class="muted">· ${escapeHtmlText(mapsKind)}</span>` : ''}</a>`;
+}
+
+const REVIEW_MAPS_LINK_WORDS = { place: 'listed place', pin: 'the pin', search: 'word search', short: 'short link' };
+
+// The place check under the route line (reviewQueue.buildPlaceCheck): the
+// worst line first, in its colour; an all-clear is one line.
+function renderReviewPlaceCheck(check) {
+    if (!check || typeof check !== 'object' || !Array.isArray(check.lines) || check.lines.length === 0) return '';
+    const rank = { warn: 0, check: 1, note: 2, ok: 3 };
+    const marks = { ok: '✓', note: '·', check: '▲', warn: '▲' };
+    const level = Object.prototype.hasOwnProperty.call(rank, check.level) ? check.level : 'note';
+    const lines = check.lines
+        .filter((line) => line && typeof line.text === 'string' && line.text && Object.prototype.hasOwnProperty.call(rank, line.level))
+        .slice().sort((a, b) => (a.level === level ? -1 : rank[a.level]) - (b.level === level ? -1 : rank[b.level]))
+        .slice(0, level === 'ok' ? 1 : 3);
+    return `<div class="place-check pc-${level}">${lines.map((line) => `<div class="pc-line pc-${line.level}"><span class="pc-mark">${marks[line.level]}</span> ${escapeHtmlText(line.text)}</div>`).join('')}</div>`;
 }
 
 function reviewPinLabel(ctx, coordinates) {
@@ -768,8 +787,9 @@ function renderReviewRouteLine(ctx, place = {}) {
     const route = adapter ? adapter.buildRouteMapsDirectionsUrl({ bar, city, address, coordinates }) : '';
     if (route) parts.push(reviewAnchor(route, '🧭 Route'));
     const cityName = city && adapter ? adapter.getCityDisplayNameForMaps(city) : city;
-    if (parts.length === 0) return `<div class="line route">📍 (no place)${cityName ? ` <span class="muted">· ${escapeHtmlText(cityName)}</span>` : ''}</div>`;
-    return `<div class="line route">📍 ${parts.join(' · ')}${cityName ? ` <span class="muted">· ${escapeHtmlText(cityName)}</span>` : ''}</div>`;
+    const check = renderReviewPlaceCheck(place.check);
+    if (parts.length === 0) return `<div class="line route">📍 (no place)${cityName ? ` <span class="muted">· ${escapeHtmlText(cityName)}</span>` : ''}</div>${check}`;
+    return `<div class="line route">📍 ${parts.join(' · ')}${cityName ? ` <span class="muted">· ${escapeHtmlText(cityName)}</span>` : ''}</div>${check}`;
 }
 
 // ---- merge change rows -----------------------------------------------------
@@ -1348,7 +1368,7 @@ function renderReviewVerdictConflictCard(entry, ctx = {}) {
   <div class="kind-row"><span class="kind kind-conflict">⚖️ You said both</span><span class="muted reason">→ bear · ← not bear${p.occurrences > 1 ? ` · ${p.occurrences} rows this run` : ''}</span></div>
   <h2>${escapeHtmlText(p.title)}</h2>
   ${dateLine ? `<div class="line">📅 ${escapeHtmlText(dateLine)}</div>` : ''}
-  ${renderReviewRouteLine(ctx, { bar: p.bar, address: p.address, city: p.city, coordinates: p.location, barSource: display.barSource })}
+  ${renderReviewRouteLine(ctx, { bar: p.bar, address: p.address, city: p.city, coordinates: p.location, barSource: display.barSource, check: display.placeCheck })}
   <div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>
   ${chips ? `<div class="chips">${chips}</div>` : ''}
   <div class="verdicts">${tiles}</div>
@@ -1590,7 +1610,7 @@ function renderReviewSeriesChangeCard(entry, ctx = {}) {
   ${renderReviewPriorRow(entry.prior)}
   <h2>${escapeHtmlText(proposal.title)}</h2>
   <div class="line">📅 saved series night: ${escapeHtmlText(dateLine)}</div>
-  ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource })}
+  ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource, check: display.placeCheck })}
   <div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>
   <div class="chgs"><div class="chgs-head"><span>saved series has</span><span>the source says, every night</span></div>${rows}</div>
   <div class="line muted">seen on ${nights.length} night${nights.length === 1 ? '' : 's'}: ${escapeHtmlText(shown)}${nights.length > 6 ? ', …' : ''}</div>
@@ -1675,7 +1695,7 @@ function renderReviewCard(entry, ctx = {}) {
   ${renderReviewBadges({ ...display, seriesWrite: isSeries, seriesByFile: isSeries && ctx.seriesSaveMode !== 'enforce' })}
   <div class="line">📅 ${isSeries ? 'first night: ' : ''}${escapeHtmlText(dateLine)}</div>
   ${utcLine ? `<div class="utc">${escapeHtmlText(utcLine)}</div>` : ''}
-  ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource })}
+  ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource, check: display.placeCheck })}
   ${renderReviewShapeRow(entry)}
   <div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>
   ${chips ? `<div class="chips">${chips}</div>` : ''}
@@ -2426,6 +2446,11 @@ body { overscroll-behavior-y:none; }
 .verdicts .is-not-bear b { color:var(--no); }
 .sheet.gone .sheet-modes .mode-notbear, .sheet.gone .sheet-modes .mode-never, .sheet.gone .sheet-fix-note { display:none; }
 .curated { color:var(--ok); font-weight:700; }
+.place-check { font-size:13px; line-height:1.35; margin:1px 0 4px 22px; }
+.pc-line.pc-ok { color:var(--ok); }
+.pc-line.pc-note { color:var(--muted); }
+.pc-line.pc-check { color:var(--accent-soft); }
+.pc-line.pc-warn { color:var(--no); font-weight:600; }
 .bear-row { margin:8px 0; padding:6px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); font-size:13px; }
 .bear-notice { margin-top:5px; padding-top:5px; border-top:1px dashed var(--line); }
 .shape-row { margin:6px 0; font-size:13px; line-height:1.4; }
@@ -5666,6 +5691,11 @@ module.exports = {
     describeReviewTimeDelta,
     renderReviewChangeRows,
     renderReviewRouteLine,
+    renderReviewPlaceCheck,
+    renderReviewBarCard,
+    renderReviewPriorRow,
+    renderReviewTwinCard,
+    renderReviewSeriesChangeCard,
     renderReviewBearRow,
     describeBearSource,
     describeEventTags,
