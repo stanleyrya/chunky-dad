@@ -27208,3 +27208,68 @@ test('rendition readings: the larger of two renditions wins with no bare origina
   assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
     { original: 'https://x.example/a.jpg?v=7', size: 300 });
 });
+
+// Round three, the quoted-day gate's unverified risk. Replayed over 16,400
+// saved date answers: where the quote names a weekday the year pin ran FIRST,
+// found the model's shifted day on that weekday in some year, and held it, so
+// the gate never fired ("Thursday 1st October" → 2025-10-02; "Fri 20 Nov …
+// 20 Nov 2026" → 2025-11-21); where it did fire, a page with no card date
+// line lost its only date and the record died on the required-start guard.
+test('a start whose own quote names another day takes the quoted day when it reads one way only', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 8, 21, 12, 0, 0)); // 2026-09-21
+  const source = 'Fursday\nThursday 1st October\nDoors 8pm\nThe Eagle';
+  const run = async (startDate, text = source) => {
+    parser.core.callAiGenerate = async () => JSON.stringify({
+      title: { value: 'Fursday', evidence: 'Fursday', confidence: 95 },
+      startDate
+    });
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const partial = await parser.extractEventWithTwoPassAi(
+        { html: `<p>${text}</p>`, url: 'https://x.example/fursday' },
+        {}, null, {}, ['title', 'startDate'], text, 'test', { dataFlags: { content: true } }
+      );
+      const validated = parser.validateAiEventEvidence(partial, { html: text }, {}, ['title', 'startDate'], {
+        evidenceContext: parser.buildAiEvidenceContextFromText(text),
+        validationContext: { imageEvidenceUrls: new Set() }
+      });
+      return { partial, validated, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+
+  // The model kept the weekday and moved the day: 2 Oct 2025 is a Thursday.
+  const shifted = await run({ value: '2025-10-02', evidence: 'Thursday 1st October', confidence: 90 });
+  assert.equal(shifted.partial.startDate, '2026-10-01');
+  assert.deepEqual(shifted.partial.__weekdayPinnedYears, { start: true });
+  assert.ok(shifted.logs.some(line => line.includes('📅🛟 QUOTED DAY') && line.includes('2026-10-01') && line.includes('Thursday')), shifted.logs.join('\n'));
+  // ...and the gate keeps it, though "1st October" is a spelling its
+  // substring variants do not contain.
+  assert.equal(shifted.validated.event.startDate, '2026-10-01', JSON.stringify(shifted.validated.report && shifted.validated.report.dropped));
+  const normalized = parser.normalizeAiEvent(shifted.validated.event, {}, { html: source }, null, null);
+  assert.ok(normalized);
+  assert.equal(normalized.startDate.toISOString().slice(0, 10), '2026-10-01');
+
+  // The quote prints weekday, day and year, and the source prints them too.
+  const yearText = 'Mancsbound\nFri 20 Nov\n20 Nov 2026, 18:30 – 22:30\nClublocked\nSATURDAY 21 NOVEMBER';
+  const printedYear = await run({ value: '2026-11-21', evidence: 'Fri 20 Nov — Mancsbound: 20 Nov 2026, 18:30 – 22:30', confidence: 90 }, yearText);
+  assert.equal(printedYear.partial.startDate, '2026-11-20');
+
+  // Not read one way: no rescue, the value is left for the gate.
+  assert.equal(parser.rescueStartFromQuotedDay('2025-12-03', 'DEC 2', 'DEC 2\nMidweek Hump'), null, 'no weekday, no year');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', 'DEVIANT\nSun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null,
+    "a neighbour's row: the model's date is not on the weekday that row states");
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', '27 Dec 2026, 15:00 – 20:00', 'Sun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null, 'a printed year with no weekday in the quote');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', 'Fursday\nEvery Thursday'), null, 'the source never prints the day');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October and Thursday 8th October', source), null, 'two days quoted');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-10-01', 'Thursday 1st October', source), null, 'the value already is the quoted day');
+  assert.equal(parser.rescueStartFromQuotedDay('2024-11-03', 'NOV 1 → Sunday (Nov 1, 2024 is Sunday)', 'NOV 1\nSLUTTY BBQ COOKOUT\nSunday Doors 3PM'), null, "the model's own arithmetic is not a printed year");
+  // Past its night: no coming reading, nothing rescued.
+  parser.now = () => new Date(Date.UTC(2026, 10, 15, 12, 0, 0));
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', source), null);
+});

@@ -3385,6 +3385,14 @@ class AiWebParser {
                 console.log(`🤖 AI Web: Compact listing row read as the event: "${compactRow.title}" on ${compactRow.startDate}${compactRow.bar ? ` at ${compactRow.bar}` : ''}`);
                 event = rowEvent;
             } else {
+                // A record that dies here because the quoted-day gate took
+                // its only date says so by name: the page and the day the
+                // quote stated are what a reader needs to find it again.
+                const quotedDayDrop = this.describeQuotedDayStartDrop(aiEvent, validationResult);
+                if (quotedDayDrop) {
+                    const lostTitle = this.firstNonEmpty(validationResult.event && validationResult.event.title, aiEvent.title, '') || 'untitled';
+                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} is withheld with no start date — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; not written, not carried`);
+                }
                 console.warn('🤖 AI Web: AI output missing required title/startDate after normalization');
                 return null;
             }
@@ -24679,6 +24687,13 @@ class AiWebParser {
                 };
                 return;
             }
+            if (key === '__quotedDayRescues' && value && typeof value === 'object') {
+                merged.__quotedDayRescues = {
+                    ...value,
+                    ...(merged.__quotedDayRescues && typeof merged.__quotedDayRescues === 'object' ? merged.__quotedDayRescues : {})
+                };
+                return;
+            }
             // Explicitly stated source years (see resolveExplicitSourceYear):
             // union across passes exactly like the pin flags above, so a start
             // year stated in one pass is not shadowed by a retry that only
@@ -26489,7 +26504,31 @@ TEXT:
                         // helper-pass prefix is model output) so pinning can fall
                         // back to a weekday the flyer states on the line above the
                         // date when the model's evidence omits it.
-                        const pinResult = this.resolveWeekdayPinnedYear(value, fieldData.evidence, snippet);
+                        // The quote names another day than the value, and can
+                        // be read one way only: the quote's day is the value
+                        // (rescueStartFromQuotedDay). Before the pin, which
+                        // would otherwise hold the model's shifted day in
+                        // whichever year it falls on the stated weekday.
+                        const quotedDay = pinBucket === 'start' && typeof value === 'string'
+                            ? this.rescueStartFromQuotedDay(value, fieldData.evidence, snippet)
+                            : null;
+                        if (quotedDay) {
+                            console.log(`📅🛟 QUOTED DAY: ${key} "${this.trimToMaxLength(String(value), 40)}" → ${quotedDay.value} — the quote it was read from ("${this.trimToMaxLength(String(fieldData.evidence), 80)}") states ${quotedDay.quotedDay}, the source prints that day, and the year is ${quotedDay.by}`);
+                            value = quotedDay.value;
+                            if (!filteredEvent.__weekdayPinnedYears || typeof filteredEvent.__weekdayPinnedYears !== 'object') {
+                                filteredEvent.__weekdayPinnedYears = {};
+                            }
+                            filteredEvent.__weekdayPinnedYears[pinBucket] = true;
+                            // The rescue checked the source for this day in
+                            // spellings the gate's substring variants lack
+                            // ("1st October", "Jan. 2"): the gate takes its
+                            // word for this value, and only this value.
+                            filteredEvent.__quotedDayRescues = {
+                                ...(filteredEvent.__quotedDayRescues && typeof filteredEvent.__quotedDayRescues === 'object' ? filteredEvent.__quotedDayRescues : {}),
+                                [pinBucket]: value
+                            };
+                        }
+                        const pinResult = quotedDay ? null : this.resolveWeekdayPinnedYear(value, fieldData.evidence, snippet);
                         if (pinResult) {
                             value = pinResult.value;
                             if (!filteredEvent.__weekdayPinnedYears || typeof filteredEvent.__weekdayPinnedYears !== 'object') {
@@ -27750,6 +27789,59 @@ TEXT:
         return /\b(?:[1-9]|[12]\d|3[01])\b/.test(text);
     }
 
+    // Does this (lower-cased, folded) text print the month and day — and,
+    // when asked, the year right after it? Reads the spellings the substring
+    // variants cannot: an ordinal before the month ("20th September", "1st
+    // of October") and a dotted abbreviation ("Jan. 2"). One calendar day,
+    // exactly as specific as "sep 20".
+    textPrintsMonthDay(text, month, day, year = null) {
+        const haystack = String(text || '');
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return false;
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3 && months[name] === month)
+            .sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return false;
+        const monthName = `(?:${names.join('|')})`;
+        const tail = year === null ? '' : `,?\\s+${Number(year)}(?![0-9])`;
+        return new RegExp(`(?:^|[^a-z0-9:.])0?${day}(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthName}(?![a-z])\\.?${tail}`).test(haystack)
+            || new RegExp(`(?:^|[^a-z])${monthName}\\.?\\s+0?${day}(?:st|nd|rd|th)?(?![0-9:])${tail}`).test(haystack);
+    }
+
+    // Every month-and-day the quote names, in order: [{ month, day }].
+    // Clock tokens and years are taken out first, so "19:00" and "2026" are
+    // never read as days.
+    readQuotedMonthDays(evidence) {
+        let text = this.foldDiacritics(this.normalizeEvidenceText(evidence));
+        if (!text) return [];
+        text = text
+            .replace(/\b\d{1,2}[:.]\d{2}(?::\d{2})?\s*(?:am|pm)?/g, ' ')
+            .replace(/\b\d{1,2}\s*(?:am|pm|a|p)\b/g, ' ')
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ');
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return [];
+        const monthPattern = `(${names.join('|')})`;
+        const stated = [];
+        const read = (pattern, monthAt, dayAt) => {
+            for (const match of text.matchAll(pattern)) {
+                const month = months[match[monthAt]];
+                const day = parseInt(match[dayAt], 10);
+                if (month && day >= 1 && day <= 31) stated.push({ month, day });
+            }
+        };
+        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
+        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        return stated;
+    }
+
     // The model's own quote states ANOTHER day. A date value is checked
     // against the whole page, so a neighbour's date passes: an about page
     // for a party with no night of its own, above a list of the venue's
@@ -27774,24 +27866,7 @@ TEXT:
         // A range whose first day the quote left out ("Aug to Aug 23")
         // says nothing about which day the value is.
         if (/(?:^|[^a-z])(?:to|until|till|through|thru)\s+[a-z]{3,}\.?\s+\d|[–—-]\s*[a-z]{3,}\.?\s+\d{1,2}(?![0-9:])/.test(text)) return '';
-        const vocab = this.getMultilingualDateVocabulary();
-        const months = { ...((vocab && vocab.monthsByName) || {}) };
-        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
-        months.sept = 9;
-        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
-            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-        if (names.length === 0) return '';
-        const monthPattern = `(${names.join('|')})`;
-        const stated = [];
-        const read = (pattern, monthAt, dayAt) => {
-            for (const match of text.matchAll(pattern)) {
-                const month = months[match[monthAt]];
-                const day = parseInt(match[dayAt], 10);
-                if (month && day >= 1 && day <= 31) stated.push({ month, day });
-            }
-        };
-        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
-        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        const stated = this.readQuotedMonthDays(evidence);
         if (stated.length === 0) return '';
         const valueMonth = Number(parts.month);
         const valueDay = Number(parts.day);
@@ -27805,6 +27880,106 @@ TEXT:
         if (new RegExp(`(?:^|[^0-9])0?${valueDay}(?:st|nd|rd|th)?(?![0-9])`).test(text)) return '';
         const first = stated[0];
         return `${String(first.month).padStart(2, '0')}-${String(first.day).padStart(2, '0')}`;
+    }
+
+    // The start value the quoted-day gate dropped from this record, in any
+    // pass ('' when it dropped none). Reads the per-pass memo and the final
+    // validation's report.
+    describeQuotedDayStartDrop(aiEvent, validationResult = null) {
+        const reasons = aiEvent && aiEvent.__droppedFieldReasons && typeof aiEvent.__droppedFieldReasons === 'object' ? aiEvent.__droppedFieldReasons : {};
+        const values = aiEvent && aiEvent.__droppedFieldValues && typeof aiEvent.__droppedFieldValues === 'object' ? aiEvent.__droppedFieldValues : {};
+        if (reasons.startdate === 'other-day-cited-evidence') return String(values.startdate || 'date');
+        const dropped = validationResult && validationResult.report && Array.isArray(validationResult.report.dropped) ? validationResult.report.dropped : [];
+        const entry = dropped.find(item => item && item.field === 'startdate' && item.reason === 'other-day-cited-evidence');
+        return entry ? String(entry.value || 'date') : '';
+    }
+
+    // The day the quote DOES state, when it can be read one way only. The
+    // gate above drops a start date whose own quote names another day; with
+    // no other pass to date it the event then died on the required-start
+    // guard — and where the quote also names a weekday the year pin ran
+    // first, found the model's shifted day ON that weekday in some year,
+    // and held it ("Thursday 1st October" → 2025-10-02; "SATURDAY, JAN. 2"
+    // → 2026-01-03; "Fri 20 Nov … 20 Nov 2026" → 2025-11-21: the model
+    // picks a year, then moves the day to fit the weekday). The quote is
+    // the better witness. It is believed only when every part is checked:
+    //   • the quote names exactly ONE month and day, and it is not the
+    //     value's (evidenceStatesAnotherDay);
+    //   • the SOURCE words — never the helper pass, never the quote alone —
+    //     print that month and day;
+    //   • the year is the one the source prints beside that day, or, with a
+    //     weekday stated beside it, the single year in which the day falls
+    //     on that weekday between today and a year from now. A printed
+    //     year that contradicts the printed weekday decides nothing;
+    //   • the mistake is explained: the model's date falls on the stated
+    //     weekday (it kept the weekday and moved the day), or the quote
+    //     itself prints weekday, day and year and they agree. A quote
+    //     lifted from a NEIGHBOUR's row (the about page dated by the next
+    //     party's line) shows neither, and is left to the gate.
+    // Anything less returns null and the gate's drop stands. Returns
+    // { value, quotedDay, by } or null.
+    rescueStartFromQuotedDay(value, evidence, sourceText = '') {
+        const valueText = String(value || '').trim();
+        const valueMatch = valueText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!valueMatch) return null;
+        const quote = String(evidence || '');
+        const source = String(sourceText || '');
+        if (!quote.trim() || !source.trim()) return null;
+        if (!this.evidenceStatesAnotherDay(valueText, quote)) return null;
+        const quoted = this.readQuotedMonthDays(quote);
+        const distinct = [...new Set(quoted.map(entry => `${entry.month}-${entry.day}`))];
+        if (distinct.length !== 1) return null;
+        const { month, day } = quoted[0];
+        const sourceFolded = this.foldDiacritics(this.normalizeEvidenceText(source));
+        const quoteFolded = this.foldDiacritics(this.normalizeEvidenceText(quote));
+        const prints = (text, year = null) => this.textPrintsMonthDay(text, month, day, year);
+        if (!prints(sourceFolded)) return null;
+        const pad = (number) => String(number).padStart(2, '0');
+        const dateOf = (year) => {
+            const date = new Date(Date.UTC(year, month - 1, day));
+            return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
+        };
+        const quoteWeekday = this.extractStatedWeekdayAdjacentToDate(quote);
+        const weekday = quoteWeekday !== null
+            ? quoteWeekday
+            : this.extractWeekdayNearDateInSource(source, `2000-${pad(month)}-${pad(day)}`);
+        const valueDate = new Date(Date.UTC(Number(valueMatch[1]), Number(valueMatch[2]) - 1, Number(valueMatch[3])));
+        // A year the source prints beside the day, and the quote repeats.
+        const printedYears = [...new Set((quoteFolded.match(/\b(?:19|20)\d{2}\b/g) || []).map(Number))]
+            .filter(year => prints(quoteFolded, year) && prints(sourceFolded, year));
+        let year = null;
+        let by = '';
+        if (printedYears.length === 1) {
+            const date = dateOf(printedYears[0]);
+            if (!date) return null;
+            if (weekday !== null && date.getUTCDay() !== weekday) return null;
+            // The quote must be this event's own line, not a neighbour's:
+            // it names the weekday of the day it prints.
+            if (quoteWeekday === null) return null;
+            year = printedYears[0];
+            by = 'the year printed beside it';
+        } else if (printedYears.length === 0 && weekday !== null) {
+            // The mistake has to be the one this rule knows: the model's
+            // date falls on the stated weekday (it moved the day to fit).
+            // A quote lifted from a neighbour's row shows no such fit.
+            if (valueDate.getUTCDay() !== weekday) return null;
+            const now = this.now();
+            const dayMs = this.extractionLimits.millisPerDay;
+            const from = now.getTime() - dayMs;
+            const to = now.getTime() + (366 * dayMs);
+            const readings = [];
+            for (let candidate = now.getFullYear(); candidate <= now.getFullYear() + 1; candidate++) {
+                const date = dateOf(candidate);
+                if (date && date.getUTCDay() === weekday && date.getTime() >= from && date.getTime() <= to) readings.push(candidate);
+            }
+            if (readings.length !== 1) return null;
+            year = readings[0];
+            by = `the one coming year it falls on a ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][weekday]}`;
+        } else {
+            return null;
+        }
+        const rescued = `${year}-${pad(month)}-${pad(day)}`;
+        return { value: rescued + valueText.slice(valueMatch[0].length), quotedDay: `${pad(month)}-${pad(day)}`, by };
     }
 
     /**
@@ -28387,6 +28562,12 @@ TEXT:
             && this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)
             ? this.evidenceStatesAnotherDay(value, modelEvidence, { overnightEnd: /^end/i.test(String(rule.field || '')) })
             : '';
+        // A start the quoted-day rescue set (rescueStartFromQuotedDay) was
+        // checked against the source there.
+        const quotedDayRescued = rule.mode === 'date'
+            && Boolean(pinBucket)
+            && Boolean(validationContext && validationContext.quotedDayRescues)
+            && validationContext.quotedDayRescues[pinBucket] === value;
         // START fields whose model-cited evidence is an END-marker line
         // ("End at: August 1, 2026 - 2:00 am" — run 20260724-155934) carry
         // misattributed END data: the value is often verbatim in the corpus
@@ -28427,7 +28608,7 @@ TEXT:
             && !otherDayEvidence
             && (scheduleEvidence
                 ? scheduleEvidence.valid
-                : this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext));
+                : (quotedDayRescued || this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)));
         if (!hasEvidence) {
             const droppedEntry = {
                 field: rule.field,
@@ -28809,6 +28990,9 @@ TEXT:
         // them. Additive key on the per-call context object.
         validationContext.weekdayPinnedYears = aiEvent.__weekdayPinnedYears && typeof aiEvent.__weekdayPinnedYears === 'object'
             ? aiEvent.__weekdayPinnedYears
+            : null;
+        validationContext.quotedDayRescues = aiEvent.__quotedDayRescues && typeof aiEvent.__quotedDayRescues === 'object'
+            ? aiEvent.__quotedDayRescues
             : null;
         // Brand/domain tokens of the source page — consulted for the city
         // field so branding-citing evidence fails corroboration (run
