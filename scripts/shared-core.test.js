@@ -29881,6 +29881,48 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('aggregator pointers: a pointed page the site answers "not found" for is taken down, not unread — the copy is withheld, with or without the link still on the record', () => {
+  // Deck audit 2026-12-31: The Bear Calendar's "The Belly Party" (Jan 9)
+  // pointed at a promoter page answering 404; the promoter's list, read in
+  // the same run, no longer carried the night. The link was dropped as
+  // dead (`_deadLinkKeys`) and the copy was proposed as found.
+  const core = createCore();
+  const eagle = [eagleSiteEvent(), eagleSiteEvent({ title: 'First Friday Express Lane', startDate: '2026-11-07T03:00:00.000Z', url: 'https://atlantaeagle.com/event/first-friday-express-lane/' })];
+  const results = { parserResults: [
+    { name: 'Atlanta Eagle', config: ATLANTA_EAGLE, events: eagle },
+    { name: 'The Bear Calendar', config: BEAR_CALENDAR, events: [] }
+  ] };
+  const gonePage = 'https://atlantaeagle.com/event/southern-bears-bar-night/';
+  const store = { [core.getUrlDedupeKey(gonePage)]: { firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString(), lastStatus: 404, misses: 1 } };
+  core.deadLinkKnowledge = { store, retryDays: 30 };
+  const coverage = core.buildFirstPartySiteCoverage(results.parserResults);
+
+  const linked = bearCalendarCopy();
+  assert.equal(core.getAggregatorPointerTarget(linked, coverage).pageGone, true);
+  const first = withLogs(() => core.reconcileAggregatorPointers([...eagle, linked], results));
+  assert.equal(first.result.withheld, 1);
+  assert.equal(first.result.pageUnread, 0);
+  assert.equal(linked._aggregatorUnbackedWithheld.pageGone, true);
+  assert.match(linked._aggregatorUnbackedWithheld.reason, /a page atlantaeagle\.com now answers "not found" for; Atlanta Eagle read the site this run \(2 events\) and lists no event that night/);
+  assert.ok(first.logs.some(line => line.startsWith('🧭🪦 AGGREGATOR GONE PAGE: "Southern Bears Bar Night" (The Bear Calendar, 2026-11-14)')), first.logs.join('\n'));
+
+  // The link already dropped as dead: the stamp still says where it pointed.
+  const stripped = bearCalendarCopy({ url: '', website: '', _deadLinkKeys: [core.getHubLinkKey(gonePage)] });
+  const second = withLogs(() => core.reconcileAggregatorPointers([...eagle, stripped], results));
+  assert.equal(second.result.withheld, 1, second.logs.join('\n'));
+  assert.equal(stripped._aggregatorUnbackedWithheld.pageGone, true);
+
+  // A 403 is a wall, not an absence; and no store, no statement.
+  store[core.getUrlDedupeKey(gonePage)].lastStatus = 403;
+  const walled = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, walled], results).pageUnread, 1);
+  assert.equal(walled._aggregatorUnbackedWithheld, undefined);
+  core.deadLinkKnowledge = null;
+  const unknown = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, unknown], results).pageUnread, 1);
+  assert.equal(unknown._aggregatorUnbackedWithheld, undefined);
+});
+
 test('aggregator pointers: a read vouches only for the pages it reached — a copy pointing at a page the source never read stands as found; the listing itself and a page a kept or dropped record carries count as read', () => {
   const core = createCore();
   // Run 20261012-180543: Atlanta Eagle's listing reached Nov 7; The Bear

@@ -22341,6 +22341,12 @@ Rules:
         const links = [record.url, record.website, record.ticketUrl, fields.url, fields.website, fields.ticketUrl]
             .map(value => (typeof value === 'string' ? value.trim() : ''))
             .filter(value => /^https?:\/\//i.test(value));
+        // A link the record carried and lost because the site answers "not
+        // found" for it (stampKnownDeadLinks, `_deadLinkKeys`) is still
+        // where the copy pointed.
+        for (const key of Array.isArray(record._deadLinkKeys) ? record._deadLinkKeys : []) {
+            if (typeof key === 'string' && key.trim() && !links.some(link => this.getHubLinkKey(link) === key)) links.push(`https://${key.trim()}`);
+        }
         for (const link of links) {
             const domain = this.getRegistrableDomainFromUrl(link);
             const entries = domain ? coverage.get(domain) : null;
@@ -22359,11 +22365,23 @@ Rules:
                     // the site; `pageRead` says whether this run's read of
                     // the site reached that page.
                     namesPage: segments.length > entry.segments.length,
-                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey))
+                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey)),
+                    // The site itself answers "not found" for that page: an
+                    // origin statement held by the dead-end store, never the
+                    // shape presumption (a site that prints dead permalinks
+                    // by habit says nothing about this event).
+                    pageGone: this.isAggregatorPointerPageGone(link)
                 };
             }
         }
         return null;
+    }
+
+    isAggregatorPointerPageGone(link) {
+        const context = this.getDeadLinkKnowledge();
+        if (!context || !link) return false;
+        const { entry } = this.findDeadEndUrlEntry(context, link);
+        return this.isStatedGoneEntry(context, entry) && !this.getGoneShapePresumption(link);
     }
 
     // ── A saved event its source no longer lists ────────────────────────
@@ -23770,7 +23788,15 @@ Rules:
             // reached (a listing's horizon ends before that night, a page
             // only the aggregator links): the read cannot say the night is
             // unlisted. The copy stands as found.
-            if (target.namesPage && !target.pageRead) {
+            //
+            // Unless the site answers "not found" for that very page
+            // (target.pageGone): then the page is not unread, it is taken
+            // down, and the site's own read is the statement (deck audit
+            // 2026-12-31: The Bear Calendar's "The Belly Party" Jan 9 and
+            // the Jan 3 start of a monthly tea pointed at promoter pages
+            // answering 404 while the promoter's list, read in the same
+            // run, carried neither night — both were proposed as found).
+            if (target.namesPage && !target.pageRead && !target.pageGone) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, a page ${target.source} did not read this run — the copy stands as found`);
                 summary.pageUnread++;
                 continue;
@@ -23808,7 +23834,10 @@ Rules:
                 return `"${candidate.title || 'event'}"${candidate.bar ? ` at ${candidate.bar}` : ''}${when}`;
             };
             const allClose = sameNight.every(candidate => { const gap = hoursApart(candidate); return gap !== null && Math.abs(gap) < 3; });
-            const reason = sameNight.length > 0
+            const gonePage = target.namesPage && !target.pageRead && target.pageGone;
+            const reason = gonePage
+                ? `${aggregator} points at ${target.link}, a page ${target.site} now answers "not found" for; ${target.source} read the site this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'}` : 'no event that night'}`
+                : sameNight.length > 0
                 ? `${aggregator} points at ${target.site}, where ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} — the two did not fold as one event`
                 : `${aggregator} points at ${target.site}, which ${target.source} read this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists no event that night`;
             event._aggregatorUnbackedWithheld = {
@@ -23839,9 +23868,12 @@ Rules:
                     bar: String(nearest.bar || ''),
                     url: String(nearest.url || nearest.website || '')
                 } : null,
+                ...(gonePage ? { pageGone: true } : {}),
                 reason
             };
-            if (sameNight.length > 0) {
+            if (gonePage) {
+                console.log(`🧭🪦 AGGREGATOR GONE PAGE: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, which ${target.site} now answers "not found" for — ${target.source} read the site this run (${target.events.length} events) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} that day` : 'nothing that night'}${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. The page was taken down, not left unread. Withheld to the deck.`);
+            } else if (sameNight.length > 0) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} and the fold left this copy standing; one event or two? Withheld to the deck.`);
             } else {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} read it this run (${target.events.length} events) and lists nothing that night${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. Withheld to the deck.`);
