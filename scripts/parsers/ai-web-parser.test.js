@@ -28154,3 +28154,61 @@ test('single-event page: the text of cards that link other pages of the site sta
     festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
   ], 'Bear Week 2027'), "a festival's own programme rows");
 });
+
+// Run 20261231: a bar's listing card printed "January 2, 2027 9:00 pm –
+// January 3, 2027 3:00 am" over a poster reading "$8 COVER AT 8PM"; the model
+// quoted the price line as the start and the card shipped at 8 PM.
+test('a card\'s own date line states the clock; a clock read off its poster does not replace it', () => {
+  const parser = createParser();
+  const cardLines = ['Jan', 'Events', 'Rob Moore WOOF', 'January 2, 2027 9:00 pm – January 3, 2027 3:00 am', 'Atlanta Eagle', 'View More →'];
+  const logs = [];
+  const original = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    const event = {
+      title: 'WOOF',
+      startDate: new Date('2027-01-03T01:00:00.000Z'),
+      endDate: new Date('2027-01-03T08:00:00.000Z'),
+      timezone: 'America/New_York'
+    };
+    assert.equal(parser.applyCardDateLineClockOverPoster(event, cardLines), true);
+    assert.equal(event.startDate.toISOString(), '2027-01-03T02:00:00.000Z', 'the card\'s 9:00 pm');
+    assert.equal(event.endDate.toISOString(), '2027-01-03T08:00:00.000Z', 'the end the card states is kept');
+    assert.ok(logs.some(line => line.startsWith('🕒 CARD CLOCK: "WOOF"') && line.includes('states 21:00; the record read 20:00')), logs.join('\n'));
+
+    // The card's line states a range: the end follows it.
+    const ranged = { title: 'Sunday Remix', startDate: new Date('2026-12-20T18:00:00.000Z'), endDate: new Date('2026-12-20T21:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(ranged, ['Sunday Remix', 'December 20, 2026 4:00 pm – 8:00 pm']), true);
+    assert.equal(ranged.startDate.toISOString(), '2026-12-20T21:00:00.000Z');
+    assert.equal(ranged.endDate.toISOString(), '2026-12-21T01:00:00.000Z');
+
+    // An end that no longer follows the start is dropped, never invented.
+    const inverted = { title: 'Late', startDate: new Date('2027-01-02T23:00:00.000Z'), endDate: new Date('2027-01-03T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(inverted, ['Late', 'January 2, 2027 9:00 pm']), true);
+    assert.equal(inverted.startDate.toISOString(), '2027-01-03T02:00:00.000Z');
+    assert.equal(inverted.endDate, undefined);
+
+    // The record already agrees with the card: nothing to do.
+    const agreeing = { title: 'WOOF', startDate: new Date('2027-01-03T02:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(agreeing, cardLines), false);
+    // The card's own lines print the record's clock too ("show at 10 PM"): the model's choice stands.
+    const both = { title: 'WOOF', startDate: new Date('2027-01-03T03:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(both, [...cardLines, 'Show at 10 PM']), false);
+    assert.equal(both.startDate.toISOString(), '2027-01-03T03:00:00.000Z');
+    // The card's date line names another day than the record's: not this rule's question.
+    const otherDay = { title: 'WOOF', startDate: new Date('2027-01-10T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(otherDay, cardLines), false);
+    // A clock inside a sentence is not a date line.
+    const prose = { title: 'WOOF', startDate: new Date('2027-01-03T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(prose, ['WOOF', 'Join us January 2 for a night of music, doors 9pm']), false);
+    // A date line whose range runs past twelve hours is the site's slip ("12AM–7PM" for noon).
+    const slip = { title: 'HYDRATE', startDate: new Date('2027-01-31T12:00:00.000Z'), _timezoneUnresolved: true };
+    assert.equal(parser.applyCardDateLineClockOverPoster(slip, ['HYDRATE', 'Sun Jan 31 • 12AM–7PM • Hotel Delfin']), false);
+    assert.equal(slip.startDate.toISOString(), '2027-01-31T12:00:00.000Z');
+    // No resolved zone: no local clock to compare.
+    const noZone = { title: 'WOOF', startDate: new Date('2027-01-03T01:00:00.000Z') };
+    assert.equal(parser.applyCardDateLineClockOverPoster(noZone, cardLines), false);
+  } finally {
+    console.log = original;
+  }
+});

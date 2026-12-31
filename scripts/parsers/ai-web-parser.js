@@ -2659,6 +2659,7 @@ class AiWebParser {
                         text: this.trimToMaxLength(segment.lines.join(' \u2022 '), 600)
                     };
                     this.applyCardStatedDateOverFlyerDate(event, segment.lines, pageDateContext);
+                    this.applyCardDateLineClockOverPoster(event, segment.lines);
                     // A card whose own lines state no date was dated by
                     // something else in its window — a poster. See
                     // dropMentionsOfSiblingEvents.
@@ -31460,6 +31461,82 @@ TEXT:
         }
         event.startDate = keep(event.startDate, newStartMs);
         console.log(`🕒 AI Web: Card clock wins over artwork for "${event.title || 'Unknown'}" — the card's date line "${card.line}" states ${show(card.startMinutes)}, the record read ${recordClock[0]} off another edition's artwork`);
+        return true;
+    }
+
+    // THE CARD'S OWN DATE LINE STATES THE CLOCK; ITS POSTER DOES NOT.
+    // A listing card prints "January 2, 2027 9:00 pm – January 3, 2027
+    // 3:00 am" over a poster that reads "$8 COVER AT 8PM / $10 COVER AT
+    // 10PM"; the model quoted the poster's price line as the start and the
+    // card shipped at 8 (run 20261231; the event's own page says 9:00 pm
+    // too, and the arbiter then preferred "the earlier time"). Other cards
+    // of the same shape: "DOORS OPEN AT 1 PM" (the bar's) under a card
+    // that says 4:00 pm – 8:00 pm; a poster's "2PM - 3AM" under "10:00 PM".
+    // The card's own date line is the page's statement about this event,
+    // so its clock ships — same doctrine as applyCardStatedDateOverFlyerDate.
+    // Fails closed: the card must state its clock on the line that states
+    // its date (readCardDateLineClock), that line must name the record's
+    // own local day, and the record's clock must be one the card's own
+    // lines never print (a card that says "Jan 2 • 9 PM" and "show at 10
+    // PM" has stated both; the model's choice between them stands); a
+    // date line whose range runs longer than twelve hours is a typo and
+    // decides nothing.
+    // The end is the card's range end when the line states one; else it
+    // is kept when it still follows the start, and dropped when it does
+    // not (no end stated = no end).
+    applyCardDateLineClockOverPoster(event, segmentLines) {
+        if (!event || !event.startDate || !this.core || typeof this.core.toEpochMillis !== 'function') return false;
+        const card = this.readCardDateLineClock(segmentLines);
+        if (!card) return false;
+        const timezone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        if (!timezone && !event._timezoneUnresolved) return false;
+        const recordClock = /^(\d{2}):(\d{2})$/.exec(this.readStatedClockTime(event, timezone) || '');
+        if (!recordClock) return false;
+        const recordMinutes = (Number(recordClock[1]) * 60) + Number(recordClock[2]);
+        if (recordMinutes === card.startMinutes) return false;
+        // A range of more than twelve hours on the date line is a slip of
+        // the site's own ("12AM–7PM" for a pool party that starts at noon,
+        // "8:00 pm – 11:59 am"): such a line decides nothing.
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes
+            && (((card.endMinutes - card.startMinutes) + 1440) % 1440) > 720) return false;
+        const local = this.getFlyerLocalDateCandidates(event);
+        if (!local || !local[0]) return false;
+        if (!this.collectCardStatedDates([card.line]).some(date => date.month === local[0].month && date.day === local[0].day)) return false;
+        // Every clock the card's own lines print, 12-hour or 24-hour.
+        const printed = new Set();
+        const twelve = /(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b|\b(noon|midnight)\b/gi;
+        const twentyFour = /\b([01]?\d|2[0-3])[:h.]([0-5]\d)\b(?!\s*[ap]\.?m\b)/gi;
+        for (const rawLine of (Array.isArray(segmentLines) ? segmentLines : [])) {
+            const line = this.foldDiacritics(this.normalizeWhitespace(String(rawLine || '')));
+            let match;
+            twelve.lastIndex = 0;
+            while ((match = twelve.exec(line)) !== null) {
+                if (match[4]) { printed.add(/noon/i.test(match[4]) ? 720 : 0); continue; }
+                const hour = Number(match[1]);
+                const minute = Number(match[2] || 0);
+                if (hour >= 1 && hour <= 12 && minute <= 59) printed.add((((hour % 12) + (/p/i.test(match[3]) ? 12 : 0)) * 60) + minute);
+            }
+            twentyFour.lastIndex = 0;
+            while ((match = twentyFour.exec(line)) !== null) printed.add((Number(match[1]) * 60) + Number(match[2]));
+        }
+        if (printed.has(recordMinutes)) return false;
+        const startMs = this.core.toEpochMillis(event.startDate);
+        if (startMs === null) return false;
+        const keep = (value, millis) => this.core.isDateLike(value) ? new Date(millis) : new Date(millis).toISOString();
+        const newStartMs = startMs + ((card.startMinutes - recordMinutes) * 60000);
+        const endMs = event.endDate ? this.core.toEpochMillis(event.endDate) : null;
+        let endNote = '';
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes) {
+            const lengthMinutes = ((card.endMinutes - card.startMinutes) + 1440) % 1440;
+            event.endDate = keep(event.endDate || event.startDate, newStartMs + (lengthMinutes * 60000));
+        } else if (endMs !== null && endMs <= newStartMs) {
+            delete event.endDate;
+            endNote = '; the end it read no longer follows the start and is dropped';
+        }
+        event.startDate = keep(event.startDate, newStartMs);
+        const pad = (value) => String(value).padStart(2, '0');
+        const show = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+        console.log(`🕒 CARD CLOCK: "${event.title || 'Unknown'}" — the card's own date line "${card.line}" states ${show(card.startMinutes)}; the record read ${recordClock[0]}, a clock the card's lines never print (its poster's) — the card's clock ships${endNote}`);
         return true;
     }
 
