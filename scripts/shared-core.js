@@ -24957,6 +24957,8 @@ Rules:
         // from the merged object, the same way the calendar merge does in its
         // step 5. Only when a side actually carried notes — a record with
         // none stays without.
+        this.dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent);
+
         if (typeof this.formatEventNotes === 'function'
             && ((typeof existingEvent.notes === 'string' && existingEvent.notes)
                 || (typeof newEvent.notes === 'string' && newEvent.notes))) {
@@ -24977,6 +24979,46 @@ Rules:
     // rendered text, 0 = unknown (records from parsers that report no
     // extraction summary — they rank equal, so every rule keyed on this one
     // fails open).
+    // A RULE BELONGS TO THE NAME THAT STATED IT. A feed row that states a
+    // rule ("every Thursday") is fanned into dated copies, each stamped
+    // with the row's own name (_seriesRowExpansion). When one of those
+    // copies folds into another record of the same night that states no
+    // rule and the fold keeps THAT record's name — a name sharing no word
+    // with the row's — the result is one named night, and the rule the
+    // other name stated does not ride along: a series card under it would
+    // repeat a one-night name every week. Deck audit 2026-12-31: one
+    // aggregator's "New Years Eve at Bareburger HK" (a single dated row)
+    // folded with another's weekly "Bears 4 Bareburger" copy for Dec 31
+    // and was offered as a WEEKLY Thursday series titled "New Years Eve".
+    // The night stays; it is a dated event, like every special edition
+    // (foldSpecialEdition). The rule's other nights keep their own copies.
+    dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent) {
+        if (!mergedEvent || typeof mergedEvent !== 'object') return false;
+        const stampOf = (record) => (record && typeof record._seriesRowExpansion === 'string' ? record._seriesRowExpansion : '');
+        const statesRule = (record) => Boolean(record) && ['recurrenceRule', 'recurrence', 'cadence'].some(field => typeof record[field] === 'string' && record[field].trim());
+        const sides = [existingEvent, newEvent];
+        const copies = sides.filter(record => stampOf(record));
+        if (copies.length !== 1) return false;
+        const copy = copies[0];
+        const night = sides.find(record => record !== copy);
+        if (!night || typeof night !== 'object' || statesRule(night)) return false;
+        const stamp = stampOf(copy);
+        const rowTitle = stamp.split('#').slice(2).join('#').trim() || String(copy.title || '').trim();
+        const keptTitle = String(mergedEvent.title || '').trim();
+        if (!rowTitle || !keptTitle || keptTitle !== String(night.title || '').trim()) return false;
+        if (SharedCore.titlesReadTheSame(keptTitle, rowTitle)) return false;
+        const venueKeys = [this.normalizeBarNameKey(mergedEvent.bar), this.normalizeBarNameKey(copy.bar), this.normalizeBarNameKey(night.bar)].filter(Boolean);
+        const rowTokens = this.getCrossSourceTitleTokens(rowTitle, venueKeys);
+        const keptTokens = new Set(this.getCrossSourceTitleTokens(keptTitle, venueKeys));
+        if (rowTokens.length === 0 || keptTokens.size === 0 || rowTokens.some(token => keptTokens.has(token))) return false;
+        const rule = String(mergedEvent.recurrenceRule || mergedEvent.recurrence || copy.recurrenceRule || copy.recurrence || stamp.split('@')[0] || '').trim();
+        if (!['recurrenceRule', 'recurrence', '_seriesRowExpansion', '_cadenceGroup'].some(field => mergedEvent[field])) return false;
+        for (const field of ['recurrenceRule', 'recurrence', 'recurring', '_seriesRowExpansion', '_cadenceGroup', '_jsonApiRrule']) delete mergedEvent[field];
+        mergedEvent._specialEditionOf = { title: rowTitle, cadence: rule, tookClock: false };
+        console.log(`🎗️ ONE-NIGHT NAME: "${keptTitle}" folded with a rule copy of "${rowTitle}"${rule ? ` (${rule})` : ''} and kept its own name, which shares no word with the row that stated the rule — one dated night, the rule stays with "${rowTitle}"`);
+        return true;
+    }
+
     getRecordExtractionRank(record) {
         const source = record && typeof record._extractionSource === 'string'
             ? record._extractionSource.trim().toLowerCase()

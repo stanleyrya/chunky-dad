@@ -29881,6 +29881,45 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('one-night name: a dated night that folds with a rule copy under another name and keeps its own name is one night, not a series', async () => {
+  // Deck audit 2026-12-31: one feed's dated row "New Years Eve at
+  // Bareburger HK" folded with another feed's weekly "Bears 4 Bareburger"
+  // copy for that Thursday and was offered as a WEEKLY series "New Years Eve".
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc', 'new york'] } }, { eventSchema: EventSchema });
+  const night = () => ({ title: 'New Years Eve at Bareburger HK', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', _sourceRowId: '48368', _sourceRowFeed: 'tockify.com/api/ngevent' });
+  const copy = (overrides = {}) => ({ title: 'Bears 4 Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T06:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH', _cadenceGroup: 'cadence-3:FREQ=WEEKLY;BYDAY=TH', _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@2026-06-04T21:00:00.000Z##Bears 4 Bareburger', ...overrides });
+
+  const merged = { ...copy(), ...night() };
+  const { result: fired, logs } = withLogs(() => core.dropRuleFromOneNightName(merged, night(), copy()));
+  assert.equal(fired, true);
+  assert.equal(merged.title, 'New Years Eve at Bareburger HK');
+  assert.equal(merged.recurrenceRule, undefined);
+  assert.equal(merged._seriesRowExpansion, undefined);
+  assert.equal(merged._cadenceGroup, undefined);
+  assert.deepEqual(merged._specialEditionOf, { title: 'Bears 4 Bareburger', cadence: 'FREQ=WEEKLY;BYDAY=TH', tookClock: false });
+  assert.ok(logs.some(line => line.startsWith('🎗️ ONE-NIGHT NAME: "New Years Eve at Bareburger HK" folded with a rule copy of "Bears 4 Bareburger" (FREQ=WEEKLY;BYDAY=TH)')), logs.join('\n'));
+
+  // The whole fold, both orders.
+  for (const [a, b] of [[night(), copy()], [copy(), night()]]) {
+    const folded = await core.mergeParsedEvents(a, b, {});
+    if (folded.title === 'New Years Eve at Bareburger HK') assert.equal(folded.recurrenceRule, undefined, 'the kept one-night name carries no rule');
+    else assert.equal(folded.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH', 'the row\'s own name keeps its rule');
+  }
+
+  // The same party under a longer spelling keeps the rule.
+  const longer = { ...copy(), title: 'Bears 4 Bareburger at Bareburger HK' };
+  assert.equal(core.dropRuleFromOneNightName(longer, { ...night(), title: 'Bears 4 Bareburger at Bareburger HK' }, copy()), false);
+  assert.equal(longer.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH');
+  // A themed night that prints the row's name is the series' own night.
+  const themed = { ...copy(), title: 'Bears 4 Bareburger: New Years Eve' };
+  assert.equal(core.dropRuleFromOneNightName(themed, { ...night(), title: 'Bears 4 Bareburger: New Years Eve' }, copy()), false);
+  // The fold kept the row's name: nothing to do.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy() }, night(), copy()), false);
+  // A night that states a rule itself, or two rule copies: left alone.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH' }, copy()), false);
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@x##New Years Eve' }, copy()), false);
+});
+
 test('aggregator pointers: a pointed page the site answers "not found" for is taken down, not unread — the copy is withheld, with or without the link still on the record', () => {
   // Deck audit 2026-12-31: The Bear Calendar's "The Belly Party" (Jan 9)
   // pointed at a promoter page answering 404; the promoter's list, read in
