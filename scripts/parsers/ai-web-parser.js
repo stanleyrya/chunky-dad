@@ -2200,14 +2200,16 @@ class AiWebParser {
         // parseEvents; announce it once before extraction prompts are built.
         this.resolvePageSiteRole(htmlData, parserConfig);
         this.logPageSiteRoleOnce(htmlData);
+        // Another page's card on this page is not this page's poster.
+        const ownOcrResults = this.withholdOtherPageCardReadings(htmlData, ocrResults);
         const segmentHtmlData = {
             ...htmlData,
-            ocrResults: ocrResults
+            ocrResults: ownOcrResults
         };
         // For single-page events, combine OCR flags with any existing structured data flags
         // If OCR is present, add ocr flag; preserve htmlData.dataFlags if present
         const dataFlags = {
-            ...(ocrResults && ocrResults.length > 0 ? { ocr: true } : {}),
+            ...(ownOcrResults && ownOcrResults.length > 0 ? { ocr: true } : {}),
             ...(htmlData.dataFlags || {})
         };
 
@@ -2223,6 +2225,137 @@ class AiWebParser {
             this.adoptPageTicketLink(event, htmlData);
         }
         return event ? [event] : [];
+    }
+
+    // ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S POSTER ────────────────────
+    // A single-event page hands every poster it shows to the prompt as
+    // evidence for its one event. Many such pages end in a row of cards
+    // for OTHER pages of the site — "upcoming events", "you may also
+    // like", the shop's products, the latest news — each with its own
+    // thumbnail. Run 2026-12-26: a fetish night's page listed eight
+    // upcoming nights under its own text, and its card took "£10 advance /
+    // £12 standard online / £17 on the door" off the New Year's Eve
+    // thumbnail.
+    //
+    // The page says whose each picture is: it sits inside a card that
+    // links exactly one other page of the site. Read from the markup,
+    // nothing else:
+    //   • a card is an <li>, an <article>, or a card-shaped div/section
+    //     (isCardShapedTagAttrs) that holds a picture and links exactly
+    //     ONE page of this site (share buttons, files and calendar exports
+    //     are not pages) — and that page is not this page, nor a page
+    //     under it (a series page listing its own nights);
+    //   • innermost wins, and a card stands only among siblings: two or
+    //     more cards with the same tag and class that lead to two or more
+    //     different pages;
+    //   • a picture that two such cards with different destinations share,
+    //     or that the page also shows outside the cards (its own hero), is
+    //     nobody else's and stays.
+    // Returns Map(image key → the other page's URL). Fails open on any
+    // page without such a row.
+    collectOtherPageCardImages(html, sourceUrl = '') {
+        const found = new Map();
+        const source = String(html || '');
+        if (!source || !sourceUrl) return found;
+        const pageKey = this.getUrlDedupeKey(sourceUrl);
+        const pageDomain = this.getRegistrableDomainFromUrl(sourceUrl);
+        if (!pageKey || !pageDomain) return found;
+        const pathOf = (url) => (String(url).match(/^https?:\/\/[^/?#]+([^?#]*)/i) || ['', ''])[1].replace(/\/+$/, '').toLowerCase();
+        const pagePath = pathOf(sourceUrl);
+        const candidates = [];
+        const openPattern = /<(article|li|div|section)\b([^>]*)>/gi;
+        let open;
+        while ((open = openPattern.exec(source)) !== null) {
+            const tag = open[1].toLowerCase();
+            if (tag !== 'li' && tag !== 'article' && !this.isCardShapedTagAttrs(open[2])) continue;
+            const end = this.findElementCloseIndex(source, tag, open.index);
+            // A card is small; anything larger is a section of the page.
+            if (end < 0 || end - open.index > 40000) continue;
+            const elementHtml = source.slice(open.index, end);
+            if (!/<a\b/i.test(elementHtml)) continue;
+            const links = new Map();
+            let ownPage = false;
+            const anchorPattern = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi;
+            let anchor;
+            while ((anchor = anchorPattern.exec(elementHtml)) !== null) {
+                const normalized = this.normalizeUrl(this.decodeEntitiesFully(anchor[1]), sourceUrl);
+                if (!normalized || !/^https?:\/\//i.test(normalized)) continue;
+                if (this.getRegistrableDomainFromUrl(normalized) !== pageDomain) continue;
+                const path = pathOf(normalized);
+                if (/\.(?:jpe?g|png|gif|webp|avif|svg|pdf|ics|mp4|mov|zip)$/i.test(path) || this.isCalendarExportUrl(normalized, path)) continue;
+                const key = this.getUrlDedupeKey(normalized);
+                if (!key) continue;
+                if (key === pageKey || path === pagePath || (pagePath && path.startsWith(`${pagePath}/`))) {
+                    ownPage = true;
+                    break;
+                }
+                if (!links.has(key)) links.set(key, normalized);
+            }
+            if (ownPage || links.size !== 1) continue;
+            const imageKeys = [...new Set(this.extractOrderedImageUrlsFromHtml(elementHtml, sourceUrl)
+                .map(url => this.getDestinationImageKey(url)).filter(Boolean))];
+            if (imageKeys.length === 0) continue;
+            const [[linkKey, link]] = [...links.entries()];
+            const classValue = (open[2].match(/\bclass\s*=\s*["']([^"']*)["']/i) || ['', ''])[1].trim();
+            candidates.push({ start: open.index, end, signature: `${tag}|${classValue}`, linkKey, link, imageKeys });
+        }
+        if (candidates.length < 2) return found;
+        const innermost = candidates.filter(card => !candidates.some(other => other !== card
+            && other.start >= card.start && other.end <= card.end && (other.start > card.start || other.end < card.end)));
+        const groups = new Map();
+        for (const card of innermost) {
+            if (!groups.has(card.signature)) groups.set(card.signature, []);
+            groups.get(card.signature).push(card);
+        }
+        const cards = [...groups.values()]
+            .filter(group => new Set(group.map(card => card.linkKey)).size >= 2)
+            .flat();
+        if (cards.length === 0) return found;
+        const linksByImage = new Map();
+        for (const card of cards) {
+            for (const key of card.imageKeys) {
+                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
+                linksByImage.get(key).set(card.linkKey, card.link);
+            }
+        }
+        const shownOutside = new Set();
+        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
+            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
+            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
+            const key = this.getDestinationImageKey(record.url);
+            if (key) shownOutside.add(key);
+        }
+        for (const [key, links] of linksByImage.entries()) {
+            if (links.size !== 1 || shownOutside.has(key)) continue;
+            found.set(key, [...links.values()][0]);
+        }
+        return found;
+    }
+
+    // The poster readings a single-event page may hand its prompt: all of
+    // them, minus those of pictures that sit in another page's card (see
+    // collectOtherPageCardImages). The list itself is not changed — the
+    // image top-up still knows every picture that was read. Never on the
+    // whole-page fallback of a listing: there the cards ARE the events.
+    withholdOtherPageCardReadings(htmlData, ocrResults) {
+        const list = Array.isArray(ocrResults) ? ocrResults : [];
+        if (list.length === 0 || !htmlData || htmlData._wholePageFallback === true) return ocrResults;
+        const sourceUrl = typeof htmlData.url === 'string' ? htmlData.url : '';
+        const html = typeof htmlData.html === 'string' ? htmlData.html : '';
+        const otherPageImages = this.collectOtherPageCardImages(html, sourceUrl);
+        if (otherPageImages.size === 0) return ocrResults;
+        const withheld = [];
+        const kept = list.filter(result => {
+            const key = result && typeof result.url === 'string'
+                ? this.getDestinationImageKey(this.normalizeUrl(result.url, sourceUrl) || result.url)
+                : '';
+            if (!key || !otherPageImages.has(key)) return true;
+            withheld.push({ url: result.url, link: otherPageImages.get(key) });
+            return false;
+        });
+        if (withheld.length === 0) return ocrResults;
+        console.log(`🖼️🔗 OTHER PAGE'S CARD: ${withheld.length} poster reading(s) withheld from the prompt of ${sourceUrl} — each sits in a card of this page that links another page of the site (${withheld.slice(0, 3).map(entry => `${entry.url} → ${entry.link}`).join('; ')}${withheld.length > 3 ? '; …' : ''})`);
+        return kept;
     }
 
     // An event page that links to exactly ONE event on a ticketing platform
