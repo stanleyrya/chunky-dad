@@ -17103,8 +17103,24 @@ class AiWebParser {
         // The JSON-LD address carries the locality (e.g. "Portland, OR") — resolve city
         // and timezone from it directly so nothing downstream has to guess. Address only:
         // bar names produce false city matches ("Brooklyn Bowl" in Vegas).
+        // THE LOCALITY FIELD IS WHERE THE PAGE WRITES ITS TOWN. A
+        // PostalAddress with streetAddress "New York New York, 94-98 Bloom
+        // Street" and addressLocality "Manchester" (outsavvy.com, deck audit
+        // 2026-12-31: the venue is named after another city) names two
+        // configured cities in the joined string, and the first one in the
+        // config won — nyc, with New York's clock. The field the page fills
+        // for the town is asked first; the whole string only answers when
+        // that field is absent or names no configured city.
         if (address && cityConfig) {
-            const cityKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const postal = place && place.address && typeof place.address === 'object'
+                ? (Array.isArray(place.address) ? place.address[0] : place.address) : null;
+            const locality = postal && typeof postal.addressLocality === 'string' ? clean(postal.addressLocality) : '';
+            const localityKey = locality ? this.findCityKeyInText(locality, cityConfig, { placeName: true }) : '';
+            const wholeKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const cityKey = localityKey || wholeKey;
+            if (localityKey && wholeKey && localityKey !== wholeKey) {
+                console.log(`🧭 LOCALITY: "${title}" — JSON-LD address "${address}" spells ${wholeKey} in its street or venue name, and its addressLocality "${locality}" names ${localityKey} — the locality field decides`);
+            }
             if (cityKey) {
                 event.city = cityKey;
                 const timezone = this.getTimezoneForCity(cityKey, cityConfig);
@@ -17148,6 +17164,13 @@ class AiWebParser {
                     console.log(`🤖 AI Web: JSON-LD endDate offset ${endReanchor.claimedOffsetText} disagrees with ${event.timezone} (${endReanchor.zoneOffsetText} on that date) — kept wall clock ${endReanchor.wallClockText}: ${event.endDate.toISOString()} → ${endReanchor.date.toISOString()}`);
                     event.endDate = endReanchor.date;
                 }
+            }
+            // The start is now this zone's reading of the page's wall
+            // clock, not the instant the page stated: marked, so a later
+            // change of city reads the same clock in the right zone
+            // (SharedCore.rereadWallClockInZone).
+            if (startReanchor) {
+                event._wallClockZone = { zone: event.timezone, start: event.startDate.getTime(), end: event.endDate ? event.endDate.getTime() : null };
             }
         }
         // Dates without an explicit offset are wall-clock times anchored as UTC;
@@ -30400,11 +30423,50 @@ TEXT:
         // shipping the event with no recurrence at all.
         this.recoverScheduleMismatchedRrules(validated, report, aiEvent);
 
+        // === STEP 3.7: An end on the start's own day claims no new day ===
+        this.keepSameDayEndDate(validated, report, aiEvent);
+
         // === STEP 4: Return Result ===
         if (report.dropped.length > 0) {
             console.warn(`🤖 AI Web: Dropped ${report.dropped.length} field(s) lacking source evidence: ${report.dropped.map(entry => entry.key).join(', ')}`);
         }
         return { event: validated, report };
+    }
+
+    // AN END DATE THAT IS THE START'S OWN DAY CLAIMS NO NEW DAY. A row
+    // reading "March 5 / 6:30 pm - 9:00 pm" was answered endDate
+    // "2026-03-05" with the quote "6:30 pm - 9:00 pm" (norwaybears.com, deck
+    // audit 2026-12-31). The dateless-quote gate dropped it — rightly for a
+    // date the quote would have to prove, but this one only repeats the
+    // start, which was kept on its own quote. The drop left the field open,
+    // the retry pass was asked for an end date again, and answered the NEXT
+    // row's day ("March 6", cited from the helper data): the card ran 26.5
+    // hours. Dropped only for a dateless quote, and equal to the start date
+    // that passed: the value is put back, so nothing re-asks it. Any other
+    // drop reason, another day, or a start that did not pass: stays dropped.
+    keepSameDayEndDate(validated, report, aiEvent) {
+        try {
+            if (!validated || !report || !Array.isArray(report.dropped) || !aiEvent) return;
+            const dayOf = (value) => {
+                const match = typeof value === 'string' ? value.trim().match(/^(\d{4}-\d{2}-\d{2})(?:$|[T ])/) : null;
+                return match ? match[1] : '';
+            };
+            const startKey = Object.keys(validated).find(key => this.normalizePromptFieldName(key) === 'startdate');
+            const startDay = startKey ? dayOf(validated[startKey]) : '';
+            if (!startDay) return;
+            for (let index = report.dropped.length - 1; index >= 0; index--) {
+                const entry = report.dropped[index];
+                if (!entry || entry.field !== 'enddate' || entry.reason !== 'dateless-cited-evidence') continue;
+                const value = aiEvent[entry.key];
+                if (dayOf(value) !== startDay || Object.prototype.hasOwnProperty.call(validated, entry.key)) continue;
+                validated[entry.key] = value;
+                report.dropped.splice(index, 1);
+                if (Array.isArray(report.kept)) report.kept.push({ field: entry.field, key: entry.key, mode: entry.mode, reason: 'same-day-end' });
+                console.log(`📅 SAME-DAY END: kept enddate "${value}" — it is the start's own day (${startDay}), which passed on its own quote; an end on that day states no new date and is not asked again`);
+            }
+        } catch (_) {
+            // Never breaks validation: the drop stands.
+        }
     }
 
     // Apply the end-marker reassignment candidates collected by
@@ -34691,9 +34753,13 @@ TEXT:
             }
             if (!chosen) continue;
             const day = event.startDate;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(
                 day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), chosen.clock.hour, chosen.clock.minute));
-            if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
+            if (dayEdgeEnd) {
+                event.endDate = null;
+                console.log(`🕒 DAY EDGE: "${event.title}" — its 23:59 end was the edge of the all-day row, not a stated end; with a clock read from ${chosen.source.label}, no end kept`);
+            } else if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
                 event.endDate = new Date(event.startDate);
             }
             if (chosen.source.kind === 'title') event._startTimeFromTitle = true;
@@ -34702,6 +34768,24 @@ TEXT:
             console.log(`🕒 ${chosen.source.kind === 'title' ? 'TITLE' : 'CAPTION'} CLOCK: "${event.title}" listed with no time — ${chosen.source.label} states ${chosen.clock.raw}; start set to ${String(chosen.clock.hour).padStart(2, '0')}:${String(chosen.clock.minute).padStart(2, '0')} wall clock`);
         }
         return adopted;
+    }
+
+    // THE EDGE OF AN ALL-DAY ROW IS NOT AN END. A feed row flagged all-day
+    // is shaped midnight → 23:59:59 of its day. When the party's own
+    // poster, title or caption then gives the night its clock ("9PM -
+    // CLOSE": The Bear Calendar's CUM 2 DADDY, deck audit 2026-12-31) the
+    // start moves to 21:00 and the row's 23:59:59 stayed behind as the end
+    // — a 2 h 59 min party that nobody stated. On the start's own day that
+    // end is the day's edge: with a clock adopted and no end read, there
+    // is no end (the one end contract). A later day's edge is a span of
+    // days and is kept.
+    isAllDayEdgeEnd(endDate, dayStart) {
+        if (!(endDate instanceof Date) || Number.isNaN(endDate.getTime())) return false;
+        if (!(dayStart instanceof Date) || Number.isNaN(dayStart.getTime())) return false;
+        return endDate.getUTCHours() === 23 && endDate.getUTCMinutes() === 59
+            && endDate.getUTCFullYear() === dayStart.getUTCFullYear()
+            && endDate.getUTCMonth() === dayStart.getUTCMonth()
+            && endDate.getUTCDate() === dayStart.getUTCDate();
     }
 
     adoptFlyerClockForPlaceholderTimes(events) {
@@ -34724,15 +34808,18 @@ TEXT:
             const anyDatePattern = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?!\d)|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i;
             const namesThisDate = datePattern.test(text);
             if (!namesThisDate && anyDatePattern.test(text)) continue;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.start.hour, clock.start.minute));
             if (clock.end) {
                 let endDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.end.hour, clock.end.minute));
                 if (endDate.getTime() <= event.startDate.getTime()) endDate = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
                 event.endDate = endDate;
+            } else if (dayEdgeEnd) {
+                event.endDate = null;
             }
             event._startTimeFromFlyer = true;
             adopted++;
-            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock`);
+            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock${!clock.end && dayEdgeEnd ? '; its 23:59 end was the edge of the all-day row, not a stated end — no end kept' : ''}`);
         }
         return adopted;
     }

@@ -1154,6 +1154,52 @@ test('buildEventFromJsonLdNode resolves city and timezone from the address', () 
   assert.equal(bare[0].city, undefined);
 });
 
+// Deck audit 2026-12-31, outsavvy.com/event/38083: a Manchester venue named
+// "New York New York". The joined address named two configured cities and nyc
+// won; the 21:00 was then anchored in New York and carded Saturday 1:00 AM.
+test('w7 time: JSON-LD addressLocality decides the city, and a re-anchored wall clock is stamped with its zone', () => {
+  const parser = createParser();
+  const cityConfig = {
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] },
+    manchester: { timezone: 'Europe/London', patterns: ['manchester'] }
+  };
+  const node = (startDate, endDate, address) => ({
+    '@type': 'DanceEvent',
+    name: 'Two Tons of Fun (The BIGGEST Chub/Chaser Pop Night... Now in Manchester!)',
+    startDate, endDate,
+    url: 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr',
+    location: { '@type': 'Place', name: 'New York New York', address }
+  });
+  const postal = { '@type': 'PostalAddress', streetAddress: 'New York New York, 94-98 Bloom Street', addressLocality: 'Manchester', addressRegion: 'England', postalCode: 'M1 3LY' };
+  const logs = [];
+  const realLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let event; let stringAddress; let noLocality;
+  try {
+    event = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', postal), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // The same page with the address as one string: nothing says which name is the town, so the old read stands
+    // and the clock it anchors says which zone it was read in.
+    stringAddress = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', 'New York New York, 94-98 Bloom Street, Manchester, England M1 3LY'), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // A locality that names no configured city leaves the whole string to answer.
+    noLocality = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00-04:00', null, { '@type': 'PostalAddress', streetAddress: '554 W 28th St, New York', addressLocality: 'Chelsea' }), 'https://x.example/e/1', cityConfig);
+  } finally {
+    console.log = realLog;
+  }
+  assert.equal(event.city, 'manchester');
+  assert.equal(event.timezone, 'Europe/London');
+  assert.equal(event.startDate.toISOString(), '2027-03-26T21:00:00.000Z', 'Friday 9:00 PM, as the page says');
+  assert.equal(event.endDate.toISOString(), '2027-03-27T03:00:00.000Z');
+  assert.equal(event._wallClockZone, undefined, 'the stated offset agreed with the zone: the instant is the page\'s own');
+  assert.ok(logs.some(line => line.startsWith('🧭 LOCALITY:') && line.includes('names manchester')));
+
+  assert.equal(stringAddress.city, 'nyc');
+  assert.equal(stringAddress.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  assert.deepEqual(stringAddress._wallClockZone, { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: Date.parse('2027-03-27T07:00:00.000Z') });
+
+  assert.equal(noLocality.city, 'nyc');
+  assert.equal(noLocality._wallClockZone, undefined);
+});
+
 test('buildEventFromJsonLdNode never uses an address-shaped venue name as the bar', () => {
   const parser = createParser();
   const buildNode = (venueName, streetAddress = '10-90 Wyckoff Avenue, Queens, NY 11385') => ({
@@ -12043,6 +12089,42 @@ test('evidenceHasConcreteDateSignal separates schedule words from real dates', (
   assert.equal(parser.evidenceHasConcreteDateSignal(''), false);
 });
 
+// Deck audit 2026-12-31, norwaybears.com/en/events/: the first answer's end
+// date was the start's own day quoted from the time range; dropped, the retry
+// answered the next row's day and the meeting ran 26.5 hours.
+test('w7 time: an end date on the start\'s own day, dropped only for a dateless quote, is kept and not asked again', () => {
+  const parser = createParser();
+  const source = 'March 5\n6:30 pm - 9:00 pm\nNorway Bears annual meeting\nLocation: Ophelia Bar, Holbergs gate 19, Oslo (map)\nMore info..\nMarch 6\nMarch 6 - March 6';
+  const run = (answer, evidence) => {
+    const logs = [];
+    const realLog = console.log; const realWarn = console.warn;
+    console.log = (...args) => { logs.push(args.join(' ')); }; console.warn = () => {};
+    try {
+      const result = parser.validateAiEventEvidence({ ...answer, __fieldEvidence: evidence }, { html: source }, {}, null,
+        { evidenceContext: parser.buildAiEvidenceContextFromText(source), validationContext: { imageEvidenceUrls: new Set() } });
+      return { ...result, logs };
+    } finally { console.log = realLog; console.warn = realWarn; }
+  };
+  // The real first answer.
+  const first = run({ startDate: '2026-03-05', startTime: '18:30', endDate: '2026-03-05', endTime: '21:00' },
+    { startDate: 'March 5', startTime: '6:30 pm - 9:00 pm', endDate: '6:30 pm - 9:00 pm', endTime: '6:30 pm - 9:00 pm' });
+  assert.equal(first.event.startDate, '2026-03-05');
+  assert.equal(first.event.endDate, '2026-03-05', 'the end is on the start\'s day: nothing left to re-ask');
+  assert.equal(first.report.dropped.some(entry => entry.field === 'enddate'), false);
+  assert.equal(first.logs.filter(line => line.startsWith('📅 SAME-DAY END:')).length, 1);
+  // Another day on a dateless quote is still dropped.
+  const nextDay = run({ startDate: '2026-03-05', endDate: '2026-03-06' }, { startDate: 'March 5', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(nextDay.event.endDate, undefined);
+  assert.ok(nextDay.report.dropped.some(entry => entry.key === 'endDate' && entry.reason === 'dateless-cited-evidence'));
+  // A start that did not pass keeps nothing alive.
+  const noStart = run({ startDate: '2026-03-05', endDate: '2026-03-05' }, { startDate: 'Every Thursday', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(noStart.event.startDate, undefined);
+  assert.equal(noStart.event.endDate, undefined);
+  // A same-day end dropped for another reason (the page never states the day) stays dropped.
+  const unstated = run({ startDate: '2026-04-09', endDate: '2026-04-09' }, { startDate: 'April 9', endDate: 'April 9' });
+  assert.equal(unstated.event.endDate, undefined);
+});
+
 test('a date value with schedule-only evidence is dropped even when the value appears in the corpus', () => {
   const parser = createParser();
   const source = 'BLOWPOP Every Thursday at Massive free party 2026-01-01';
@@ -14578,6 +14660,35 @@ test('a listing with no time adopts the single clock its own poster states — f
   assert.equal(other.startDate.toISOString(), '2026-09-12T00:00:00.000Z', 'a poster for another date decides nothing');
   assert.equal(two.startDate.toISOString(), '2026-09-13T00:00:00.000Z', 'two different clocks decide nothing');
   assert.equal(timed.startDate.toISOString(), '2026-09-14T21:00:00.000Z', 'a timed event is untouched');
+});
+
+// Deck audit 2026-12-31, The Bear Calendar's "CUM 2 DADDY": an all-day row
+// (midnight → 23:59:59) whose poster says "9PM - CLOSE" was carded 9:00 PM –
+// 11:59 PM: the row's edge left behind as an end nobody stated.
+test('w7 time: a clock adopted on an all-day row drops the day-edge end; a later day\'s edge and a stated end stay', () => {
+  const parser = createParser();
+  const day = (d, h = 0, m = 0, sec = 0) => new Date(Date.UTC(2027, 3, d, h, m, sec));
+  parser.recordOcrImageTextEvidence('https://v.example/daddy.jpg', { text: 'CUM 2 DADDY\nDADDY ISSUES\nAPRIL 19TH\nSEATTLE EAGLE // 9PM - CLOSE' });
+  parser.recordOcrImageTextEvidence('https://v.example/range.jpg', { text: 'TEA DANCE APRIL 19TH 4pm - 8pm' });
+  const allDay = { title: 'CUM 2 DADDY', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const weekend = { title: 'CUM 2 DADDY WEEKEND', startDate: day(19), endDate: day(21, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const ranged = { title: 'TEA DANCE', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/range.jpg', _timezoneUnresolved: true };
+  const titled = { title: 'Bear Night 10PM', startDate: day(19), endDate: day(19, 23, 59, 59), _timezoneUnresolved: true };
+  const logs = [];
+  const originalLog = console.log; console.log = (...args) => { logs.push(args.join(' ')); };
+  try {
+    parser.adoptFlyerClockForPlaceholderTimes([allDay, weekend, ranged]);
+    parser.adoptTitleStatedClockForPlaceholderTimes([titled]);
+  } finally { console.log = originalLog; }
+  assert.equal(allDay.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(allDay.endDate, null, 'no end stated is no end');
+  assert.ok(logs.some(line => line.startsWith('🕒 FLYER CLOCK: "CUM 2 DADDY"') && line.includes('no end kept')));
+  assert.equal(weekend.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(weekend.endDate.toISOString(), '2027-04-21T23:59:59.000Z', 'a span of days keeps its last day');
+  assert.equal(ranged.endDate.toISOString(), '2027-04-19T20:00:00.000Z', 'the poster\'s own end');
+  assert.equal(titled.startDate.toISOString(), '2027-04-19T22:00:00.000Z');
+  assert.equal(titled.endDate, null);
+  assert.ok(logs.some(line => line.startsWith('🕒 DAY EDGE:')));
 });
 
 test('MEC grid reader: the page\'s own month plus the replayed feeds, de-duplicated per page+day; only on a MEC page', () => {

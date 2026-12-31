@@ -23767,6 +23767,26 @@ test('an evening start running into the next afternoon flags as a likely AM/PM t
   assert.match(flag.detail, /AM\/PM/);
 });
 
+// Deck audit 2026-12-31: whereto.party's row { start_date 2026-12-29, end_date
+// 2027-01-02, 21:00–03:00 } — five nights on the ticket page, one 78h card.
+test('w7 time: a span of a day or more from an evening start is flagged as several nights or a span of days, not an AM/PM slip', () => {
+  const core = new SharedCore({}, { eventSchema: EventSchema });
+  const event = {
+    title: 'BEEF. Brotherhood - New Year\'s Celebration Party',
+    startDate: new Date('2026-12-29T14:00:00.000Z'),   // Tue 9PM Bangkok
+    endDate: new Date('2027-01-01T20:00:00.000Z'),     // Sat 3AM Bangkok — 78h
+    timezone: 'Asia/Bangkok'
+  };
+  const flag = core.getEventSanityFlags(event).find(f => f.code === 'improbable-overnight-span');
+  assert.ok(flag);
+  assert.match(flag.detail, /starts 9PM local and runs 78h, to 03:00 4 day\(s\) later — more than one night/);
+  assert.doesNotMatch(flag.detail, /AM\/PM/);
+  // Never "corrected" by twelve hours.
+  const analyzed = { ...event, _sanityFlags: [flag] };
+  assert.equal(core.applyOvernightSpanCorrection(analyzed), false);
+  assert.equal(analyzed.endDate.toISOString(), '2027-01-01T20:00:00.000Z');
+});
+
 test('a genuine 10PM-8AM circuit party never flags improbable-overnight-span', () => {
   const core = new SharedCore({}, { eventSchema: EventSchema });
   const flags = core.getEventSanityFlags({
@@ -37824,6 +37844,61 @@ test('w1211d city: a city label the model read is not a place — the venue on i
   assert.equal(filedNyc.timezone, 'America/Los_Angeles');
   // The venue's name on somebody else's site is no venue-site fact.
   assert.deepEqual(core.readCityPlaceFacts({ title: 'x', bar: 'The Cuff Complex', city: 'nyc', website: 'https://thebearcalendar.example/e/1' }), []);
+});
+
+// Deck audit 2026-12-31: outsavvy.com's Manchester page, venue "New York New
+// York", JSON-LD "2027-03-26T21:00:00+00:00". Filed under nyc, the 21:00 was
+// anchored as New York time; the page pin moved the record to manchester and
+// the instant was kept: the card read Saturday 1:00 AM.
+test('w7 time: a wall clock read in the wrong city\'s zone is read again when the place moves the record', () => {
+  const cities = { ...W1211D_CITY_CITIES, manchester: { calendar: 'chunky-dad-manchester', timezone: 'Europe/London', patterns: ['manchester'], coordinates: { lat: 53.4808, lng: -2.2426 } } };
+  const core = new SharedCore(cities, { eventSchema: EventSchema, bars: W1211D_CITY_BARS });
+  const record = () => ({ title: 'Two Tons of Fun', bar: 'New York New York', address: 'New York New York, 94-98 Bloom Street, Manchester, England M1 3LY', location: '53.47689, -2.238043', pinSource: 'page', city: 'nyc', timezone: 'America/New_York',
+    startDate: new Date('2027-03-27T01:00:00.000Z'), endDate: new Date('2027-03-27T07:00:00.000Z') });
+  // Stamped by the reader that anchored the clock: the wall clock moves with the place.
+  const stamped = record();
+  SharedCore.stampWallClockZone(stamped, 'America/New_York');
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(stamped));
+  assert.equal(result, 'moved');
+  assert.equal(stamped.city, 'manchester');
+  assert.equal(stamped.timezone, 'Europe/London');
+  assert.equal(stamped.startDate.toISOString(), '2027-03-26T21:00:00.000Z', 'Friday 9:00 PM in Manchester');
+  assert.equal(stamped.endDate.toISOString(), '2027-03-27T03:00:00.000Z', '3:00 AM');
+  assert.deepEqual(stamped._wallClockZone, { zone: 'Europe/London', start: Date.parse('2027-03-26T21:00:00.000Z'), end: Date.parse('2027-03-27T03:00:00.000Z') });
+  assert.equal(lines.filter(line => line.startsWith('🕰️ WALL CLOCK:')).length, 1);
+  assert.doesNotMatch(lines.find(line => line.startsWith('🧭 CITY:')), /the instant it was read as/);
+  // Summer: the two zones are five hours apart both ways, and the day is kept.
+  const summer = { ...record(), startDate: new Date('2026-10-18T01:00:00.000Z'), endDate: new Date('2026-10-18T07:00:00.000Z') };
+  SharedCore.stampWallClockZone(summer, 'America/New_York');
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(summer));
+  assert.equal(summer.startDate.toISOString(), '2026-10-17T20:00:00.000Z', '21:00 BST');
+  assert.equal(summer.endDate.toISOString(), '2026-10-18T02:00:00.000Z');
+  // No stamp (an instant the source stated): the instant stands, as before.
+  const instant = record();
+  const quiet = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(instant));
+  assert.equal(instant.timezone, 'Europe/London');
+  assert.equal(instant.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  assert.match(quiet.lines.find(line => line.startsWith('🧭 CITY:')), /the start is the instant it was read as/);
+  // A stamp that describes another start (a merge took the start from another record): not moved.
+  const stale = record();
+  stale._wallClockZone = { zone: 'America/New_York', start: Date.parse('2027-03-27T02:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(stale));
+  assert.equal(stale.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  // A stamp of another zone than the one being left: not moved.
+  const otherZone = record();
+  otherZone._wallClockZone = { zone: 'America/Los_Angeles', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(otherZone));
+  assert.equal(otherZone.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  // An end that is not the stamped one keeps its distance from the start; ISO strings stay strings.
+  const strings = { ...record(), startDate: '2027-03-27T01:00:00.000Z', endDate: '2027-03-27T04:00:00.000Z' };
+  strings._wallClockZone = { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(strings));
+  assert.equal(strings.startDate, '2027-03-26T21:00:00.000Z');
+  assert.equal(strings.endDate, '2027-03-27T00:00:00.000Z');
+  // The zone-less clock the normalizer anchors is stamped where it is anchored.
+  const wall = { title: 'x', city: 'nyc', startDate: new Date('2027-03-26T21:00:00.000Z'), endDate: null, _timezoneUnresolved: true };
+  w1211dCityQuiet(() => core.resolveWallClockDates(wall));
+  assert.deepEqual(wall._wallClockZone, { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null });
 });
 
 // A followed link that answers with a file is not a page (run
