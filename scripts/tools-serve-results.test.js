@@ -1601,7 +1601,7 @@ test('renderReviewCard: a card back for a second look shows the earlier verdict,
   const html = renderReviewCard({ ...base, prior: { verdict: 'reject', stampedAt: '2026-09-16T12:13:11.506Z', reason: { tags: [], text: 'Image seems wrong?' }, drift: ['image', 'url'] } }, ctx);
   assert.ok(html.includes('class="prior"'));
   assert.ok(html.includes('You rejected this on 2026-09-16 — “Image seems wrong?”'));
-  assert.ok(html.includes('changed since: image, url'));
+  assert.ok(html.includes('changed since: picture, event page'));
   assert.ok(!renderReviewCard(base, ctx).includes('class="prior"'), 'no prior, no row');
 });
 
@@ -1626,7 +1626,7 @@ test('renderReviewCard: a night back because it differs from a decided sibling n
     bar: 'Eagle Wilton Manors', address: '2209 Wilton Dr', city: 'fort-lauderdale', location: '', source: 'ai-web', url: '', ticketUrl: '', image: '', cover: '', description: '', changes: {}
   }, display: {} };
   const html = renderReviewCard({ ...base, prior: { verdict: 'approve', stampedAt: '2026-09-18T13:42:00.000Z', reason: null, drift: ['image'], night: '2026-11-06' } }, ctx);
-  assert.ok(html.includes("You approved this party's 2026-11-06 night on 2026-09-18. This night differs: image."), html);
+  assert.ok(html.includes("You approved this party's 2026-11-06 night on 2026-09-18. This night differs: picture."), html);
 
   const merge = { kind: 'merge', key: 'event|bear happy hour|rawhide|2027-01-30', proposal: { ...base.proposal, title: 'Bear Happy Hour at Rawhide', bar: 'Rawhide', existingTitle: 'Bear Happy Hour',
     changes: { title: { from: 'Bear Happy Hour', to: 'Bear Happy Hour at Rawhide' }, bar: { from: 'Check instagram for this week’s location.', to: 'Rawhide' } } },
@@ -3215,4 +3215,11 @@ test('the twin card keeps both copies inside the card: its columns may shrink be
   const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
   assert.ok(html.includes('.twin-pair { display:grid; grid-template-columns:minmax(0, 1fr);'), 'a plain 1fr column grows to its longest unbreakable line');
   assert.match(html, /\.twin-side \{[^}]*min-width:0;[^}]*overflow-wrap:anywhere;/);
+});
+
+test('the second-look row names what changed in words, never in field code names', () => {
+  const { renderReviewPriorRow } = require('../tools/serve-results');
+  const html = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T10:00:00.000Z', drift: ['startDate', 'endDate', 'location', 'shortName', 'ticketUrl'] });
+  assert.ok(html.includes('Back for a second look: changed since: start, end, pin, short name, tickets.'), html);
+  assert.ok(!/startDate|endDate|shortName/.test(html));
 });

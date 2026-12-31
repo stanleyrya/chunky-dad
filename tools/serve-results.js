@@ -1221,13 +1221,17 @@ function renderReviewBarCard(entry, ctx = {}) {
 // something else for it (tools/review-queue.js attaches `prior`): say so,
 // with the earlier reason and what changed, so a fix gets its second look
 // with the first verdict in view.
+const REVIEW_PRIOR_FIELD_WORDS = { startDate: 'start', endDate: 'end', location: 'pin', url: 'event page', bar: 'venue', image: 'picture' };
 function renderReviewPriorRow(prior) {
     if (!prior || (prior.verdict !== 'reject' && prior.verdict !== 'approve')) return '';
     const when = prior.stampedAt ? String(prior.stampedAt).slice(0, 10) : '';
     const reason = prior.reason
         ? [Array.isArray(prior.reason.tags) ? prior.reason.tags.join(', ') : '', prior.reason.text || ''].filter(Boolean).join(' — ')
         : '';
-    const changed = Array.isArray(prior.drift) && prior.drift.length > 0 ? prior.drift.join(', ') : '';
+    // The fields in the words the change rows use, never their code names
+    // ("startDate, endDate" → "start, end").
+    const fieldWords = (field) => (REVIEW_PRIOR_FIELD_WORDS[field] || REVIEW_CHANGE_LABELS[field] || REVIEW_NOTES_LABELS[field] || String(field).replace(/([a-z])([A-Z])/g, '$1 $2')).toLowerCase();
+    const changed = Array.isArray(prior.drift) && prior.drift.length > 0 ? prior.drift.map(fieldWords).join(', ') : '';
     const drift = prior.night ? (changed || 'nothing visible') : (changed ? `changed since: ${changed}` : 'nothing changed');
     // A decision on another night of the same party: this night is on the
     // deck only because it looks different (a new flyer, another host).
