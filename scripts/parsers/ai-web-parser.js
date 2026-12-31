@@ -27732,6 +27732,118 @@ TEXT:
         return tokens;
     }
 
+    // Which day of the week (0 = Sunday … 6 = Saturday) a word names, in
+    // any language of the date vocabulary, or null. A short form names the
+    // day whose full names it begins, and only when every full name it
+    // begins is the same day ("sat", "thurs", "sab", "mer"; never "dim").
+    weekdayNamedByWord(word) {
+        const token = String(word || '');
+        if (token.length < 3) return null;
+        const vocab = this.getMultilingualDateVocabulary();
+        const byName = (vocab && vocab.weekdayIndexByName) || {};
+        const toSundayFirst = (mondayFirst) => (mondayFirst + 1) % 7;
+        if (token in byName) return toSundayFirst(byName[token]);
+        const named = new Set(Object.keys(byName).filter(name => name.startsWith(token)).map(name => byName[name]));
+        return named.size === 1 ? toSundayFirst(Array.from(named)[0]) : null;
+    }
+
+    // The page prints the value's month and day in a wording the substring
+    // variants (buildDateEvidenceVariants) cannot spell. Every variant puts
+    // a bare day number against a bare English month name, so a correct
+    // date was dropped as unsupported whenever the page wrote it any other
+    // common way (measured over the 16,578 cached date answers: 2,693
+    // failed the page check, and more than half of those were printed on
+    // the page in one of the wordings below). One family per rule:
+    //   • 'ordinal before the month' — "20th September", "Sunday 27th
+    //     September", "1st of October", "25th. Oct", "27. Sept", "07Feb2027".
+    // Each match is one calendar day, exactly as specific as "sep 20": the
+    // number is bounded on both sides (never a year's or a clock's digits)
+    // and the month name ends at a word boundary.
+    // A weekday printed right before the match must be one the value can
+    // have — in its own year, or in the year the window repair would move
+    // it to: "VIERNES 13 DICIEMBRE" does not corroborate a 13 December
+    // that falls on a Sunday (a flyer from another year). The older
+    // variants leave that to the year pin, which does not read these
+    // wordings, so the check is made here and a contradicted match
+    // corroborates nothing — the value is dropped, as it was before.
+    // `text` is lower-cased, whitespace-collapsed and diacritic-folded.
+    // Returns { family, printed } or null.
+    findPrintedDateWording(text, dateParts) {
+        const haystack = String(text || '');
+        const month = Number(dateParts && dateParts.month);
+        const day = Number(dateParts && dateParts.day);
+        const year = Number(dateParts && dateParts.year);
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return null;
+        const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const alternation = (names) => `(?:${names.slice().sort((a, b) => b.length - a.length).map(escape).join('|')})`;
+        const english = this.getEnglishMonthSpellings(month);
+        const patterns = [];
+        // "20th september", "1st of october", "25th. oct", "27. sept",
+        // "07feb2027": the day carries an ordinal mark, "of", or no gap.
+        patterns.push({
+            family: 'ordinal before the month',
+            regex: new RegExp(`(?:^|[^a-z0-9:.])(0?${day}(?:(?:st|nd|rd|th)\\.?\\s*(?:of\\s+)?|\\.\\s*|\\s+of\\s+|(?=[a-z]))${alternation(english)}(?![a-z]))`, 'g')
+        });
+        // The weekdays this value can still have: its own, and the one it
+        // gets if the year repair (adjustLikelyEventYear) moves its year.
+        const valueWeekdays = new Set();
+        if (Number.isFinite(year) && year > 0) {
+            const asGiven = new Date(year, month - 1, day, 12);
+            valueWeekdays.add(asGiven.getDay());
+            const repaired = this.yearRepairedDateQuietly(asGiven);
+            if (repaired) valueWeekdays.add(repaired.getDay());
+        }
+        let contradicted = null;
+        let found = null;
+        for (const pattern of patterns) {
+            for (const match of haystack.matchAll(pattern.regex)) {
+                const printed = match[1];
+                const start = match.index + match[0].length - printed.length;
+                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
+                const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
+                if (statedWeekday !== null && valueWeekdays.size > 0 && !valueWeekdays.has(statedWeekday)) {
+                    if (!contradicted) contradicted = { family: pattern.family, printed: `${before[1]} ${printed}` };
+                    continue;
+                }
+                if (!found) found = { family: pattern.family, printed };
+            }
+        }
+        if (contradicted) {
+            const logged = this._dateWordingContradictionsLogged || (this._dateWordingContradictionsLogged = new Set());
+            const logKey = `${year}-${month}-${day}|${contradicted.printed}`;
+            if (!logged.has(logKey)) {
+                logged.add(logKey);
+                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} cannot be that weekday — another year's date, not corroborated`);
+            }
+            return null;
+        }
+        return found;
+    }
+
+    // adjustLikelyEventYear without its out-of-window warning: asked here
+    // as a question, not applied.
+    yearRepairedDateQuietly(date) {
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            return this.adjustLikelyEventYear(date);
+        } catch (_) {
+            return null;
+        } finally {
+            console.warn = warn;
+        }
+    }
+
+    // The English spellings of a month the variants know: full, three
+    // letters, and September's "sept".
+    getEnglishMonthSpellings(month) {
+        const full = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][month - 1];
+        if (!full) return [];
+        const spellings = [full, full.slice(0, 3)];
+        if (month === 9) spellings.push('sept');
+        return Array.from(new Set(spellings));
+    }
+
     hasDateEvidence(evidenceContext, value) {
         const dateParts = this.extractDateEvidenceParts(value);
         if (!dateParts) {
@@ -27739,8 +27851,25 @@ TEXT:
         }
         const normalizedEvidence = String(evidenceContext && evidenceContext.normalized ? evidenceContext.normalized : '');
         if (!normalizedEvidence) return false;
-        const hasDateMatch = this.buildDateEvidenceVariants(dateParts)
+        let hasDateMatch = this.buildDateEvidenceVariants(dateParts)
             .some(variant => normalizedEvidence.includes(variant));
+        if (!hasDateMatch) {
+            // The wordings the substring variants cannot spell
+            // (findPrintedDateWording), asked only when they found nothing.
+            if (typeof evidenceContext.foldedForDateWording !== 'string') {
+                evidenceContext.foldedForDateWording = this.foldDiacritics(normalizedEvidence);
+            }
+            const wording = this.findPrintedDateWording(evidenceContext.foldedForDateWording, dateParts);
+            if (wording) {
+                hasDateMatch = true;
+                const logged = evidenceContext.dateWordingLogged || (evidenceContext.dateWordingLogged = new Set());
+                const logKey = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+                if (!logged.has(logKey)) {
+                    logged.add(logKey);
+                    console.log(`📅🔤 DATE WORDING: "${this.trimToMaxLength(String(value), 40)}" is on the page as "${wording.printed}" (${wording.family}) — kept as stated`);
+                }
+            }
+        }
         if (!hasDateMatch) return false;
         if (!dateParts.hasTime) return true;
         // T00:00 is the pipeline's "no time stated" placeholder (see
