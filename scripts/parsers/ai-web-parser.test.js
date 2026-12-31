@@ -27258,3 +27258,61 @@ test('sponsor link: a site the page links only under its Sponsors heading is not
   keep({ title: 'Pool Party', bar: 'The Gear Shop', website: 'https://gearshop.example/' }); // held at the sponsor's
   assert.equal(parser.applySponsorLinkGuard({ title: 'x', website: 'https://slickbrand.example' }, '', pageUrl), false);
 });
+
+test('card tail: a card\'s closing label with the next day\'s heading under it is not a listing', () => {
+  const parser = createParser();
+  const cards = [
+    { lines: ['PRE-WELCOME PARTY', 'Saturday, January 23 • 9 PM – Midnight', 'The Hotel Rooftop', 'Start the celebration early!', '🎟️ Included with Pass', '🍸 Cocktail Party'] },
+    { lines: ['WELCOME T-DANCE', 'Sunday, January 24 , 2027 • 3 PM – Midnight', 'Blue Rooftop', 'Included with Pass'] }
+  ];
+  assert.deepEqual(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027'], cards),
+    { cardTitle: 'PRE-WELCOME PARTY', heading: 'SUNDAY JANUARY 24, 2027' });
+  // A listing of its own: a name no card holds.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['DINNER SHOW', 'SUNDAY JANUARY 24, 2027'], cards), null);
+  // A card's NAME under another date is another night of that party.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['PRE-WELCOME PARTY', 'SUNDAY JANUARY 24, 2027'], cards), null);
+  // A clock makes it a listing with a time of its own.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027 • 6 PM'], cards), null);
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027', '18:00'], cards), null);
+  // The date is a card's own line: handled by the existing borrowed-date rules, not this one.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'Saturday, January 23 • 9 PM – Midnight'], cards), null);
+  // Text after the heading is more than a tail and a heading.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027', 'A new party by the pool'], cards), null);
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['SUNDAY JANUARY 24, 2027'], cards), null);
+});
+
+test('card tail: the coverage audit does not add a card\'s closing chip as a text window', () => {
+  const parser = createParser();
+  const blurb = 'Join bears from around the world for a night nobody forgets, with DJs and shows until late.';
+  const structured = [
+    { lines: ['PRE-WELCOME PARTY', 'Saturday, January 23 • 9 PM – Midnight', 'The Hotel Rooftop', blurb, '🍸 Cocktail Party'], html: '' },
+    { lines: ['WELCOME T-DANCE', 'Sunday, January 24 • 3 PM – Midnight', 'Blue Rooftop', blurb, '🪩 Dance Party'], html: '' }
+  ];
+  const pageLines = [
+    ...structured[0].lines, 'SUNDAY JANUARY 24, 2027',
+    ...structured[1].lines, 'DINNER SHOW', 'MONDAY JANUARY 25, 2027'
+  ];
+  const html = `<html><body>${pageLines.map(line => `<p>${line}</p>`).join('\n')}</body></html>`;
+  // The text splitter's windows, as it cut the real page: the chip that
+  // closes Saturday's card rides with Sunday's heading.
+  parser.buildFlatTextMultiEventSegments = () => [
+    { lines: structured[0].lines.slice(0, 4) },
+    { lines: ['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027'] },
+    { lines: structured[1].lines.slice(0, 4) },
+    { lines: ['DINNER SHOW', 'MONDAY JANUARY 25, 2027'] }
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let covered;
+  try {
+    covered = parser.coverUnclaimedDatedWindows(html, structured, 'https://week.example/planned-events/');
+  } finally {
+    console.log = originalLog;
+  }
+  const firstLines = covered.map(segment => segment.lines[0]);
+  assert.ok(!firstLines.includes('🍸 Cocktail Party'), `the chip opens no window: ${JSON.stringify(firstLines)}`);
+  assert.ok(firstLines.includes('DINNER SHOW'), 'a name no card holds is still added as a listing');
+  assert.ok(firstLines.includes('PRE-WELCOME PARTY') && firstLines.includes('WELCOME T-DANCE'));
+  assert.ok(logs.some(line => /🧷 CARD TAIL: "🍸 Cocktail Party" is the closing line of the card "PRE-WELCOME PARTY"/.test(line)), 'the rule logs when it fires');
+});

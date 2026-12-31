@@ -4842,6 +4842,37 @@ class AiWebParser {
             && /\p{L}{3,}/u.test(line.slice(opening.length));
     }
 
+    // A window that is one structured card's closing lines plus a date
+    // heading no card holds: every undated line of it sits in ONE card,
+    // below that card's own date line (so it is neither the card's name
+    // nor its date), the dated lines come after them, belong to no card
+    // and state no clock. Returns { cardTitle, heading } or null.
+    windowIsCardTailUnderNextHeading(lines, structuredSegments) {
+        const key = (line) => this.normalizeWhitespace(String(line || '')).toLowerCase();
+        const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
+        if (list.length < 2 || list.some(line => this.isClockLine(line))) return null;
+        const firstDated = list.findIndex(line => this.hasMultiEventDateSignal(line));
+        if (firstDated < 1) return null;
+        const names = list.slice(0, firstDated);
+        const dated = list.slice(firstDated);
+        if (!dated.every(line => this.hasMultiEventDateSignal(line))) return null;
+        if (dated.some(line => /\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*[ap]\.?m\b/i.test(line))) return null;
+        const segments = Array.isArray(structuredSegments) ? structuredSegments : [];
+        const cardKeys = segments.map(segment => (Array.isArray(segment && segment.lines) ? segment.lines : []).map(key));
+        if (dated.some(line => cardKeys.some(keys => keys.includes(key(line))))) return null;
+        for (let i = 0; i < segments.length; i++) {
+            const keys = cardKeys[i];
+            const cardLines = Array.isArray(segments[i].lines) ? segments[i].lines : [];
+            const ownDate = cardLines.findIndex(line => this.hasMultiEventDateSignal(line));
+            if (ownDate < 0) continue;
+            if (!names.every(line => keys.lastIndexOf(key(line)) > ownDate)) continue;
+            const cardTitle = this.deriveSegmentListingTitle(segments[i]) || cardLines[0] || '';
+            if (names.some(line => key(line) === key(cardTitle))) continue;
+            return { cardTitle, heading: dated[0] };
+        }
+        return null;
+    }
+
     windowDatedOnlyByMonthHeading(lines) {
         const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
         const dated = list.filter(line => this.hasMultiEventDateSignal(line));
@@ -6161,6 +6192,19 @@ class AiWebParser {
             const monthHeading = this.windowDatedOnlyByMonthHeading(lines);
             if (monthHeading) {
                 console.log(`🤖 AI Web: Coverage audit: "${this.deriveSegmentListingTitle(window) || lines[0]}" is dated only by the section heading "${monthHeading}" and states no clock — a heading's spillover, not a listing`);
+                continue;
+            }
+            // "🍸 Cocktail Party / SUNDAY JANUARY 24, 2027": the label that
+            // closes Saturday's card with the NEXT day's section heading
+            // under it. The splitter cuts at date lines, so a card's last
+            // line and the heading that follows the card make a window of
+            // their own, and it shipped as an event a day late with no
+            // time, link or place (beefdip.com/planned-events, run
+            // 2026-12-26). Fragments are not events.
+            const cardTail = this.windowIsCardTailUnderNextHeading(lines, structured);
+            if (cardTail) {
+                console.log(`🧷 CARD TAIL: "${lines[0]}" is the closing line of the card "${cardTail.cardTitle}" with the next section's heading "${cardTail.heading}" under it and states no clock — the card's tail, not a listing of its own`);
+                claimedCount++;
                 continue;
             }
             const card = cardResolver.resolveWindow(window);
