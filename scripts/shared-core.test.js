@@ -38142,3 +38142,76 @@ test('calendar twins: a day span on another clock is paired on the first day it 
   assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
     && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
 });
+
+// Deck audit 2026-12-31, Oslo: an aggregator's rows said only "Oslo"; the
+// venue+city map lookup lent them a road ("Sven Bruns gate, Oslo",
+// addressSource geo-poi) and the promoter's own page — "Ophelia Bar,
+// Holbergs gate 19" — lost the address arbitration to that road. A series
+// row whose page listed only another night of it kept the map's road too.
+test('crawl-out: a street the row\'s own page states replaces a street the map lent; another night at the same venue gives the venue\'s street', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, 0, 0));
+  const own = 'https://club.example/events/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Sven Bruns gate, Springfield', addressSource: 'geo-poi', location: '59.918974, 10.733822', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bears go Bowling', startDate: at(17, 3), endDate: at(19, 3), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Hammersborggata, Springfield', addressSource: 'geo-poi', location: '59.915776, 10.7507', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 5), endDate: at(23, 5), timezone: 'UTC', bar: 'The Cellar', address: 'Nedre gate, Springfield', addressSource: 'geo-poi', website: own, isBearEvent: true }
+    ] },
+    [own]: { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Holbergs gate 19', addressSource: 'page', location: '59.9185, 10.734', pinSource: 'geocoded-exact' },
+      // The page's only bowling night read is a later one.
+      { title: 'Bears go Bowling', startDate: at(17, 31), endDate: at(19, 31), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Torggata 16, 0181 Springfield', addressSource: 'page', location: '59.9149, 10.7502', pinSource: 'geocoded-exact' },
+      // A page record that names the venue and no street lends nothing.
+      { title: 'Bear Cave', startDate: at(21, 40), endDate: at(23, 40), timezone: 'UTC', bar: 'The Cellar' }
+    ] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+
+  const pub = byTitle('Bear Pub');
+  assert.equal(pub.address, 'Holbergs gate 19', logs.filter(line => /MAP LINE|CRAWL-OUT|MERGE/.test(line)).join('\n'));
+  assert.equal(pub.addressSource, 'page', 'the stamp follows the address that won');
+  assert.equal(pub.location, '59.9185, 10.734', 'and so does the pin of the stated street');
+  assert.equal(logs.filter(line => line.includes('🗺️ MAP LINE: "Bear Pub"')).length, 1);
+
+  const bowling = byTitle('Bears go Bowling');
+  assert.equal(SharedCore.toEpochMillis(bowling.startDate), at(17, 3).getTime(), 'the row keeps its night');
+  assert.equal(bowling.address, 'Torggata 16, 0181 Springfield');
+  assert.equal(bowling.addressSource, 'page');
+  assert.equal(bowling.location, '59.9149, 10.7502');
+  assert.equal(logs.filter(line => line.includes('🗺️ VENUE STREET: "Bears go Bowling"')).length, 1);
+
+  const cave = byTitle('Bear Cave');
+  assert.equal(cave.address, 'Nedre gate, Springfield', 'no stated street, the map\'s line stays');
+  assert.equal(cave.addressSource, 'geo-poi');
+});
+
+test('address merge: a map-lent street yields to a stated numbered line on either side; a stated town decides nothing', () => {
+  const core = new SharedCore({ oslo: { timezone: 'Europe/Oslo', patterns: ['oslo'] } }, { eventSchema: EventSchema });
+  const lent = { address: 'Sven Bruns gate, Oslo', addressSource: 'geo-poi' };
+  const stated = { address: 'Holbergs gate 19', addressSource: 'page' };
+  const run = (a, b) => {
+    const original = console.log;
+    console.log = () => {};
+    try { return core.resolveMapLentAddressConflict(a.address, b.address, { eventTitle: 'Bear Pub', records: { a, b } }); } finally { console.log = original; }
+  };
+  assert.equal(run(lent, stated).winner, 'b');
+  assert.equal(run(stated, lent).winner, 'a');
+  // A saved calendar address carries no stamp: it is a stated line.
+  assert.equal(run({ address: 'Holbergs gate 19' }, lent).winner, 'a');
+  assert.equal(run(lent, { address: 'Oslo', addressSource: 'page' }), null, 'a town names no street');
+  assert.equal(run(lent, { address: 'Karl Johans gate 1', addressSource: 'geo-poi' }), null, 'two map lines');
+  assert.equal(run(stated, { address: 'Torggata 16', addressSource: 'page' }), null, 'two stated lines');
+  assert.equal(run(lent, { address: 'Torggata 16', addressSource: 'inferred' }), null);
+});
