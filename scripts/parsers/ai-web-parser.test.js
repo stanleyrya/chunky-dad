@@ -9037,6 +9037,35 @@ test('normalizeAiEvent combines an extracted startTime with the derived occurren
   assert.equal(event._recurringNoStartTime, undefined, 'a stated start time keeps the ICS export');
 });
 
+test('ticket page: a rule read off a page that titles itself "<name> Tickets" is dropped; the dated night stays', () => {
+  // Deck audit 2026-12-31: atlantaeagle.com/event/first-friday-express-lane/
+  // lands on "First Friday Tickets – Atlanta Eagle", a skip-the-line ticket
+  // page, and was offered as a monthly series "First Friday".
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(2026, 11, 29, 15, 0, 0);
+  const cityConfig = { atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } };
+  const page = (titleTag) => ({ url: 'https://venue.example/event/first-friday-express-lane/', html: `<html><head><title>${titleTag}</title></head><body><h1>First Friday Tickets</h1><p>This month, we\u2019re offering our usual EXPRESS ENTRY.</p></body></html>` });
+  const ai = () => ({ title: 'First Friday', rrule: 'FREQ=MONTHLY;BYDAY=1FR', startDate: '2027-01-01', startTime: '21:00', city: 'atlanta' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let ticket; let plain;
+  try {
+    ticket = parser.normalizeAiEvent(ai(), {}, page('First Friday Tickets &#8211; Atlanta Eagle'), cityConfig, null);
+    plain = parser.normalizeAiEvent(ai(), {}, page('First Friday &#8211; Atlanta Eagle'), cityConfig, null);
+  } finally { console.log = original; }
+  assert.ok(ticket, 'the dated night survives');
+  assert.ok(!ticket.recurrenceRule, 'no rule');
+  assert.ok(!ticket._recurring, 'not a series');
+  assert.equal(ticket.startDate.toISOString(), '2027-01-02T02:00:00.000Z');
+  assert.ok(logs.some(line => line.startsWith('🎟️ TICKET PAGE: dropped rule FREQ=MONTHLY;BYDAY=1FR for "First Friday"')), logs.filter(l => l.includes('TICKET')).join('\n'));
+  assert.equal(plain.recurrenceRule, 'FREQ=MONTHLY;BYDAY=1FR', 'the event\'s own page keeps its rule');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('Get Tickets | First Friday')), false);
+  assert.equal(parser.pageTitlesItselfTicketsFor('Bear Night', page('Bear Night Tickets, Sat, Jan 9 | Platform')), false, 'a platform\'s dated title is not the bare product name');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('First Friday Tickets | Venue')), true);
+});
+
 test('normalizeAiEvent still discards dateless events with unsupported or missing rrules', () => {
   global.EventSchema = EventSchema;
   const parser = createParser();

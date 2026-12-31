@@ -26100,6 +26100,32 @@ class AiWebParser {
         return this.getPageCollectionNames(htmlData).some(name => normalize(name) === normalizedTitle);
     }
 
+    // True when the page's own <title> or og:title, in one of its
+    // separator-delimited segments, is exactly the given event title
+    // followed by "ticket(s)" ("First Friday Tickets – Atlanta Eagle").
+    pageTitlesItselfTicketsFor(title, htmlData) {
+        const normalize = (value) => String(value || '')
+            .toLowerCase()
+            .replace(/&[a-z0-9#]+;/gi, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const normalizedTitle = normalize(title);
+        if (!normalizedTitle) return false;
+        const pageTitles = [
+            this.getPageOgTitle(htmlData),
+            this.extractTitlePart(htmlData && typeof htmlData.html === 'string' ? htmlData.html : '')
+        ];
+        for (const pageTitle of pageTitles) {
+            if (!pageTitle) continue;
+            for (const segment of String(pageTitle).split(/\s[|–—-]\s|&#8211;|&ndash;|&mdash;|\|/)) {
+                const normalizedSegment = normalize(segment);
+                if (normalizedSegment === `${normalizedTitle} tickets` || normalizedSegment === `${normalizedTitle} ticket`) return true;
+            }
+        }
+        return false;
+    }
+
     titleEchoesPageTitleSegment(title, htmlData) {
         const normalize = (value) => String(value || '')
             .toLowerCase()
@@ -32565,8 +32591,19 @@ TEXT:
         // recurring-withhold machinery (never a calendar write; ICS export
         // only). Multiple distinct patterns with no clear association →
         // fail closed, event dies on the required-startDate guard as today.
+        // A TICKET PAGE STATES NO SCHEDULE. A page whose own title is the
+        // event's name followed by "Tickets" sells admission to one dated
+        // night; a rule the model read off it rests on the product's name
+        // ("First Friday Tickets" → every first Friday), and the series card
+        // built from it wears that month's flyer, price and blurb (deck
+        // audit 2026-12-31). The dated night stays; the rule is dropped.
+        const ticketPageRuleDropped = Boolean(recurrenceRule && title && this.pageTitlesItselfTicketsFor(title, htmlData));
+        if (ticketPageRuleDropped) {
+            console.log(`🎟️ TICKET PAGE: dropped rule ${recurrenceRule} for "${title}" — the page titles itself "${title} Tickets": a ticket page sells one dated night, it states no schedule`);
+            recurrenceRule = '';
+        }
         let dayPhraseSynthesis = null;
-        if (!startDate && title && !recurrenceRule) {
+        if (!startDate && title && !recurrenceRule && !ticketPageRuleDropped) {
             const dayPhraseSource = htmlData && typeof htmlData.segmentText === 'string' && htmlData.segmentText.trim()
                 ? htmlData.segmentText
                 : (htmlData && typeof htmlData.html === 'string' ? htmlData.html : '');
