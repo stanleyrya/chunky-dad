@@ -2024,6 +2024,9 @@ test('geo-POI harvest: extractPlacemarkPoiNames takes name + areasOfInterest, sk
 test('geo-POI matching: full-name equality with symmetric generic-suffix stripping, never substrings', () => {
   const normalizer = createOsmNormalizer();
   assert.equal(normalizer.poiNameMatchesBar('Massive', 'MASSIVE'), true, 'case-insensitive');
+  assert.equal(normalizer.poiNameMatchesBar('Club Café', 'Club Cafe'), true, 'an accent is not another name');
+  assert.equal(normalizer.poiNameMatchesBar('Club Cafe', 'Club Café'), true, 'either side');
+  assert.equal(normalizer.poiNameMatchesBar('Club Café', 'Club Cafeteria'), false, 'still full-name equality');
   assert.equal(normalizer.poiNameMatchesBar('Massive Nightclub', 'Massive'), true, 'generic suffix strips');
   assert.equal(normalizer.poiNameMatchesBar('Massive', 'Massive Nightclub'), true, 'suffix strips symmetrically');
   assert.equal(normalizer.poiNameMatchesBar('Massive Night Club', 'Massive'), true, 'two-token "night club" form');
