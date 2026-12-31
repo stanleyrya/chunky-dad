@@ -8400,7 +8400,7 @@ test('mergeParsedEvents: _coverFromJsonLdOffers follows the winning cover, never
     cover: { pick: 'existing', value: '$15-$30', reason: 'door price range' }
   });
   const droppedStamp = await core.mergeParsedEvents(pricedExisting, stampedIncoming, { httpAdapter: adapter });
-  assert.equal(adapter.calls.length, 1, 'price-vs-price covers still arbitrate');
+  assert.equal(adapter.calls.length, 0, 'a stated price stands over the vendor\'s computed one without arbitration');
   assert.equal(droppedStamp.cover, '$15-$30');
   assert.equal(droppedStamp._coverFromJsonLdOffers, undefined,
     'a stamp for the losing cover must not shadow the winning one');
@@ -29881,6 +29881,23 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('parser merge: a stated cover stands over a ticket vendor\'s computed tier price, in either order, with no arbitration', async () => {
+  const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
+  const base = { startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', source: 'ai-web', _fieldPriorities: { cover: { priority: ['ai-web'], merge: 'ai' } } };
+  const stated = () => ({ ...base, title: 'ONYX Gear Night', cover: '$25' });
+  const computed = () => ({ ...base, title: 'First Friday: Express Entry - January', cover: '$20', _coverFromJsonLdOffers: true });
+  core.arbitrateFieldConflictsWithAi = async () => { throw new Error('the cover must not reach arbitration'); };
+  for (const [a, b] of [[stated(), computed()], [computed(), stated()]]) {
+    const { result: merged, logs } = await (async () => {
+      const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+      try { return { result: await core.mergeParsedEvents(a, b, {}), logs: lines }; } finally { console.log = original; }
+    })();
+    assert.equal(merged.cover, '$25', logs.join('\n'));
+    assert.ok(!merged._coverFromJsonLdOffers, 'the stamp describes the kept cover');
+    assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('"$25"') && line.includes('"$20"')), logs.join('\n'));
+  }
+});
+
 test('link year: a ticket link whose own address dates another edition is dropped; a bare year in a slug is a name', () => {
   const core = createCore();
   const cruise = { title: 'New Year BearCruise', startDate: new Date('2027-12-30T05:00:00.000Z'), endDate: new Date('2028-01-03T05:00:00.000Z') };
@@ -35364,7 +35381,7 @@ test('crawl-out: a ticket vendor\'s computed price never replaces a cover the ro
   }
   const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
   assert.equal(byTitle['Cheers Bear Party'].cover, '25-30 €', logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
-  assert.ok(logs.some(line => line.startsWith('🧭💶 CRAWL-OUT COVER: "Cheers Bear Party"') && line.includes('26.64 EUR') && line.includes('25-30 €')));
+  assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('26.64 EUR') && line.includes('25-30 €')), logs.filter(line => line.includes('COVER')).join('\n'));
   assert.equal(byTitle['Other Bear Party'].cover, '12.50 EUR', 'nothing stated: the computed price fills the blank');
   assert.equal(byTitle['Other Bear Party']._coverFromJsonLdOffers, true, 'and stays marked as computed');
   assert.equal(byTitle['Third Bear Party'].cover, '15 € at the door', 'a cover the page states in words still wins over the row');

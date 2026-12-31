@@ -22141,22 +22141,15 @@ Rules:
             for (const [field, value] of Object.entries(before)) {
                 if (field.startsWith('_')) merged[field] = value;
             }
-            // A PRICE A TICKET VENDOR COMPUTED IS NOT A PRICE ANYONE STATED.
-            // The page's cover came from its structured offers (stamped
-            // _coverFromJsonLdOffers: one tier's fee-inclusive total —
-            // "26.64 EUR"), and the row states a cover in its own words
-            // ("25-30 €", where the organiser says presale €25 plus fees,
-            // door €30; deck audit 2026-12-31). The stated one stands; with
-            // nothing stated the computed one fills the blank and keeps its
-            // stamp, so a stated price read later can still replace it.
+            // A price a ticket vendor computed stays marked as one. The
+            // fold itself keeps a cover the row STATES over the page's
+            // structured-offers price (mergeParsedEvents, MERGE COVER);
+            // when the row states none, the computed price fills the blank
+            // and keeps its stamp — the loop above copied the row's stamps
+            // over it — so a stated price read later can still replace it.
             if (child._coverFromJsonLdOffers && !blank(merged.cover)
                 && this.serializeArbitrationValue('cover', merged.cover) === this.serializeArbitrationValue('cover', child.cover)) {
-                if (!blank(before.cover) && !before._coverFromJsonLdOffers) {
-                    console.log(`🧭💶 CRAWL-OUT COVER: "${before.title || 'event'}" ← ${url}: the page's cover "${show(child.cover)}" is a ticket vendor's computed price (structured offers); the row states "${show(before.cover)}" — the stated cover stands`);
-                    merged.cover = before.cover;
-                } else {
-                    merged._coverFromJsonLdOffers = true;
-                }
+                merged._coverFromJsonLdOffers = true;
             }
             // What the record already says and its page does not say better:
             // a span of several days is never cut down to the one night (or
@@ -24423,6 +24416,33 @@ Rules:
             // 20261109-053706: the item page's "Muscle Mommy Pageant — \u200e"
             // replaced the collection's "Muscle Mommy Pageant" because only
             // the item page's source was in the priority list).
+            // A PRICE A TICKET VENDOR COMPUTED YIELDS TO A PRICE SOMEONE
+            // STATED. One side's cover came from structured offers (stamped
+            // _coverFromJsonLdOffers: a tier's total, fees in, whatever tier
+            // the vendor lists) and the other side states a cover of its
+            // own: the stated one stands, with no arbitration — the model
+            // picked an "Express Entry" tier's $20 over the event's own $25
+            // because "the lower cover charge is more consistent" (deck
+            // audit 2026-12-31). Same rule as the calendar merge's.
+            if (fieldName === 'cover' && !isEmpty(existingValue) && !isEmpty(newValue)
+                && Boolean(existingEvent._coverFromJsonLdOffers) !== Boolean(newEvent._coverFromJsonLdOffers)
+                && this.serializeArbitrationValue('cover', existingValue) !== this.serializeArbitrationValue('cover', newValue)) {
+                const statedIsExisting = Boolean(newEvent._coverFromJsonLdOffers);
+                const chosenValue = statedIsExisting ? existingValue : newValue;
+                const computed = statedIsExisting ? newValue : existingValue;
+                mergedEvent[fieldName] = chosenValue;
+                console.log(`🔒💶 MERGE COVER: "${mergeEventTitle}" field=cover kept the stated "${this.serializeArbitrationValue('cover', chosenValue)}" — "${this.serializeArbitrationValue('cover', computed)}" is a ticket vendor's computed tier price (structured offers), not a price the event states`);
+                mergeDecisions.push({
+                    field: fieldName,
+                    existingValue: existingValue,
+                    newValue: newValue,
+                    chosenValue: chosenValue,
+                    reason: 'a stated cover stands over a ticket vendor\'s computed tier price',
+                    source: 'deterministic'
+                });
+                return;
+            }
+
             if (fieldName === 'title') {
                 const unmarked = SharedCore.pickTitleWithoutInvisibleMarks(existingValue, newValue);
                 if (unmarked) {
