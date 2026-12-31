@@ -136,6 +136,10 @@ body { overscroll-behavior-y:none; }
 .kind-bar { background:rgba(80,120,255,.14); color:#4a6cf7; }
 .kind-dropped { background:rgba(208,69,60,.14); color:var(--no); }
 .kind-notice { background:rgba(142,148,182,.16); color:var(--muted); }
+/* A title, a host or quoted poster text can be one unbroken run of letters
+   (a URL inside the quote): it wraps inside the card instead of running
+   off its right edge, where the card clips it. */
+.card-body h2, .card-body .line { overflow-wrap:anywhere; }
 .kind-gone { background:rgba(122,92,199,.16); color:#7a5cc7; }
 /* Manual cards: the assistant's one-offs — teal, a band across the top, a tinted body. */
 .kind-manual { background:rgba(0,140,140,.18); color:#0a7f7f; }
@@ -917,8 +921,10 @@ window.__startDeck = function () {
     var disabled = list.length === 0;
     ['btn-reject', 'btn-skip', 'btn-approve', 'btn-ask'].forEach(function (id) { document.getElementById(id).disabled = disabled; });
     var removalOnTop = list.length > 0 && isRemoval(list[0].cards[0]);
-    document.querySelector('#btn-approve .lb').textContent = removalOnTop ? 'Keep it' : friendMode ? 'Looks right' : 'Approve';
-    document.querySelector('#btn-reject .lb').textContent = removalOnTop ? 'Take it off' : friendMode ? 'Not right' : 'Not yet';
+    // A notice card only informs: both buttons say what either swipe does.
+    var noticeOnTop = list.length > 0 && isNotice(list[0].cards[0]);
+    document.querySelector('#btn-approve .lb').textContent = noticeOnTop ? 'Seen' : removalOnTop ? 'Keep it' : friendMode ? 'Looks right' : 'Approve';
+    document.querySelector('#btn-reject .lb').textContent = noticeOnTop ? 'Seen' : removalOnTop ? 'Take it off' : friendMode ? 'Not right' : 'Not yet';
     // Maybe parks a new or a not-bear card; on a parked card the same
     // button takes the maybe back.
     var topCard = list.length > 0 ? list[0].cards[0] : null;
@@ -2114,6 +2120,7 @@ window.__startDeck = function () {
     var lockedD = false, atTop = false;
     var conflict = isConflict(card.cards[0]);
     var removal = isRemoval(card.cards[0]);
+    var notice = isNotice(card.cards[0]);
     var okStamp = el.querySelector('.stamp.ok'), noStamp = el.querySelector('.stamp.no'), askStamp = el.querySelector('.stamp.ask');
     var frame = null;
     // A left swipe has three directions: UP-left = not bear (done, no
@@ -2142,8 +2149,9 @@ window.__startDeck = function () {
       if (noStamp) {
         noStamp.style.opacity = Math.max(0, Math.min(1, -dx / 90));
         var zone = leftZone();
-        // A conflict card has one left answer, whatever the angle.
-        var label = removal ? 'TAKE IT OFF' : conflict ? 'NOT BEAR' : zone === 'notbear' ? 'NOT BEAR' : zone === 'fix' ? 'NEEDS FIX' : 'NOT YET';
+        // A conflict card has one left answer, whatever the angle; a
+        // notice card's left is "seen", like its right.
+        var label = notice ? 'SEEN' : removal ? 'TAKE IT OFF' : conflict ? 'NOT BEAR' : zone === 'notbear' ? 'NOT BEAR' : zone === 'fix' ? 'NEEDS FIX' : 'NOT YET';
         if (noStamp.textContent !== label) noStamp.textContent = label;
       }
     }
