@@ -2465,6 +2465,12 @@ class AiWebParser {
                         const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
                         if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
+                    this.applySignUpPlaceGuard(event, [
+                        ...(Array.isArray(segmentHtmlData.ocrResults) ? segmentHtmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                        ...String(segmentHtmlData.segmentText || '').split('\n')
+                    ]);
+                    this.applySponsorLinkGuard(event, htmlData && htmlData.html, sourceUrl);
+                    this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, segmentHtmlData.ocrResults);
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
                     // record, after the card's own link was adopted, before
@@ -2928,6 +2934,188 @@ class AiWebParser {
             || /[?&]rru=add(?:subscription|event)/.test(lowerUrl)
             || /[?&]action=template(?:[&#]|$)/.test(lowerUrl)
             || /webcal(?::|%3a)(?:\/\/|%2f%2f)/.test(lowerUrl);
+    }
+
+    // ── A SPONSOR'S SITE IS NOT THE EVENT'S LINK ────────────────────────
+    // A poster prints its sponsors' logos and domains along its foot, and
+    // the model, asked for a website, hands one back: three Key West pool
+    // parties shipped linking a lube brand whose domain closes each flyer
+    // (bearworldmag.com, run 2026-12-26). The poster cannot say whose
+    // domain it is — the PAGE does: the article links that site once,
+    // under its "Sponsors" heading. A host the page links ONLY as a
+    // sponsor (every anchor to it sits under a heading, or after words in
+    // its own block, that say "sponsor") is not this event's website,
+    // url or ticket link. A host the page links anywhere else, or does
+    // not link at all, is left alone; so is a sponsor the event is named
+    // for.
+    //
+    // Returns the sponsor's name as the page prints it, or ''.
+    findSponsorOnlyLinkName(pageHtml, linkUrl) {
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:)?\/\/([^/?#"'\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const host = hostOf(linkUrl);
+        const html = String(pageHtml || '');
+        if (!host || !html) return '';
+        const text = (fragment) => this.normalizeWhitespace(String(fragment || '').replace(/<[^>]*>/g, ' '));
+        const saysSponsor = (value) => /\b(?:sponsor(?:s|ed|ing)?|patrocin\p{L}*)\b/iu.test(value);
+        const anchorPattern = /<a\b[^>]*\bhref\s*=\s*["']?([^"'\s>]+)[^>]*>([\s\S]*?)<\/a\s*>/gi;
+        let name = '';
+        let found = 0;
+        let match;
+        while ((match = anchorPattern.exec(html)) !== null) {
+            if (hostOf(match[1]) !== host) continue;
+            found++;
+            const before = html.slice(Math.max(0, match.index - 6000), match.index);
+            const blockStart = Math.max(...['<p', '<li', '<div', '<td', '<section', '<article', '<h'].map(tag => before.toLowerCase().lastIndexOf(tag)));
+            // The anchor's own sentence, not its whole paragraph: "want to
+            // sponsor, or interested in competing? … fill out the form:
+            // <a>" links a sign-up form, not a sponsor.
+            const ownBlock = blockStart >= 0 ? text(before.slice(blockStart)).split(/[.!?](?:\s|$)/).pop() : '';
+            let heading = '';
+            const headingPattern = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]\s*>/gi;
+            let headingMatch;
+            let headingEnd = 0;
+            while ((headingMatch = headingPattern.exec(before)) !== null) {
+                heading = text(headingMatch[1]);
+                headingEnd = headingMatch.index + headingMatch[0].length;
+            }
+            const crossesArticle = /<\/article\s*>/i.test(before.slice(headingEnd));
+            const underSponsorHeading = heading && heading.length <= 60 && saysSponsor(heading) && !crossesArticle;
+            if (!underSponsorHeading && !saysSponsor(ownBlock)) return '';
+            if (!name) name = text(match[2]) || host;
+        }
+        return found > 0 ? name : '';
+    }
+
+    applySponsorLinkGuard(event, pageHtml, sourceUrl = '') {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const pageHost = hostOf(sourceUrl);
+        let cleared = false;
+        for (const field of ['website', 'url', 'ticketUrl']) {
+            const value = typeof event[field] === 'string' ? event[field].trim() : '';
+            if (!value || hostOf(value) === pageHost) continue;
+            const link = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+            const sponsor = this.findSponsorOnlyLinkName(pageHtml, link);
+            if (!sponsor) continue;
+            // A sponsor the event is named for, or held at, is its own
+            // link after all (a host hotel on the sponsor wall, a party
+            // brand that also sponsors the week).
+            const named = `${event.title || ''} ${event.bar || ''}`.toLowerCase();
+            const label = hostOf(value).split('.')[0];
+            const squash = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '');
+            if (sponsor.length >= 3 && named.includes(sponsor.toLowerCase())) continue;
+            if (label.length >= 4 && squash(named).includes(squash(label))) continue;
+            if (named.split(/[^\p{L}\p{N}]+/u).some(word => word.length >= 4 && label.includes(word))) continue;
+            delete event[field];
+            cleared = true;
+            console.log(`🤝 SPONSOR LINK: cleared ${field} ${value} for "${event.title || 'event'}" — the page links that site only as a sponsor ("${sponsor}"), not as this event's page`);
+        }
+        return cleared;
+    }
+
+    // ── THE PAGE SPELLS WHAT THE POSTER READER MISREAD ──────────────────
+    // A venue name read off a poster carries the reader's slips: "The
+    // Trust POOL CLUB" for the Tryst (theurbanbear.com/fibw, run
+    // 2026-12-26), while the page's own text, two paragraphs down, says
+    // "Mega Pool Party at The Tryst Pool Club". When a venue name of two
+    // or more words is printed on a poster of this page and NOT in the
+    // page's text, and the text holds the same phrase with exactly one
+    // word (4+ letters) one edit away, the page's spelling is the name.
+    // One candidate only: two different near-spellings on the page
+    // settle nothing and the poster's reading stays.
+    applyPageSpellingToPosterVenue(event, pageHtml, ocrResults) {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        const words = bar.split(' ').filter(Boolean);
+        if (words.length < 2 || bar.length < 8) return false;
+        // Length-preserving, so a match in the folded text is the same
+        // span of the page's own text.
+        const fold = (value) => String(value || '').replace(/[’‘`]/g, "'").toLowerCase();
+        const posterText = fold((Array.isArray(ocrResults) ? ocrResults : [])
+            .map(ocr => (ocr && typeof ocr.text === 'string' ? ocr.text : '')).join('\n')).replace(/\s+/g, ' ');
+        if (!posterText.includes(fold(bar))) return false;
+        const pageText = this.normalizeWhitespace(String(pageHtml)
+            .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/&amp;/gi, '&').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#8217;|&rsquo;|&#39;|&apos;/gi, "'"));
+        const foldedPage = fold(pageText);
+        if (foldedPage.length !== pageText.length || foldedPage.includes(fold(bar))) return false;
+        const escape = (value) => fold(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stated = new Map();
+        for (let i = 0; i < words.length; i++) {
+            const misread = fold(words[i]).replace(/[^\p{L}\p{N}]/gu, '');
+            if (misread.length < 4) continue;
+            const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words.map((word, index) => (index === i ? "([\\p{L}\\p{N}']+)" : escape(word))).join('\\s+')}(?![\\p{L}\\p{N}])`, 'gu');
+            let match;
+            while ((match = pattern.exec(foldedPage)) !== null) {
+                const candidate = match[1].replace(/[^\p{L}\p{N}]/gu, '');
+                if (candidate.length < 4 || this.boundedEditDistance(misread, candidate, 1) !== 1) continue;
+                const phrase = pageText.slice(match.index, match.index + match[0].length);
+                if (!stated.has(fold(phrase))) stated.set(fold(phrase), phrase);
+            }
+        }
+        if (stated.size !== 1) return false;
+        const spelling = [...stated.values()][0];
+        console.log(`🔤 POSTER SPELLING: "${event.title || 'event'}" venue "${bar}" → "${spelling}" — the poster reading is one letter off the name the page's own text states, and the page never spells it the poster's way`);
+        event.bar = spelling;
+        return true;
+    }
+
+    // ── WHERE YOU SIGN UP IS NOT WHERE IT HAPPENS ───────────────────────
+    // An off-road tour's card says "Visit the … registration table at
+    // Hotel Delfin during our pool party. Registration: Tuesday" and its
+    // flyer "LOOK FOR THE … TABLE AT HOTEL DELFIN. FULL INFO AT THE SIGN
+    // UP TABLE"; the model returned the hotel as the venue of a Thursday
+    // tour whose meeting point the page does not state
+    // (beefdip.com/planned-events, run 2026-12-26). Prompt wording did
+    // not move the model (three wordings tried against the local reader,
+    // same answer), so the event's own lines decide: when EVERY line that
+    // names the venue introduces it as the place to sign up or register —
+    // sign-up wording leads up to the name in its sentence, or the name
+    // follows "table/desk/booth at" beside a sign-up line — the venue is
+    // dropped, and with it an address that has no street number and
+    // shares the venue's name. One line that names the place any other
+    // way ("Blue Chairs Rooftop" on its own, "at Hotel Delfin" under a
+    // time) keeps it.
+    findSignUpOnlyPlaceLine(placeName, sourceLines) {
+        const name = this.normalizeWhitespace(placeName).toLowerCase();
+        if (name.length < 4) return '';
+        const lines = (Array.isArray(sourceLines) ? sourceLines : []).map(line => this.normalizeWhitespace(String(line || '')));
+        const signUpWord = /\b(?:sign[\s-]?ups?|registration|register(?:ing)?)\b/i;
+        let cited = '';
+        for (let i = 0; i < lines.length; i++) {
+            const lower = lines[i].toLowerCase();
+            let at = lower.indexOf(name);
+            while (at >= 0) {
+                const sentence = lines[i].slice(0, at).split(/[.!?•|]\s+/).pop();
+                const led = new RegExp(`${signUpWord.source}[^.!?]{0,60}$`, 'i').test(sentence);
+                const atTheTable = /\b(?:table|desk|booth)\s+(?:is\s+)?(?:at|@|in|inside)\s+(?:the\s+)?$/i.test(sentence)
+                    && [lines[i - 1], lines[i], lines[i + 1]].some(line => signUpWord.test(line || ''));
+                if (!led && !atTheTable) return '';
+                if (!cited) cited = lines[i];
+                at = lower.indexOf(name, at + name.length);
+            }
+        }
+        return cited;
+    }
+
+    applySignUpPlaceGuard(event, sourceLines) {
+        if (!event || typeof event !== 'object') return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        if (!bar) return false;
+        const cited = this.findSignUpOnlyPlaceLine(bar, sourceLines);
+        if (!cited) return false;
+        const dropped = [`venue "${bar}"`];
+        delete event.bar;
+        const address = this.normalizeWhitespace(typeof event.address === 'string' ? event.address : '');
+        const words = (value) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 4);
+        if (address && !/\d/.test(address) && words(address).some(word => words(bar).includes(word))) {
+            dropped.push(`address "${address}"`);
+            delete event.address;
+            delete event.addressSource;
+        }
+        console.log(`📝 SIGN-UP PLACE: "${event.title || 'event'}" drops ${dropped.join(' and ')} — every line that names it is where to sign up ("${this.trimToMaxLength(cited, 120)}"), and nothing says the event happens there`);
+        return true;
     }
 
     // A listing card's own link is the event's page. The card's single
@@ -4775,6 +4963,37 @@ class AiWebParser {
             && /\p{L}{3,}/u.test(line.slice(opening.length));
     }
 
+    // A window that is one structured card's closing lines plus a date
+    // heading no card holds: every undated line of it sits in ONE card,
+    // below that card's own date line (so it is neither the card's name
+    // nor its date), the dated lines come after them, belong to no card
+    // and state no clock. Returns { cardTitle, heading } or null.
+    windowIsCardTailUnderNextHeading(lines, structuredSegments) {
+        const key = (line) => this.normalizeWhitespace(String(line || '')).toLowerCase();
+        const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
+        if (list.length < 2 || list.some(line => this.isClockLine(line))) return null;
+        const firstDated = list.findIndex(line => this.hasMultiEventDateSignal(line));
+        if (firstDated < 1) return null;
+        const names = list.slice(0, firstDated);
+        const dated = list.slice(firstDated);
+        if (!dated.every(line => this.hasMultiEventDateSignal(line))) return null;
+        if (dated.some(line => /\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*[ap]\.?m\b/i.test(line))) return null;
+        const segments = Array.isArray(structuredSegments) ? structuredSegments : [];
+        const cardKeys = segments.map(segment => (Array.isArray(segment && segment.lines) ? segment.lines : []).map(key));
+        if (dated.some(line => cardKeys.some(keys => keys.includes(key(line))))) return null;
+        for (let i = 0; i < segments.length; i++) {
+            const keys = cardKeys[i];
+            const cardLines = Array.isArray(segments[i].lines) ? segments[i].lines : [];
+            const ownDate = cardLines.findIndex(line => this.hasMultiEventDateSignal(line));
+            if (ownDate < 0) continue;
+            if (!names.every(line => keys.lastIndexOf(key(line)) > ownDate)) continue;
+            const cardTitle = this.deriveSegmentListingTitle(segments[i]) || cardLines[0] || '';
+            if (names.some(line => key(line) === key(cardTitle))) continue;
+            return { cardTitle, heading: dated[0] };
+        }
+        return null;
+    }
+
     windowDatedOnlyByMonthHeading(lines) {
         const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
         const dated = list.filter(line => this.hasMultiEventDateSignal(line));
@@ -6094,6 +6313,19 @@ class AiWebParser {
             const monthHeading = this.windowDatedOnlyByMonthHeading(lines);
             if (monthHeading) {
                 console.log(`🤖 AI Web: Coverage audit: "${this.deriveSegmentListingTitle(window) || lines[0]}" is dated only by the section heading "${monthHeading}" and states no clock — a heading's spillover, not a listing`);
+                continue;
+            }
+            // "🍸 Cocktail Party / SUNDAY JANUARY 24, 2027": the label that
+            // closes Saturday's card with the NEXT day's section heading
+            // under it. The splitter cuts at date lines, so a card's last
+            // line and the heading that follows the card make a window of
+            // their own, and it shipped as an event a day late with no
+            // time, link or place (beefdip.com/planned-events, run
+            // 2026-12-26). Fragments are not events.
+            const cardTail = this.windowIsCardTailUnderNextHeading(lines, structured);
+            if (cardTail) {
+                console.log(`🧷 CARD TAIL: "${lines[0]}" is the closing line of the card "${cardTail.cardTitle}" with the next section's heading "${cardTail.heading}" under it and states no clock — the card's tail, not a listing of its own`);
+                claimedCount++;
                 continue;
             }
             const card = cardResolver.resolveWindow(window);
@@ -31855,6 +32087,12 @@ TEXT:
         if (!dataFlags.segment) {
             this.fillImageFromPageMetaArtwork(event, htmlData);
             this.fillImageFromSoleBodyArtwork(event, htmlData);
+            this.applySignUpPlaceGuard(event, [
+                ...(htmlData && Array.isArray(htmlData.ocrResults) ? htmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                ...this.extractBodyParts(htmlData && htmlData.html)
+            ]);
+            this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
+            this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 
