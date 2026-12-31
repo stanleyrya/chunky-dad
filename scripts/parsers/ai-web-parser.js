@@ -17103,8 +17103,24 @@ class AiWebParser {
         // The JSON-LD address carries the locality (e.g. "Portland, OR") — resolve city
         // and timezone from it directly so nothing downstream has to guess. Address only:
         // bar names produce false city matches ("Brooklyn Bowl" in Vegas).
+        // THE LOCALITY FIELD IS WHERE THE PAGE WRITES ITS TOWN. A
+        // PostalAddress with streetAddress "New York New York, 94-98 Bloom
+        // Street" and addressLocality "Manchester" (outsavvy.com, deck audit
+        // 2026-12-31: the venue is named after another city) names two
+        // configured cities in the joined string, and the first one in the
+        // config won — nyc, with New York's clock. The field the page fills
+        // for the town is asked first; the whole string only answers when
+        // that field is absent or names no configured city.
         if (address && cityConfig) {
-            const cityKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const postal = place && place.address && typeof place.address === 'object'
+                ? (Array.isArray(place.address) ? place.address[0] : place.address) : null;
+            const locality = postal && typeof postal.addressLocality === 'string' ? clean(postal.addressLocality) : '';
+            const localityKey = locality ? this.findCityKeyInText(locality, cityConfig, { placeName: true }) : '';
+            const wholeKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const cityKey = localityKey || wholeKey;
+            if (localityKey && wholeKey && localityKey !== wholeKey) {
+                console.log(`🧭 LOCALITY: "${title}" — JSON-LD address "${address}" spells ${wholeKey} in its street or venue name, and its addressLocality "${locality}" names ${localityKey} — the locality field decides`);
+            }
             if (cityKey) {
                 event.city = cityKey;
                 const timezone = this.getTimezoneForCity(cityKey, cityConfig);

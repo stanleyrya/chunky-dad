@@ -1154,6 +1154,52 @@ test('buildEventFromJsonLdNode resolves city and timezone from the address', () 
   assert.equal(bare[0].city, undefined);
 });
 
+// Deck audit 2026-12-31, outsavvy.com/event/38083: a Manchester venue named
+// "New York New York". The joined address named two configured cities and nyc
+// won; the 21:00 was then anchored in New York and carded Saturday 1:00 AM.
+test('w7 time: JSON-LD addressLocality decides the city, and a re-anchored wall clock is stamped with its zone', () => {
+  const parser = createParser();
+  const cityConfig = {
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] },
+    manchester: { timezone: 'Europe/London', patterns: ['manchester'] }
+  };
+  const node = (startDate, endDate, address) => ({
+    '@type': 'DanceEvent',
+    name: 'Two Tons of Fun (The BIGGEST Chub/Chaser Pop Night... Now in Manchester!)',
+    startDate, endDate,
+    url: 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr',
+    location: { '@type': 'Place', name: 'New York New York', address }
+  });
+  const postal = { '@type': 'PostalAddress', streetAddress: 'New York New York, 94-98 Bloom Street', addressLocality: 'Manchester', addressRegion: 'England', postalCode: 'M1 3LY' };
+  const logs = [];
+  const realLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let event; let stringAddress; let noLocality;
+  try {
+    event = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', postal), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // The same page with the address as one string: nothing says which name is the town, so the old read stands
+    // and the clock it anchors says which zone it was read in.
+    stringAddress = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', 'New York New York, 94-98 Bloom Street, Manchester, England M1 3LY'), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // A locality that names no configured city leaves the whole string to answer.
+    noLocality = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00-04:00', null, { '@type': 'PostalAddress', streetAddress: '554 W 28th St, New York', addressLocality: 'Chelsea' }), 'https://x.example/e/1', cityConfig);
+  } finally {
+    console.log = realLog;
+  }
+  assert.equal(event.city, 'manchester');
+  assert.equal(event.timezone, 'Europe/London');
+  assert.equal(event.startDate.toISOString(), '2027-03-26T21:00:00.000Z', 'Friday 9:00 PM, as the page says');
+  assert.equal(event.endDate.toISOString(), '2027-03-27T03:00:00.000Z');
+  assert.equal(event._wallClockZone, undefined, 'the stated offset agreed with the zone: the instant is the page\'s own');
+  assert.ok(logs.some(line => line.startsWith('🧭 LOCALITY:') && line.includes('names manchester')));
+
+  assert.equal(stringAddress.city, 'nyc');
+  assert.equal(stringAddress.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  assert.deepEqual(stringAddress._wallClockZone, { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: Date.parse('2027-03-27T07:00:00.000Z') });
+
+  assert.equal(noLocality.city, 'nyc');
+  assert.equal(noLocality._wallClockZone, undefined);
+});
+
 test('buildEventFromJsonLdNode never uses an address-shaped venue name as the bar', () => {
   const parser = createParser();
   const buildNode = (venueName, streetAddress = '10-90 Wyckoff Avenue, Queens, NY 11385') => ({
