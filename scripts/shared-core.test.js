@@ -8400,7 +8400,7 @@ test('mergeParsedEvents: _coverFromJsonLdOffers follows the winning cover, never
     cover: { pick: 'existing', value: '$15-$30', reason: 'door price range' }
   });
   const droppedStamp = await core.mergeParsedEvents(pricedExisting, stampedIncoming, { httpAdapter: adapter });
-  assert.equal(adapter.calls.length, 1, 'price-vs-price covers still arbitrate');
+  assert.equal(adapter.calls.length, 0, 'a stated price stands over the vendor\'s computed one without arbitration');
   assert.equal(droppedStamp.cover, '$15-$30');
   assert.equal(droppedStamp._coverFromJsonLdOffers, undefined,
     'a stamp for the losing cover must not shadow the winning one');
@@ -29901,6 +29901,157 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('parser merge: a description cut off inside a word yields to the whole text, whatever the source priority', async () => {
+  // Deck audit 2026-12-31: the ticket vendor's meta description stops at
+  // "…jockstrap in your co"; the venue's own listing has the paragraph.
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc'] } }, { eventSchema: EventSchema });
+  const full = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your coat pocket. Don’t go home now, filthy. Pull over.';
+  const cut = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your co';
+  assert.equal(core.pickUncutDescription(full, cut), 'a');
+  assert.equal(core.pickUncutDescription(`${cut}…`, full), 'b');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still horny. Broke. Last night was a blur.'), '', 'a copy that stops at the end of a word or a sentence is a shorter text, not a cut one');
+  assert.equal(core.pickUncutDescription(full, 'Another party entirely, cut in the mid'), '');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still'), '', 'too short to call');
+  assert.equal(core.pickUncutDescription(`GET TICKETS NOW!!! ${full}`, cut), 'a', 'the whole text may open with a label the cut copy never had');
+  assert.equal(core.pickUncutDescription(`${'Intro line. '.repeat(10)}${full}`, cut), '', 'a passage from deep inside another text is not its opening');
+  const priorities = core.getResolvedFieldPriorities({});
+  const base = { startDate: new Date('2027-01-01T21:00:00.000Z'), bar: '3 Dollar Bill', city: 'nyc', timezone: 'America/New_York', _fieldPriorities: priorities };
+  const listing = () => ({ ...base, title: 'URBAN BEAR PRESENTS: TRUCK STOP', description: full, source: 'squarespace', _pageOrigin: 'listing' });
+  const crawl = () => ({ ...base, title: 'TRUCK STOP', description: cut, source: 'ai-web', _pageOrigin: 'crawl' });
+  for (const [a, b] of [[listing(), crawl()], [crawl(), listing()]]) {
+    const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let merged;
+    try { merged = await core.mergeParsedEvents(a, b, {}); } finally { console.log = original; }
+    assert.equal(merged.description, full, lines.join('\n'));
+    assert.ok(lines.some(line => line.startsWith('🔒✂️ MERGE DESCRIPTION:') && line.includes('in your co')), lines.join('\n'));
+  }
+});
+
+test('parser merge: a stated cover stands over a ticket vendor\'s computed tier price, in either order, with no arbitration', async () => {
+  const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
+  const base = { startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', source: 'ai-web', _fieldPriorities: { cover: { priority: ['ai-web'], merge: 'ai' } } };
+  const stated = () => ({ ...base, title: 'ONYX Gear Night', cover: '$25' });
+  const computed = () => ({ ...base, title: 'First Friday: Express Entry - January', cover: '$20', _coverFromJsonLdOffers: true });
+  core.arbitrateFieldConflictsWithAi = async () => { throw new Error('the cover must not reach arbitration'); };
+  for (const [a, b] of [[stated(), computed()], [computed(), stated()]]) {
+    const { result: merged, logs } = await (async () => {
+      const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+      try { return { result: await core.mergeParsedEvents(a, b, {}), logs: lines }; } finally { console.log = original; }
+    })();
+    assert.equal(merged.cover, '$25', logs.join('\n'));
+    assert.ok(!merged._coverFromJsonLdOffers, 'the stamp describes the kept cover');
+    assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('"$25"') && line.includes('"$20"')), logs.join('\n'));
+  }
+});
+
+test('link year: a ticket link whose own address dates another edition is dropped; a bare year in a slug is a name', () => {
+  const core = createCore();
+  const cruise = { title: 'New Year BearCruise', startDate: new Date('2027-12-30T05:00:00.000Z'), endDate: new Date('2028-01-03T05:00:00.000Z') };
+  const search = 'https://www.virginvoyages.com/book/voyage-planner/find-a-voyage?dateFrom=2025-12-01&dateTo=2026-01-31&packageCode=5NSNY';
+  assert.deepEqual(core.getLinkOtherEditionYears(search, cruise), { stated: ['2025-12-01', '2026-01-31'], eventYears: [2027, 2028] });
+  const weekend = { title: 'FIRE ISLAND BEAR WEEKEND', startDate: new Date('2027-06-11T00:00:00.000Z'), endDate: new Date('2027-06-15T03:59:00.000Z') };
+  const lastYear = 'https://www.eventbrite.com/e/fire-island-bear-weekend-june-11-15-2026-tickets-1984483605886';
+  assert.deepEqual(core.getLinkOtherEditionYears(lastYear, weekend).stated, ['june-11-15-2026']);
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/fire-island-bear-weekend-june-10-14-2027-tickets-1', weekend), null, 'its own year');
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/1984483605886', weekend), null, 'no date stated');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/bear-week-2026/tickets', weekend), null, 'a bare year is a name');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/e/12345-2026-06-1', weekend), null, 'not a full date');
+  // New Year's Eve: a night that starts after midnight still belongs to the year its link names.
+  const nye = { title: 'NYE', startDate: new Date('2027-01-01T05:30:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z') };
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye-dec-31-2026', nye), null);
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye?date=2026-12-31', nye), null);
+
+  const record = { ...cruise, ticketUrl: search, website: 'https://bearcruise.com/valiant' };
+  const { logs } = withLogs(() => core.canonicalizeIdentityLinks([record]));
+  assert.equal(record.ticketUrl, undefined);
+  assert.equal(record.website, 'https://bearcruise.com/valiant');
+  assert.ok(logs.some(line => line.startsWith('🔗📅 LINK YEAR: dropped ticketUrl https://www.virginvoyages.com/')), logs.join('\n'));
+  const kept = { ...weekend, ticketUrl: 'https://www.eventbrite.com/e/1984483605886' };
+  core.canonicalizeIdentityLinks([kept]);
+  assert.equal(kept.ticketUrl, 'https://www.eventbrite.com/e/1984483605886');
+});
+
+test('one-night name: a dated night that folds with a rule copy under another name and keeps its own name is one night, not a series', async () => {
+  // Deck audit 2026-12-31: one feed's dated row "New Years Eve at
+  // Bareburger HK" folded with another feed's weekly "Bears 4 Bareburger"
+  // copy for that Thursday and was offered as a WEEKLY series "New Years Eve".
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc', 'new york'] } }, { eventSchema: EventSchema });
+  const night = () => ({ title: 'New Years Eve at Bareburger HK', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', _sourceRowId: '48368', _sourceRowFeed: 'tockify.com/api/ngevent' });
+  const copy = (overrides = {}) => ({ title: 'Bears 4 Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T06:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH', _cadenceGroup: 'cadence-3:FREQ=WEEKLY;BYDAY=TH', _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@2026-06-04T21:00:00.000Z##Bears 4 Bareburger', ...overrides });
+
+  const merged = { ...copy(), ...night() };
+  const { result: fired, logs } = withLogs(() => core.dropRuleFromOneNightName(merged, night(), copy()));
+  assert.equal(fired, true);
+  assert.equal(merged.title, 'New Years Eve at Bareburger HK');
+  assert.equal(merged.recurrenceRule, undefined);
+  assert.equal(merged._seriesRowExpansion, undefined);
+  assert.equal(merged._cadenceGroup, undefined);
+  assert.deepEqual(merged._specialEditionOf, { title: 'Bears 4 Bareburger', cadence: 'FREQ=WEEKLY;BYDAY=TH', tookClock: false });
+  assert.ok(logs.some(line => line.startsWith('🎗️ ONE-NIGHT NAME: "New Years Eve at Bareburger HK" folded with a rule copy of "Bears 4 Bareburger" (FREQ=WEEKLY;BYDAY=TH)')), logs.join('\n'));
+
+  // The whole fold, both orders.
+  for (const [a, b] of [[night(), copy()], [copy(), night()]]) {
+    const folded = await core.mergeParsedEvents(a, b, {});
+    if (folded.title === 'New Years Eve at Bareburger HK') assert.equal(folded.recurrenceRule, undefined, 'the kept one-night name carries no rule');
+    else assert.equal(folded.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH', 'the row\'s own name keeps its rule');
+  }
+
+  // The same party under a longer spelling keeps the rule.
+  const longer = { ...copy(), title: 'Bears 4 Bareburger at Bareburger HK' };
+  assert.equal(core.dropRuleFromOneNightName(longer, { ...night(), title: 'Bears 4 Bareburger at Bareburger HK' }, copy()), false);
+  assert.equal(longer.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH');
+  // A themed night that prints the row's name is the series' own night.
+  const themed = { ...copy(), title: 'Bears 4 Bareburger: New Years Eve' };
+  assert.equal(core.dropRuleFromOneNightName(themed, { ...night(), title: 'Bears 4 Bareburger: New Years Eve' }, copy()), false);
+  // The fold kept the row's name: nothing to do.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy() }, night(), copy()), false);
+  // A night that states a rule itself, or two rule copies: left alone.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH' }, copy()), false);
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@x##New Years Eve' }, copy()), false);
+});
+
+test('aggregator pointers: a pointed page the site answers "not found" for is taken down, not unread — the copy is withheld, with or without the link still on the record', () => {
+  // Deck audit 2026-12-31: The Bear Calendar's "The Belly Party" (Jan 9)
+  // pointed at a promoter page answering 404; the promoter's list, read in
+  // the same run, no longer carried the night. The link was dropped as
+  // dead (`_deadLinkKeys`) and the copy was proposed as found.
+  const core = createCore();
+  const eagle = [eagleSiteEvent(), eagleSiteEvent({ title: 'First Friday Express Lane', startDate: '2026-11-07T03:00:00.000Z', url: 'https://atlantaeagle.com/event/first-friday-express-lane/' })];
+  const results = { parserResults: [
+    { name: 'Atlanta Eagle', config: ATLANTA_EAGLE, events: eagle },
+    { name: 'The Bear Calendar', config: BEAR_CALENDAR, events: [] }
+  ] };
+  const gonePage = 'https://atlantaeagle.com/event/southern-bears-bar-night/';
+  const store = { [core.getUrlDedupeKey(gonePage)]: { firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString(), lastStatus: 404, misses: 1 } };
+  core.deadLinkKnowledge = { store, retryDays: 30 };
+  const coverage = core.buildFirstPartySiteCoverage(results.parserResults);
+
+  const linked = bearCalendarCopy();
+  assert.equal(core.getAggregatorPointerTarget(linked, coverage).pageGone, true);
+  const first = withLogs(() => core.reconcileAggregatorPointers([...eagle, linked], results));
+  assert.equal(first.result.withheld, 1);
+  assert.equal(first.result.pageUnread, 0);
+  assert.equal(linked._aggregatorUnbackedWithheld.pageGone, true);
+  assert.match(linked._aggregatorUnbackedWithheld.reason, /a page atlantaeagle\.com now answers "not found" for; Atlanta Eagle read the site this run \(2 events\) and lists no event that night/);
+  assert.ok(first.logs.some(line => line.startsWith('🧭🪦 AGGREGATOR GONE PAGE: "Southern Bears Bar Night" (The Bear Calendar, 2026-11-14)')), first.logs.join('\n'));
+
+  // The link already dropped as dead: the stamp still says where it pointed.
+  const stripped = bearCalendarCopy({ url: '', website: '', _deadLinkKeys: [core.getHubLinkKey(gonePage)] });
+  const second = withLogs(() => core.reconcileAggregatorPointers([...eagle, stripped], results));
+  assert.equal(second.result.withheld, 1, second.logs.join('\n'));
+  assert.equal(stripped._aggregatorUnbackedWithheld.pageGone, true);
+
+  // A 403 is a wall, not an absence; and no store, no statement.
+  store[core.getUrlDedupeKey(gonePage)].lastStatus = 403;
+  const walled = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, walled], results).pageUnread, 1);
+  assert.equal(walled._aggregatorUnbackedWithheld, undefined);
+  core.deadLinkKnowledge = null;
+  const unknown = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, unknown], results).pageUnread, 1);
+  assert.equal(unknown._aggregatorUnbackedWithheld, undefined);
+});
+
 test('aggregator pointers: a read vouches only for the pages it reached — a copy pointing at a page the source never read stands as found; the listing itself and a page a kept or dropped record carries count as read', () => {
   const core = createCore();
   // Run 20261012-180543: Atlanta Eagle's listing reached Nov 7; The Bear
@@ -35244,6 +35395,42 @@ test('crawl-out: a line the map lent the record is not the town it named, and a 
   assert.equal(byTitle['Cheers Bear Party'].address, 'Bi Nuu, 10997 Berlin, BE', 'the page\'s own line stands; the map line is not appended');
   assert.ok(logs.some(line => line.includes('🧭 TOWN, NOT A MAP LINE') && line.includes('Oppelner Straße, Berlin')), 'the rule says so');
   assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
+});
+
+test('crawl-out: a ticket vendor\'s computed price never replaces a cover the row states; with nothing stated it fills the blank and keeps its stamp', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const third = 'https://tickets.example/e/third';
+  const row = (title, days, website, extra = {}) => ({ title, startDate: new Date(night.getTime() + days * DAY_MS), bar: 'Bi Nuu', address: 'Berlin', website, isBearEvent: true, bearSource: 'keyword', ...extra });
+  const pages = {
+    'https://agg.example/events/': { events: [
+      row('Cheers Bear Party', 0, own, { cover: '25-30 €' }),
+      row('Other Bear Party', 1, second),
+      row('Third Bear Party', 2, third, { cover: '10 €' })
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '26.64 EUR', _coverFromJsonLdOffers: true }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '12.50 EUR', _coverFromJsonLdOffers: true }] },
+    [third]: { events: [{ title: 'Third Bear Party', startDate: new Date(night.getTime() + 2 * DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '15 € at the door' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [{ name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].cover, '25-30 €', logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('26.64 EUR') && line.includes('25-30 €')), logs.filter(line => line.includes('COVER')).join('\n'));
+  assert.equal(byTitle['Other Bear Party'].cover, '12.50 EUR', 'nothing stated: the computed price fills the blank');
+  assert.equal(byTitle['Other Bear Party']._coverFromJsonLdOffers, true, 'and stays marked as computed');
+  assert.equal(byTitle['Third Bear Party'].cover, '15 € at the door', 'a cover the page states in words still wins over the row');
 });
 
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {

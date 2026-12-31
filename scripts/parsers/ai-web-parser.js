@@ -164,6 +164,27 @@ const START_MARKER_END_FIELDS = new Set(['enddate', 'endtime']);
 // rather than a verbatim copy.
 const RRULE_SCHEDULE_REASON = 'rrule-schedule-evidence';
 
+// HTML's named character references beyond the handful decodeBasicEntities
+// spells out: punctuation, symbols and the Latin-1 letters, from the HTML
+// standard's table. Never &amp;, &lt; or &gt; — those stay with the callers
+// that decide when markup characters may appear.
+const HTML_NAMED_ENTITIES = {
+    middot: '·', bull: '•', copy: '©', reg: '®', trade: '™', deg: '°', sect: '§', para: '¶',
+    laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›', sbquo: '‚', bdquo: '„', prime: '′', Prime: '″',
+    times: '×', divide: '÷', plusmn: '±', frac12: '½', frac14: '¼', frac34: '¾', sup2: '²', sup3: '³',
+    euro: '€', pound: '£', cent: '¢', yen: '¥', curren: '¤', iexcl: '¡', iquest: '¿', dagger: '†', Dagger: '‡',
+    larr: '←', rarr: '→', uarr: '↑', darr: '↓', hearts: '♥', star: '☆', starf: '★', check: '✓',
+    ensp: ' ', emsp: ' ', thinsp: ' ', shy: '', zwj: '', zwnj: '',
+    Agrave: 'À', Aacute: 'Á', Acirc: 'Â', Atilde: 'Ã', Auml: 'Ä', Aring: 'Å', AElig: 'Æ', Ccedil: 'Ç',
+    Egrave: 'È', Eacute: 'É', Ecirc: 'Ê', Euml: 'Ë', Igrave: 'Ì', Iacute: 'Í', Icirc: 'Î', Iuml: 'Ï',
+    Ntilde: 'Ñ', Ograve: 'Ò', Oacute: 'Ó', Ocirc: 'Ô', Otilde: 'Õ', Ouml: 'Ö', Oslash: 'Ø',
+    Ugrave: 'Ù', Uacute: 'Ú', Ucirc: 'Û', Uuml: 'Ü', Yacute: 'Ý', szlig: 'ß',
+    agrave: 'à', aacute: 'á', acirc: 'â', atilde: 'ã', auml: 'ä', aring: 'å', aelig: 'æ', ccedil: 'ç',
+    egrave: 'è', eacute: 'é', ecirc: 'ê', euml: 'ë', igrave: 'ì', iacute: 'í', icirc: 'î', iuml: 'ï',
+    ntilde: 'ñ', ograve: 'ò', oacute: 'ó', ocirc: 'ô', otilde: 'õ', ouml: 'ö', oslash: 'ø',
+    ugrave: 'ù', uacute: 'ú', ucirc: 'û', uuml: 'ü', yacute: 'ý', yuml: 'ÿ', oelig: 'œ', OElig: 'Œ'
+};
+
 // Weekday named in schedule evidence, per BYDAY code — abbreviations and
 // plurals included ("FRI", "Fridays"), linguistic-generic (no per-site
 // vocabulary).
@@ -19464,19 +19485,50 @@ class AiWebParser {
             return 0;
         }
         const counts = new Map();
+        // One title however it is punctuated: "b/w 7th & 8th Avenues" and
+        // "b/w 7th and 8th Avenues" are one party's two rows.
+        const titleKeyOf = (event) => this.normalizeDescriptionChunkKey(event && event.title)
+            .replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : [];
-            const titleKey = this.normalizeDescriptionChunkKey(event && event.title);
+            const titleKey = titleKeyOf(event);
             for (const chunk of new Set(chunks.map(chunk => this.normalizeDescriptionChunkKey(chunk)))) {
                 if (!counts.has(chunk)) counts.set(chunk, new Set());
                 counts.get(chunk).add(titleKey);
             }
         }
+        // …and an EDITION of a party is that party: a row whose title
+        // carries the party's name beside a guest's ("Bear Party + Bear
+        // Milk") repeats the party's own paragraph under a second title,
+        // and the rule above then took the paragraph away from every row
+        // of the party (deck audit 2026-12-31: the Friday and Sunday rows
+        // lost theirs and borrowed the Wednesday row's). Told from
+        // furniture by the feed itself: every title that carries the
+        // chunk shares a word that no other title of the feed has, and
+        // the feed does have other titles. A plugin's block sits under
+        // unrelated titles, or under all of them.
+        const wordsOf = (titleKey) => new Set(String(titleKey || '').split(/[^\p{L}\p{N}]+/u)
+            .filter(word => word.length >= 3 && /\p{L}/u.test(word) && !['the', 'and', 'for', 'with'].includes(word)));
+        const allTitles = new Set(events.map(titleKeyOf).filter(Boolean));
+        const familyWordCache = new Map();
+        const familyWord = (chunkKey, titles) => {
+            if (familyWordCache.has(chunkKey)) return familyWordCache.get(chunkKey);
+            let word = '';
+            const others = [...allTitles].filter(title => !titles.has(title));
+            if (titles.size >= 2 && others.length > 0) {
+                const otherWords = new Set(others.flatMap(title => [...wordsOf(title)]));
+                const [first, ...rest] = [...titles].map(wordsOf);
+                word = [...first].find(candidate => !otherWords.has(candidate) && rest.every(set => set.has(candidate))) || '';
+            }
+            familyWordCache.set(chunkKey, word);
+            if (word) console.log(`🧽👪 OWN PARAGRAPH: a description block repeats under ${titles.size} titles of the feed that all carry "${word}", a word no other title has (${[...titles].slice(0, 3).map(title => `"${title}"`).join(', ')}) — one party and its editions, not the feed's furniture; kept`);
+            return word;
+        };
         let strippedRows = 0;
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : null;
             if (!chunks) continue;
-            const kept = chunks.filter(chunk => { const titles = counts.get(this.normalizeDescriptionChunkKey(chunk)); return !titles || titles.size < 2; });
+            const kept = chunks.filter(chunk => { const key = this.normalizeDescriptionChunkKey(chunk); const titles = counts.get(key); return !titles || titles.size < 2 || Boolean(familyWord(key, titles)); });
             delete event._descriptionChunks;
             if (kept.length === chunks.length) continue;
             const rebuilt = kept.join(' ').trim();
@@ -26125,6 +26177,32 @@ class AiWebParser {
         return this.getPageCollectionNames(htmlData).some(name => normalize(name) === normalizedTitle);
     }
 
+    // True when the page's own <title> or og:title, in one of its
+    // separator-delimited segments, is exactly the given event title
+    // followed by "ticket(s)" ("First Friday Tickets – Atlanta Eagle").
+    pageTitlesItselfTicketsFor(title, htmlData) {
+        const normalize = (value) => String(value || '')
+            .toLowerCase()
+            .replace(/&[a-z0-9#]+;/gi, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const normalizedTitle = normalize(title);
+        if (!normalizedTitle) return false;
+        const pageTitles = [
+            this.getPageOgTitle(htmlData),
+            this.extractTitlePart(htmlData && typeof htmlData.html === 'string' ? htmlData.html : '')
+        ];
+        for (const pageTitle of pageTitles) {
+            if (!pageTitle) continue;
+            for (const segment of String(pageTitle).split(/\s[|–—-]\s|&#8211;|&ndash;|&mdash;|\|/)) {
+                const normalizedSegment = normalize(segment);
+                if (normalizedSegment === `${normalizedTitle} tickets` || normalizedSegment === `${normalizedTitle} ticket`) return true;
+            }
+        }
+        return false;
+    }
+
     titleEchoesPageTitleSegment(title, htmlData) {
         const normalize = (value) => String(value || '')
             .toLowerCase()
@@ -32737,8 +32815,19 @@ TEXT:
         // recurring-withhold machinery (never a calendar write; ICS export
         // only). Multiple distinct patterns with no clear association →
         // fail closed, event dies on the required-startDate guard as today.
+        // A TICKET PAGE STATES NO SCHEDULE. A page whose own title is the
+        // event's name followed by "Tickets" sells admission to one dated
+        // night; a rule the model read off it rests on the product's name
+        // ("First Friday Tickets" → every first Friday), and the series card
+        // built from it wears that month's flyer, price and blurb (deck
+        // audit 2026-12-31). The dated night stays; the rule is dropped.
+        const ticketPageRuleDropped = Boolean(recurrenceRule && title && this.pageTitlesItselfTicketsFor(title, htmlData));
+        if (ticketPageRuleDropped) {
+            console.log(`🎟️ TICKET PAGE: dropped rule ${recurrenceRule} for "${title}" — the page titles itself "${title} Tickets": a ticket page sells one dated night, it states no schedule`);
+            recurrenceRule = '';
+        }
         let dayPhraseSynthesis = null;
-        if (!startDate && title && !recurrenceRule) {
+        if (!startDate && title && !recurrenceRule && !ticketPageRuleDropped) {
             const dayPhraseSource = htmlData && typeof htmlData.segmentText === 'string' && htmlData.segmentText.trim()
                 ? htmlData.segmentText
                 : (htmlData && typeof htmlData.html === 'string' ? htmlData.html : '');
@@ -36256,7 +36345,39 @@ TEXT:
     // A picture hosted by Instagram or Facebook is never downloaded for this:
     // those hosts are off limits, and a missing poster only means the check
     // reads the page text as it always did.
+    //
+    // THE WHOLE PICTURE SPEAKS FOR ITS CUT. An image address with a query
+    // is a rendition of the picture its bare address names — resized, or
+    // cut to a rectangle. When the bare picture itself has been read (this
+    // run's verdict store or the disk cache; never a new download), its
+    // reading is the poster's text and the rendition's is not asked: a
+    // landscape cut of a portrait poster (…jpg?rect=0,510,2550,1530) was
+    // read as "ANTIGUA BEAR WEEK" where both whole readings said
+    // "ANTHOLOGY: Doja Cat", and those invented words made a drag tribute
+    // night a bear event (deck audit 2026-12-31).
     async getFlyerEvidenceForImage(imageUrl, httpAdapter = null) {
+        const whole = await this.getWholePictureFlyerEvidence(imageUrl);
+        if (whole) return whole;
+        return this.getFlyerEvidenceForOneAddress(imageUrl, httpAdapter);
+    }
+
+    async getWholePictureFlyerEvidence(imageUrl) {
+        const url = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+        const queryIndex = url.indexOf('?');
+        if (!/^https?:\/\//i.test(url) || queryIndex < 0) return null;
+        const bare = url.slice(0, queryIndex);
+        if (!/\.(?:jpe?g|png|webp|gif|avif)$/i.test(bare)) return null;
+        const evidence = await this.getFlyerEvidenceForOneAddress(bare, null);
+        if (!evidence) return null;
+        if (!this._wholePictureLogged) this._wholePictureLogged = new Set();
+        if (!this._wholePictureLogged.has(url)) {
+            this._wholePictureLogged.add(url);
+            console.log(`🖼️🧩 WHOLE PICTURE: flyer text for ${url} is read from ${bare} — the address is a cut or a resize of that picture, and the picture itself has been read`);
+        }
+        return evidence;
+    }
+
+    async getFlyerEvidenceForOneAddress(imageUrl, httpAdapter = null) {
         const verdict = this.getOcrImageVerdict(imageUrl);
         if (verdict && typeof verdict.text === 'string' && verdict.text.trim()) {
             return { text: verdict.text, classification: String(verdict.classification || '') };
@@ -40075,6 +40196,12 @@ TEXT:
             .replace(/&ndash;/gi, '–')
             .replace(/&mdash;/gi, '—')
             .replace(/&hellip;/gi, '…')
+            // The rest of HTML's named punctuation, symbols and Latin-1
+            // letters (HTML_NAMED_ENTITIES): "The SoFo Tap &middot;
+            // Andersonville" and "Fridays &bull; 9PM" reached descriptions
+            // as typed (deck audit 2026-12-31). Case matters for letters
+            // (&Eacute; / &eacute;), so the name is looked up as written.
+            .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (entity, name) => (Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, name) ? HTML_NAMED_ENTITIES[name] : entity))
             .replace(/&#(\d{1,7});/g, (entity, dec) => this.decodeNumericEntity(Number(dec), entity))
             .replace(/&#x([0-9a-f]{1,6});/gi, (entity, hex) => this.decodeNumericEntity(parseInt(hex, 16), entity));
     }

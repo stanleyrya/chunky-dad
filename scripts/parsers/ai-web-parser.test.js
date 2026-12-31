@@ -9083,6 +9083,43 @@ test('normalizeAiEvent combines an extracted startTime with the derived occurren
   assert.equal(event._recurringNoStartTime, undefined, 'a stated start time keeps the ICS export');
 });
 
+test('entities: named punctuation, symbols and Latin-1 letters are decoded; markup characters and unknown names are left as they are', () => {
+  const parser = createParser();
+  assert.equal(parser.decodeEntitiesFully('The SoFo Tap &middot; Andersonville'), 'The SoFo Tap · Andersonville');
+  assert.equal(parser.decodeEntitiesFully('Fridays &bull; 9PM &ndash; 2AM at Caf&eacute; &amp;copy; &Eacute;'), 'Fridays • 9PM – 2AM at Café © É');
+  assert.equal(parser.decodeBasicEntities('R&amp;B &unknownx; &lt;b&gt;'), 'R&amp;B &unknownx; <b>');
+  assert.equal(parser.decodeEntitiesFully('AT&T; Q&A;'), 'AT&T; Q&A;', 'a bare ampersand before a word that is no entity name stays');
+});
+
+test('ticket page: a rule read off a page that titles itself "<name> Tickets" is dropped; the dated night stays', () => {
+  // Deck audit 2026-12-31: atlantaeagle.com/event/first-friday-express-lane/
+  // lands on "First Friday Tickets – Atlanta Eagle", a skip-the-line ticket
+  // page, and was offered as a monthly series "First Friday".
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(2026, 11, 29, 15, 0, 0);
+  const cityConfig = { atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } };
+  const page = (titleTag) => ({ url: 'https://venue.example/event/first-friday-express-lane/', html: `<html><head><title>${titleTag}</title></head><body><h1>First Friday Tickets</h1><p>This month, we\u2019re offering our usual EXPRESS ENTRY.</p></body></html>` });
+  const ai = () => ({ title: 'First Friday', rrule: 'FREQ=MONTHLY;BYDAY=1FR', startDate: '2027-01-01', startTime: '21:00', city: 'atlanta' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let ticket; let plain;
+  try {
+    ticket = parser.normalizeAiEvent(ai(), {}, page('First Friday Tickets &#8211; Atlanta Eagle'), cityConfig, null);
+    plain = parser.normalizeAiEvent(ai(), {}, page('First Friday &#8211; Atlanta Eagle'), cityConfig, null);
+  } finally { console.log = original; }
+  assert.ok(ticket, 'the dated night survives');
+  assert.ok(!ticket.recurrenceRule, 'no rule');
+  assert.ok(!ticket._recurring, 'not a series');
+  assert.equal(ticket.startDate.toISOString(), '2027-01-02T02:00:00.000Z');
+  assert.ok(logs.some(line => line.startsWith('🎟️ TICKET PAGE: dropped rule FREQ=MONTHLY;BYDAY=1FR for "First Friday"')), logs.filter(l => l.includes('TICKET')).join('\n'));
+  assert.equal(plain.recurrenceRule, 'FREQ=MONTHLY;BYDAY=1FR', 'the event\'s own page keeps its rule');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('Get Tickets | First Friday')), false);
+  assert.equal(parser.pageTitlesItselfTicketsFor('Bear Night', page('Bear Night Tickets, Sat, Jan 9 | Platform')), false, 'a platform\'s dated title is not the bare product name');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('First Friday Tickets | Venue')), true);
+});
+
 test('normalizeAiEvent still discards dateless events with unsupported or missing rrules', () => {
   global.EventSchema = EventSchema;
   const parser = createParser();
@@ -17663,6 +17700,37 @@ test('getCachedOcrTextForImage: verdict store first, then disk cache, on-demand 
   assert.equal(ocrCalls[0].hasAdapter, true);
 });
 
+test('getFlyerEvidenceForImage: a cut or resized address is answered by the reading of the whole picture, when that picture has been read', async () => {
+  // Deck audit 2026-12-31: the landscape cut of a portrait poster read
+  // "ANTIGUA BEAR WEEK"; both whole readings said "ANTHOLOGY: Doja Cat".
+  const parser = createParser();
+  const whole = 'https://dice-media.imgix.net/attachments/2026-12-18/3ce9aa52.jpg';
+  const cut = `${whole}?rect=0%2C510%2C2550%2C1530`;
+  parser.recordOcrImageVerdict(whole, { imageClassification: 'event-flyer', text: 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM' });
+  parser.recordOcrImageVerdict(cut, { imageClassification: 'event-flyer', text: 'ANTIGUA BEAR WEEK\nBEATS: DJ DREAM' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let fromCut; let fromResize;
+  try {
+    fromCut = await parser.getFlyerEvidenceForImage(cut);
+    fromResize = await parser.getFlyerEvidenceForImage(`${cut}&w=1300&h=630&auto=compress`);
+  } finally { console.log = original; }
+  assert.equal(fromCut.text, 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM');
+  assert.equal(fromResize.text, fromCut.text);
+  assert.equal(logs.filter(line => line.startsWith('🖼️🧩 WHOLE PICTURE: flyer text for')).length, 2, logs.join('\n'));
+  // The whole picture was never read: the rendition's own reading stands, and nothing is downloaded for the bare address.
+  const calls = [];
+  parser.getOcrTextForImage = async (url) => { calls.push(url); return null; };
+  parser.recordOcrImageVerdict('https://cdn.example/a.jpg?format=1500w', { imageClassification: 'event-flyer', text: 'BEAR NIGHT' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/a.jpg?format=1500w', {})).text, 'BEAR NIGHT');
+  assert.deepEqual(calls, []);
+  // A query that picks the picture (no file name before it) is not a rendition.
+  parser.recordOcrImageVerdict('https://cdn.example/image.php?id=7', { imageClassification: 'event-flyer', text: 'SEVEN' });
+  parser.recordOcrImageVerdict('https://cdn.example/image.php', { imageClassification: 'event-flyer', text: 'NONE' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/image.php?id=7')).text, 'SEVEN');
+});
+
 test('getFlyerEvidenceForImage: the poster text with what the picture was called, and never a download from Instagram or Facebook', async () => {
   const parser = createParser();
   parser.recordOcrImageVerdict('https://cdn.example/flyer.jpg', {
@@ -20311,6 +20379,52 @@ test('a description block repeated across a feed’s rows is chrome', () => {
   const sameParty = ['WE', 'FR', 'SU'].map(() => ({ title: 'The Bear Party', description: 'A party for all bears. See bearpartynyc.com', _descriptionChunks: ['A party for all bears.', 'See bearpartynyc.com'] }));
   assert.equal(parser.stripRepeatedFeedDescriptionChunks(sameParty), 0);
   assert.equal(sameParty[2].description, 'A party for all bears. See bearpartynyc.com');
+});
+
+test('a description block repeated under a party and its own edition is the party\'s paragraph, not chrome', () => {
+  // Deck audit 2026-12-31, Lodge NY's calendar: "Bear Party + Bear Milk"
+  // repeats The Bear Party's paragraph; the Friday and Sunday rows lost it
+  // as "repeated across the feed's rows" and borrowed the Wednesday row's.
+  const parser = createParser();
+  const own = 'The Bear Party is a sex party for all bears, daddies, cubs, chubs, chasers and friends. See bearpartynyc.com for details.';
+  const row = (title, text) => ({ title, description: text, _descriptionChunks: [text] });
+  const feed = () => [
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A sex party for bears, daddies, cubs, chubs, chasers and friends. Sign up at bearpartynyc.com.'),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('Bear Party + Bear Milk 232 W 37th St, 2nd Fl between 7th and 8th Avenues', own),
+    row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A party for the working crowd.'),
+    row('Chub Chaser Party 232 W 37th St, 2nd Fl b/w 7th and 8th Avenues', 'For chubs and chasers only.')
+  ];
+  const rows = feed();
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let stripped;
+  try { stripped = parser.stripRepeatedFeedDescriptionChunks(rows); } finally { console.log = original; }
+  assert.equal(stripped, 0);
+  assert.equal(rows[1].description, own);
+  assert.equal(rows[3].description, own);
+  assert.equal(logs.filter(line => line.startsWith('🧽👪 OWN PARAGRAPH:') && line.includes('"bear"')).length, 1, logs.join('\n'));
+
+  // One title punctuated two ways is one party.
+  const lunch = 'A midday party for the working crowd.';
+  const punct = [row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', lunch), row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th and 8th Avenues', lunch), row('Workman\'s Lunch Long Island', 'For guys on Long Island.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(punct), 0);
+  assert.equal(punct[0].description, lunch);
+
+  // Furniture under unrelated titles is still chrome, even when two of them share a word.
+  const menu = 'Subscribe to our calendar';
+  const chrome = feed().map(entry => ({ ...entry, description: `${entry.description} ${menu}`, _descriptionChunks: [entry.description, menu] }));
+  parser.stripRepeatedFeedDescriptionChunks(chrome);
+  assert.ok(chrome.every(entry => !entry.description.includes(menu)));
+  assert.equal(chrome[1].description, own, 'and the party keeps its own paragraph beside it');
+  // Under every title of the feed there is no other title to tell it from: chrome, as before.
+  const two = [row('Sugar Bear Party', menu), row('Sugar Bear Brunch', menu)];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(two), 2);
+  // Two parties that share a block while a third does not, with no word of their own in common: chrome.
+  const unrelated = [row('Leather Night', menu), row('Trivia Tuesday', menu), row('Cub Camp', 'Tents.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(unrelated), 2);
 });
 
 // ---------------------------------------------------------------------------

@@ -5877,6 +5877,28 @@ class SharedCore {
             .replace(/&(?:hellip|#8230);/gi, '...');
     }
 
+    // 'a' / 'b' when the other text is that one's opening (within its first
+    // 80 characters) cut off inside a word, else ''. A trailing ellipsis on the cut copy is the cutter's
+    // mark and is ignored; whitespace and entity spellings never matter.
+    pickUncutDescription(valueA, valueB) {
+        const fold = (value) => this.normalizeDescriptionForContainment(value).replace(/(?:\.{3}|\u2026)\s*$/, '').trim();
+        const a = fold(valueA);
+        const b = fold(valueB);
+        if (!a || !b || a === b) return '';
+        // The cut copy starts where the whole text does, or at the start
+        // of a word a little further in (the whole text may open with a
+        // button label the vendor's copy never had).
+        const cutInsideWord = (whole, cut) => {
+            if (cut.length < 40 || whole.length <= cut.length || !/[\p{L}\p{N}]$/u.test(cut)) return false;
+            const at = whole.indexOf(cut);
+            if (at < 0 || at > 80 || (at > 0 && /[\p{L}\p{N}]/u.test(whole[at - 1]))) return false;
+            return /^[\p{L}\p{N}]/u.test(whole.slice(at + cut.length));
+        };
+        if (cutInsideWord(a, b)) return 'a';
+        if (cutInsideWord(b, a)) return 'b';
+        return '';
+    }
+
     // Normalized view of a description for the strict-superset merge rule:
     // lowercased, basic HTML entities decoded, whitespace collapsed. BOTH
     // candidates pass through this, so entity/whitespace differences never
@@ -13037,6 +13059,44 @@ Rules:
         return false;
     }
 
+    // ── A link that dates itself to another year sells another edition ──
+    // A ticket or booking address can state its own dates: a slug
+    // ("…-june-11-15-2026-tickets-…") or a search window in its query
+    // ("dateFrom=2025-12-01&dateTo=2026-01-31"). When every year it states
+    // is a year the event does not touch, the link is last year's listing
+    // (deck audit 2026-12-31: a New Year cruise of Dec 30, 2027 carried a
+    // booking search for Dec 2025–Jan 2026). Only full dates count — an
+    // ISO date, or a month name followed by its days and a year; a bare
+    // year in a slug is a name ("bear-week-2026"), not a date. The event's
+    // years are those of its start (and the day before, for a night that
+    // starts after midnight) and its end.
+    // Returns { stated: ['2026-01-31', …], eventYears: [2027, 2028] } or null.
+    getLinkOtherEditionYears(url, event) {
+        const raw = typeof url === 'string' ? url.trim() : '';
+        if (!/^https?:\/\//i.test(raw) || !event || typeof event !== 'object') return null;
+        const startMs = SharedCore.toEpochMillis(event.startDate);
+        if (!Number.isFinite(startMs)) return null;
+        const endMs = SharedCore.toEpochMillis(event.endDate);
+        const eventYears = new Set();
+        for (const ms of [startMs - 86400000, startMs, startMs + 86400000, Number.isFinite(endMs) ? endMs : startMs]) {
+            eventYears.add(new Date(ms).getUTCFullYear());
+        }
+        let address = raw.replace(/^https?:\/\/[^/?#]+/i, '');
+        try { address = decodeURIComponent(address); } catch (_) { /* keep the raw spelling */ }
+        address = address.toLowerCase();
+        const stated = [];
+        for (const match of address.matchAll(/(?<![0-9])(20[0-9]{2})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])/g)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        const months = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+        const slugDate = new RegExp(`(?<![a-z])(?:${months})[-_ ](?:[0-3]?[0-9](?:st|nd|rd|th)?[-_ ]){1,3}(20[0-9]{2})(?![0-9])`, 'g');
+        for (const match of address.matchAll(slugDate)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        if (stated.length === 0 || stated.some(entry => eventYears.has(entry.year))) return null;
+        return { stated: [...new Set(stated.map(entry => entry.text))], eventYears: [...new Set([new Date(startMs).getUTCFullYear(), new Date(Number.isFinite(endMs) ? endMs : startMs).getUTCFullYear()])] };
+    }
+
     isKnownDeadLink(event, value) {
         const key = this.getHubLinkKey(value);
         if (!key) return false;
@@ -13135,6 +13195,14 @@ Rules:
             if (deadTicketUrl && this.isKnownDeadLink(event, deadTicketUrl)) {
                 delete event.ticketUrl;
                 console.log(`🔗 LINKS: dropped ticketUrl ${deadTicketUrl} for "${event.title || 'event'}" — the site answers "not found" for it`);
+            }
+            // A ticket link whose own address dates another edition
+            // (getLinkOtherEditionYears).
+            const editionTicketUrl = typeof event.ticketUrl === 'string' ? event.ticketUrl.trim() : '';
+            const otherEdition = editionTicketUrl ? this.getLinkOtherEditionYears(editionTicketUrl, event) : null;
+            if (otherEdition) {
+                delete event.ticketUrl;
+                console.log(`🔗📅 LINK YEAR: dropped ticketUrl ${editionTicketUrl} for "${event.title || 'event'}" — its own address states ${otherEdition.stated.join(', ')} and the event is in ${otherEdition.eventYears.join('/')}: another edition's ticket page`);
             }
             const deadWebsite = typeof event.website === 'string' ? event.website.trim() : '';
             if (deadWebsite && this.isKnownDeadLink(event, deadWebsite)) {
@@ -22588,6 +22656,16 @@ Rules:
             for (const [field, value] of Object.entries(before)) {
                 if (field.startsWith('_')) merged[field] = value;
             }
+            // A price a ticket vendor computed stays marked as one. The
+            // fold itself keeps a cover the row STATES over the page's
+            // structured-offers price (mergeParsedEvents, MERGE COVER);
+            // when the row states none, the computed price fills the blank
+            // and keeps its stamp — the loop above copied the row's stamps
+            // over it — so a stated price read later can still replace it.
+            if (child._coverFromJsonLdOffers && !blank(merged.cover)
+                && this.serializeArbitrationValue('cover', merged.cover) === this.serializeArbitrationValue('cover', child.cover)) {
+                merged._coverFromJsonLdOffers = true;
+            }
             // What the record already says and its page does not say better:
             // a span of several days is never cut down to the one night (or
             // the two-hour registration desk) its page happens to state; a
@@ -22859,6 +22937,12 @@ Rules:
         const links = [record.url, record.website, record.ticketUrl, fields.url, fields.website, fields.ticketUrl]
             .map(value => (typeof value === 'string' ? value.trim() : ''))
             .filter(value => /^https?:\/\//i.test(value));
+        // A link the record carried and lost because the site answers "not
+        // found" for it (stampKnownDeadLinks, `_deadLinkKeys`) is still
+        // where the copy pointed.
+        for (const key of Array.isArray(record._deadLinkKeys) ? record._deadLinkKeys : []) {
+            if (typeof key === 'string' && key.trim() && !links.some(link => this.getHubLinkKey(link) === key)) links.push(`https://${key.trim()}`);
+        }
         for (const link of links) {
             const domain = this.getRegistrableDomainFromUrl(link);
             const entries = domain ? coverage.get(domain) : null;
@@ -22877,11 +22961,23 @@ Rules:
                     // the site; `pageRead` says whether this run's read of
                     // the site reached that page.
                     namesPage: segments.length > entry.segments.length,
-                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey))
+                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey)),
+                    // The site itself answers "not found" for that page: an
+                    // origin statement held by the dead-end store, never the
+                    // shape presumption (a site that prints dead permalinks
+                    // by habit says nothing about this event).
+                    pageGone: this.isAggregatorPointerPageGone(link)
                 };
             }
         }
         return null;
+    }
+
+    isAggregatorPointerPageGone(link) {
+        const context = this.getDeadLinkKnowledge();
+        if (!context || !link) return false;
+        const { entry } = this.findDeadEndUrlEntry(context, link);
+        return this.isStatedGoneEntry(context, entry) && !this.getGoneShapePresumption(link);
     }
 
     // ── A saved event its source no longer lists ────────────────────────
@@ -24388,7 +24484,15 @@ Rules:
             // reached (a listing's horizon ends before that night, a page
             // only the aggregator links): the read cannot say the night is
             // unlisted. The copy stands as found.
-            if (target.namesPage && !target.pageRead) {
+            //
+            // Unless the site answers "not found" for that very page
+            // (target.pageGone): then the page is not unread, it is taken
+            // down, and the site's own read is the statement (deck audit
+            // 2026-12-31: The Bear Calendar's "The Belly Party" Jan 9 and
+            // the Jan 3 start of a monthly tea pointed at promoter pages
+            // answering 404 while the promoter's list, read in the same
+            // run, carried neither night — both were proposed as found).
+            if (target.namesPage && !target.pageRead && !target.pageGone) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, a page ${target.source} did not read this run — the copy stands as found`);
                 summary.pageUnread++;
                 continue;
@@ -24426,7 +24530,10 @@ Rules:
                 return `"${candidate.title || 'event'}"${candidate.bar ? ` at ${candidate.bar}` : ''}${when}`;
             };
             const allClose = sameNight.every(candidate => { const gap = hoursApart(candidate); return gap !== null && Math.abs(gap) < 3; });
-            const reason = sameNight.length > 0
+            const gonePage = target.namesPage && !target.pageRead && target.pageGone;
+            const reason = gonePage
+                ? `${aggregator} points at ${target.link}, a page ${target.site} now answers "not found" for; ${target.source} read the site this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'}` : 'no event that night'}`
+                : sameNight.length > 0
                 ? `${aggregator} points at ${target.site}, where ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} — the two did not fold as one event`
                 : `${aggregator} points at ${target.site}, which ${target.source} read this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists no event that night`;
             event._aggregatorUnbackedWithheld = {
@@ -24457,9 +24564,12 @@ Rules:
                     bar: String(nearest.bar || ''),
                     url: String(nearest.url || nearest.website || '')
                 } : null,
+                ...(gonePage ? { pageGone: true } : {}),
                 reason
             };
-            if (sameNight.length > 0) {
+            if (gonePage) {
+                console.log(`🧭🪦 AGGREGATOR GONE PAGE: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, which ${target.site} now answers "not found" for — ${target.source} read the site this run (${target.events.length} events) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} that day` : 'nothing that night'}${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. The page was taken down, not left unread. Withheld to the deck.`);
+            } else if (sameNight.length > 0) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} and the fold left this copy standing; one event or two? Withheld to the deck.`);
             } else {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} read it this run (${target.events.length} events) and lists nothing that night${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. Withheld to the deck.`);
@@ -24952,6 +25062,60 @@ Rules:
             // 20261109-053706: the item page's "Muscle Mommy Pageant — \u200e"
             // replaced the collection's "Muscle Mommy Pageant" because only
             // the item page's source was in the priority list).
+            // A TEXT CUT IN THE MIDDLE OF A WORD IS A CUT COPY. One side's
+            // description is the opening of the other's and stops inside a
+            // word the other goes on to finish ("…somebody's jockstrap in
+            // your co" / "…in your coat pocket. Don't go home now"): a
+            // ticket vendor's meta description, clipped at its own length
+            // limit. The whole text stands, whatever the source priority —
+            // which had picked the clipped copy with no log line (deck
+            // audit 2026-12-31).
+            if (fieldName === 'description' && typeof existingValue === 'string' && typeof newValue === 'string') {
+                const whole = this.pickUncutDescription(existingValue, newValue);
+                if (whole) {
+                    const chosenValue = whole === 'a' ? existingValue : newValue;
+                    const cutValue = whole === 'a' ? newValue : existingValue;
+                    mergedEvent[fieldName] = chosenValue;
+                    console.log(`🔒✂️ MERGE DESCRIPTION: "${mergeEventTitle}" field=description kept the whole text (${chosenValue.length} chars) — the other copy (${cutValue.length} chars) is its opening, cut inside a word ("…${cutValue.trim().slice(-24)}")`);
+                    mergeDecisions.push({
+                        field: fieldName,
+                        existingValue: existingValue,
+                        newValue: newValue,
+                        chosenValue: chosenValue,
+                        reason: 'the other description is this one cut off inside a word',
+                        source: 'deterministic'
+                    });
+                    return;
+                }
+            }
+
+            // A PRICE A TICKET VENDOR COMPUTED YIELDS TO A PRICE SOMEONE
+            // STATED. One side's cover came from structured offers (stamped
+            // _coverFromJsonLdOffers: a tier's total, fees in, whatever tier
+            // the vendor lists) and the other side states a cover of its
+            // own: the stated one stands, with no arbitration — the model
+            // picked an "Express Entry" tier's $20 over the event's own $25
+            // because "the lower cover charge is more consistent" (deck
+            // audit 2026-12-31). Same rule as the calendar merge's.
+            if (fieldName === 'cover' && !isEmpty(existingValue) && !isEmpty(newValue)
+                && Boolean(existingEvent._coverFromJsonLdOffers) !== Boolean(newEvent._coverFromJsonLdOffers)
+                && this.serializeArbitrationValue('cover', existingValue) !== this.serializeArbitrationValue('cover', newValue)) {
+                const statedIsExisting = Boolean(newEvent._coverFromJsonLdOffers);
+                const chosenValue = statedIsExisting ? existingValue : newValue;
+                const computed = statedIsExisting ? newValue : existingValue;
+                mergedEvent[fieldName] = chosenValue;
+                console.log(`🔒💶 MERGE COVER: "${mergeEventTitle}" field=cover kept the stated "${this.serializeArbitrationValue('cover', chosenValue)}" — "${this.serializeArbitrationValue('cover', computed)}" is a ticket vendor's computed tier price (structured offers), not a price the event states`);
+                mergeDecisions.push({
+                    field: fieldName,
+                    existingValue: existingValue,
+                    newValue: newValue,
+                    chosenValue: chosenValue,
+                    reason: 'a stated cover stands over a ticket vendor\'s computed tier price',
+                    source: 'deterministic'
+                });
+                return;
+            }
+
             if (fieldName === 'title') {
                 const unmarked = SharedCore.pickTitleWithoutInvisibleMarks(existingValue, newValue);
                 if (unmarked) {
@@ -25649,6 +25813,8 @@ Rules:
         // from the merged object, the same way the calendar merge does in its
         // step 5. Only when a side actually carried notes — a record with
         // none stays without.
+        this.dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent);
+
         if (typeof this.formatEventNotes === 'function'
             && ((typeof existingEvent.notes === 'string' && existingEvent.notes)
                 || (typeof newEvent.notes === 'string' && newEvent.notes))) {
@@ -25669,6 +25835,46 @@ Rules:
     // rendered text, 0 = unknown (records from parsers that report no
     // extraction summary — they rank equal, so every rule keyed on this one
     // fails open).
+    // A RULE BELONGS TO THE NAME THAT STATED IT. A feed row that states a
+    // rule ("every Thursday") is fanned into dated copies, each stamped
+    // with the row's own name (_seriesRowExpansion). When one of those
+    // copies folds into another record of the same night that states no
+    // rule and the fold keeps THAT record's name — a name sharing no word
+    // with the row's — the result is one named night, and the rule the
+    // other name stated does not ride along: a series card under it would
+    // repeat a one-night name every week. Deck audit 2026-12-31: one
+    // aggregator's "New Years Eve at Bareburger HK" (a single dated row)
+    // folded with another's weekly "Bears 4 Bareburger" copy for Dec 31
+    // and was offered as a WEEKLY Thursday series titled "New Years Eve".
+    // The night stays; it is a dated event, like every special edition
+    // (foldSpecialEdition). The rule's other nights keep their own copies.
+    dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent) {
+        if (!mergedEvent || typeof mergedEvent !== 'object') return false;
+        const stampOf = (record) => (record && typeof record._seriesRowExpansion === 'string' ? record._seriesRowExpansion : '');
+        const statesRule = (record) => Boolean(record) && ['recurrenceRule', 'recurrence', 'cadence'].some(field => typeof record[field] === 'string' && record[field].trim());
+        const sides = [existingEvent, newEvent];
+        const copies = sides.filter(record => stampOf(record));
+        if (copies.length !== 1) return false;
+        const copy = copies[0];
+        const night = sides.find(record => record !== copy);
+        if (!night || typeof night !== 'object' || statesRule(night)) return false;
+        const stamp = stampOf(copy);
+        const rowTitle = stamp.split('#').slice(2).join('#').trim() || String(copy.title || '').trim();
+        const keptTitle = String(mergedEvent.title || '').trim();
+        if (!rowTitle || !keptTitle || keptTitle !== String(night.title || '').trim()) return false;
+        if (SharedCore.titlesReadTheSame(keptTitle, rowTitle)) return false;
+        const venueKeys = [this.normalizeBarNameKey(mergedEvent.bar), this.normalizeBarNameKey(copy.bar), this.normalizeBarNameKey(night.bar)].filter(Boolean);
+        const rowTokens = this.getCrossSourceTitleTokens(rowTitle, venueKeys);
+        const keptTokens = new Set(this.getCrossSourceTitleTokens(keptTitle, venueKeys));
+        if (rowTokens.length === 0 || keptTokens.size === 0 || rowTokens.some(token => keptTokens.has(token))) return false;
+        const rule = String(mergedEvent.recurrenceRule || mergedEvent.recurrence || copy.recurrenceRule || copy.recurrence || stamp.split('@')[0] || '').trim();
+        if (!['recurrenceRule', 'recurrence', '_seriesRowExpansion', '_cadenceGroup'].some(field => mergedEvent[field])) return false;
+        for (const field of ['recurrenceRule', 'recurrence', 'recurring', '_seriesRowExpansion', '_cadenceGroup', '_jsonApiRrule']) delete mergedEvent[field];
+        mergedEvent._specialEditionOf = { title: rowTitle, cadence: rule, tookClock: false };
+        console.log(`🎗️ ONE-NIGHT NAME: "${keptTitle}" folded with a rule copy of "${rowTitle}"${rule ? ` (${rule})` : ''} and kept its own name, which shares no word with the row that stated the rule — one dated night, the rule stays with "${rowTitle}"`);
+        return true;
+    }
+
     getRecordExtractionRank(record) {
         const source = record && typeof record._extractionSource === 'string'
             ? record._extractionSource.trim().toLowerCase()
