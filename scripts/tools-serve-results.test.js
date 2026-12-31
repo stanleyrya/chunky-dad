@@ -3265,3 +3265,12 @@ test('the new-bar card says each fact once: one line per night, and the distance
   assert.ok(!html.includes('pin is 0.9 km from nyc center'), 'and not again in the evidence');
   assert.ok(html.includes('bar corroborated: geo-poi') && html.includes('pin is 61.0 km from nyc center'), 'other evidence, and a warned distance, stay');
 });
+
+test('the filter tabs are one row that scrolls sideways, fades at a cut edge and keeps the tab in use on screen', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.match(html, /#filters \{[^}]*flex-wrap:nowrap;[^}]*overflow-x:auto;/, 'wrapped tabs pushed the Approve row below the fold at 664px');
+  assert.ok(html.includes('#filters .pill { flex:0 0 auto; white-space:nowrap; }'));
+  assert.ok(html.includes('#filters.cut-r {') && html.includes('#filters.cut-l {') && html.includes('#filters.cut-l.cut-r {'), 'a fade on each edge that hides tabs');
+  assert.ok(html.includes("row.classList.toggle('cut-r', row.scrollLeft + row.clientWidth < row.scrollWidth - 2)"));
+  assert.ok(html.includes("var on = row.querySelector('.pill.on');") && html.includes('row.scrollLeft = '), 'the row, not the page, scrolls to the tab in use');
+});

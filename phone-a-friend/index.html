@@ -60,6 +60,16 @@ a { color:var(--accent); }
 .pill { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--muted); cursor:pointer; }
 .pill.on { border-color:var(--accent); color:var(--ink); font-weight:600; }
 .pill b { color:var(--ink); }
+/* The filter tabs are ONE row that scrolls sideways. Wrapped, a dozen tabs
+   took four rows and pushed the Approve row below the fold at iPhone Safari
+   height (664px). A fade marks an edge that has more tabs behind it
+   (fitFilters in the page script sets cut-l / cut-r). */
+#filters { flex:1 1 100%; min-width:0; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding:8px 0; margin:-8px 0; }
+#filters::-webkit-scrollbar { display:none; }
+#filters .pill { flex:0 0 auto; white-space:nowrap; }
+#filters.cut-r { -webkit-mask-image:linear-gradient(to left, transparent 0, #000 36px); mask-image:linear-gradient(to left, transparent 0, #000 36px); }
+#filters.cut-l { -webkit-mask-image:linear-gradient(to right, transparent 0, #000 36px); mask-image:linear-gradient(to right, transparent 0, #000 36px); }
+#filters.cut-l.cut-r { -webkit-mask-image:linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); mask-image:linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); }
 /* The stack's height is what the screen has left once the header, the
    buttons and the hint line are on it (fitStage in the page script sets
    --stage-h). A fixed 68vh put the Approve / Not yet row below the fold on
@@ -857,10 +867,29 @@ window.__startDeck = function () {
     tabs.forEach(function (pair) {
       html += '<span class="pill' + (filter === pair[0] ? ' on' : '') + '" data-f="' + pair[0] + '">' + pair[1] + ' <b>' + (c[pair[0]] || 0) + '</b></span>';
     });
-    document.getElementById('filters').innerHTML = html;
+    var row = document.getElementById('filters');
+    row.innerHTML = html;
     Array.prototype.forEach.call(document.querySelectorAll('#filters .pill'), function (el) {
       el.onclick = function () { filter = el.getAttribute('data-f'); render(); };
     });
+    // The tab in use is always on screen: the row scrolls sideways (never
+    // the page) just far enough to show it whole, past the fade.
+    var on = row.querySelector('.pill.on');
+    if (on) {
+      var edge = 40;
+      var left = on.offsetLeft - row.offsetLeft;
+      if (left - edge < row.scrollLeft) row.scrollLeft = Math.max(0, left - edge);
+      else if (left + on.offsetWidth + edge > row.scrollLeft + row.clientWidth) row.scrollLeft = left + on.offsetWidth + edge - row.clientWidth;
+    }
+    if (!row.getAttribute('data-fade')) { row.setAttribute('data-fade', '1'); row.addEventListener('scroll', fitFilters, { passive: true }); }
+    fitFilters();
+  }
+  // Which edges of the tab row hide more tabs: those edges fade.
+  function fitFilters() {
+    var row = document.getElementById('filters');
+    if (!row) return;
+    row.classList.toggle('cut-l', row.scrollLeft > 2);
+    row.classList.toggle('cut-r', row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
   }
   // The stack is KEYED: a card already on the stage keeps its element and
   // only its class changes (behind2 → behind → top), so the promotion is one
@@ -1186,6 +1215,7 @@ window.__startDeck = function () {
     fitStage();
   }
   window.addEventListener('resize', refitIfNewScreen);
+  window.addEventListener('resize', fitFilters);
   window.addEventListener('orientationchange', function () { fitted = { w: 0, h: 0 }; fitStage(); });
   function render() { renderCities(); renderFilters(); renderViews(); renderStage(); renderList(); renderSources(); renderLowRisk(); renderBulk(); renderExecute(); renderOutbox(); renderSeriesSave(); renderWaiting(); renderFriends(); renderDecided(); fitStage(); }
 
