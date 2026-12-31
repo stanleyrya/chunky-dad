@@ -13483,6 +13483,13 @@ Rules:
         }
         const poi = context.poi || {};
         const poiName = typeof poi._geoPoiName === 'string' ? poi._geoPoiName.trim() : '';
+        // WHAT THE MAP SAYS THE PLACE IS (_geoPoiKind, the normalizer's
+        // stamp). Whether a restaurant, a hotel or a hall belongs in the
+        // bars list is the owner's call: the card is labelled, never hidden.
+        const poiKind = typeof poi._geoPoiKind === 'string' ? poi._geoPoiKind.trim() : '';
+        if (poiKind && poiName && poi._geoPoiBarMatch === true) {
+            lead.push(`🏷️ the map files this place as: ${poiKind}`);
+        }
         if (poiName && poi._geoPoiBarMatch === true) {
             const tokens = (value) => this.foldDiacritics(String(value || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
             const own = tokens(candidate.name);

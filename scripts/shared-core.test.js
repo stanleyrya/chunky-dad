@@ -36757,6 +36757,24 @@ test('new venue candidates: the card says where its address came from and when i
   assert.equal(SharedCore.addressStatesStreetNumber('North Birch Road, Fort Lauderdale, Florida'), false);
 });
 
+test('new venue candidates: the kind of place the map reports is shown on the card, and the card is still raised', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let labelled, plain, mismatch;
+  try {
+    labelled = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', _geoPoiName: 'Nosh Box', _geoPoiKind: 'restaurant' })]);
+    plain = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', _geoPoiName: 'Nosh Box' })]);
+    mismatch = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', barSource: 'page-adjacent', _geoPoiName: 'Folsom Street', _geoPoiBarMatch: undefined, _geoPoiKind: 'residential' })]);
+  } finally { restore(); }
+  assert.equal(labelled.length, 1, 'labelled, never hidden');
+  assert.ok(labelled[0].evidence.includes('🏷️ the map files this place as: restaurant'), JSON.stringify(labelled[0].evidence));
+  assert.ok(lines.some(line => line.startsWith('🧾 NEW VENUE FACTS (report only): "Nosh Box" (nyc)') && line.includes('🏷️ the map files this place as: restaurant')));
+  assert.ok(!plain[0].evidence.some(line => line.startsWith('🏷️')), 'no stamp, no line');
+  assert.ok(!mismatch[0].evidence.some(line => line.startsWith('🏷️')), 'a kind that belongs to another name is not the bar\'s');
+  assert.ok(!('_geoPoiKind' in labelled[0]), 'the stamp never reaches the queue file');
+});
+
 test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
   const core = createCityNameCore();
   const context = { cityKey: 'nyc' };
