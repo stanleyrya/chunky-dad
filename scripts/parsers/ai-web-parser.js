@@ -27776,6 +27776,11 @@ TEXT:
     // here and a contradicted match corroborates nothing — the value is
     // dropped, as it was before. `options.yearHeld`: a weekday pin holds
     // the value's year, so the repair will not move it.
+    // A year printed right after the match is held to the same test: it
+    // must be the year the value ends up in. "Inscrivez-vous avant le 28
+    // février 2025" does not corroborate a 28 February of any other year,
+    // and "Sat, 6th Nov 2026" does not corroborate the 2027 a weekday pin
+    // chose because 6 Nov 2026 is a Friday.
     // `text` is lower-cased, whitespace-collapsed and diacritic-folded.
     // Returns { family, printed } or null.
     findPrintedDateWording(text, dateParts, options = {}) {
@@ -27840,9 +27845,8 @@ TEXT:
         const asGiven = hasYear ? new Date(year, month - 1, day, 12) : null;
         const repaired = asGiven ? (this.yearRepairedDateQuietly(asGiven) || asGiven) : null;
         const yearHeld = Boolean(options && options.yearHeld);
-        const yearAfter = hasYear ? new RegExp(`^\\.?,?\\s*(?:de\\s+|del\\s+)?${year}(?![0-9])`) : null;
+        const yearAfter = /^\.?,?\s*(?:de\s+|del\s+)?((?:19|20)\d{2})(?![0-9])/;
         let contradicted = null;
-        let finalYear = year;
         let found = null;
         for (const pattern of patterns) {
             for (const match of haystack.matchAll(pattern.regex)) {
@@ -27850,11 +27854,21 @@ TEXT:
                 const start = match.index + match[0].length - printed.length;
                 const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
                 const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
-                const keepsYear = yearHeld || (yearAfter !== null && yearAfter.test(haystack.slice(start + printed.length, start + printed.length + 12)));
+                const yearMatch = haystack.slice(start + printed.length, start + printed.length + 12).match(yearAfter);
+                const statedYear = yearMatch ? Number(yearMatch[1]) : null;
+                const keepsYear = yearHeld || (hasYear && statedYear === year);
                 const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
-                if (statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday) {
-                    finalYear = finalDate.getFullYear();
-                    if (!contradicted) contradicted = { family: pattern.family, printed: `${before[1]} ${printed}` };
+                const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
+                const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
+                if (wrongWeekday || wrongYear) {
+                    if (!contradicted) {
+                        contradicted = {
+                            family: pattern.family,
+                            printed: `${statedWeekday !== null ? `${before[1]} ` : ''}${printed}${statedYear !== null ? ` ${statedYear}` : ''}`,
+                            finalYear: finalDate.getFullYear(),
+                            why: wrongWeekday ? 'is not that weekday' : 'is not that year'
+                        };
+                    }
                     continue;
                 }
                 if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
@@ -27866,7 +27880,7 @@ TEXT:
             const logKey = `${year}-${month}-${day}|${contradicted.printed}`;
             if (!logged.has(logKey)) {
                 logged.add(logKey);
-                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, is not that weekday — another year's date, not corroborated`);
+                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${contradicted.finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, ${contradicted.why} — another year's date, not corroborated`);
             }
             return null;
         }

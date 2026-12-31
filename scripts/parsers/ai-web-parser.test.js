@@ -21258,12 +21258,17 @@ test('date wording: the page check reads an ordinal before the month', () => {
     assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 2026'), '2026-04-11'), true, 'the page prints the year: it stays 2026');
     assert.equal(parser.hasDateEvidence(ctx('SATURDAY 11TH OF APRIL 12.00 to 16.00'), '2026-04-11', { weekdayPinnedYears: { start: true } }), true, 'a weekday pin holds the year');
     assert.equal(parser.hasDateEvidence(ctx('from Friday 3rd September to Sunday 12th September, 2027'), '2027-09-03', { weekdayPinnedYears: { start: true } }), true, 'a pinned date a year out');
+    // A year printed right after the day must be the year the value ends up in.
+    assert.equal(parser.hasDateEvidence(ctx('Sat, 6th Nov 2026 * 10pm to late'), '2027-11-06', { weekdayPinnedYears: { start: true } }), false, 'the pin chose 2027; the page says 2026');
+    assert.equal(parser.hasDateEvidence(ctx('Register before the 28th February 2025'), '2026-02-28'), false, 'the page states 2025');
+    assert.equal(parser.hasDateEvidence(ctx('16th September 2026'), '2025-09-16'), true, 'the repair moves a wrong year onto the printed one');
   } finally {
     console.log = originalLog;
   }
   assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-09-25" is on the page as "25th september" \(ordinal before the month\)/.test(line)), 'the rule logs when it fires');
   assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "friday 13th december" but 2026-12-13, the date "2026-12-13" ends up as, is not that weekday/.test(line)), 'the refusal logs too');
   assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "saturday 11th of april" but 2027-04-11, the date "2026-04-11" ends up as, is not that weekday/.test(line)));
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "sat 6th nov 2026" but 2027-11-06, the date "2027-11-06" ends up as, is not that year/.test(line)));
   assert.equal(logs.filter(line => /DATE WORDING: "2026-09-16"/.test(line)).length, 1);
 });
 
