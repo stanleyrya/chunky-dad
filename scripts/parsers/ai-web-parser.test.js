@@ -27273,3 +27273,36 @@ test('a start whose own quote names another day takes the quoted day when it rea
   parser.now = () => new Date(Date.UTC(2026, 10, 15, 12, 0, 0));
   assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', source), null);
 });
+
+// ...and what the gate's drop leaves behind. An about page with no night of
+// its own ("DEVIANT", FREQUENCY: TBC) has nothing else to date it: the record
+// is left out, and one line names it and its page.
+test('a record left undated by the quoted-day gate is named in the log, never lost in silence', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 11, 26, 12, 0, 0));
+  const text = ['DEVIANT', 'ABOUT THE EVENT', 'A dark night for the Rubber and Leather lovers.', 'FREQUENCY', 'TBC',
+    'UPCOMING EVENTS', 'Sat 26 Dec', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00',
+    'Sun 27 Dec', 'Sunday Service', '27 Dec 2026, 15:00 – 20:00'];
+  const html = `<html><body>${text.map(line => `<p>${line}</p>`).join('')}</body></html>`;
+  const quote = 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"';
+  parser.core.callAiGenerate = async () => JSON.stringify({
+    title: { value: 'DEVIANT', evidence: 'DEVIANT', confidence: 95 },
+    startDate: { value: '2024-12-28', evidence: quote, confidence: 80 },
+    startdate: { value: '2024-12-28', evidence: quote, confidence: 80 }
+  });
+  const logs = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = (...args) => logs.push(args.join(' '));
+  console.warn = console.log;
+  let event;
+  try {
+    event = await parser.extractSingleEvent({ html, url: 'https://venue.example/event-details-2/deviant' }, { ai: { enabled: true } }, null, ['title', 'startDate', 'startTime', 'cover']);
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+  assert.equal(event, null, 'no dated record');
+  assert.ok(logs.some(line => line.includes('📅🚫 QUOTED DAY: "DEVIANT" on https://venue.example/event-details-2/deviant has no start date left')), logs.filter(line => line.includes('QUOTED DAY')).join('\n'));
+});

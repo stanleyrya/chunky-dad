@@ -3391,7 +3391,7 @@ class AiWebParser {
                 const quotedDayDrop = this.describeQuotedDayStartDrop(aiEvent, validationResult);
                 if (quotedDayDrop) {
                     const lostTitle = this.firstNonEmpty(validationResult.event && validationResult.event.title, aiEvent.title, '') || 'untitled';
-                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} is withheld with no start date — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; not written, not carried`);
+                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written, no card)`);
                 }
                 console.warn('🤖 AI Web: AI output missing required title/startDate after normalization');
                 return null;
