@@ -21370,6 +21370,40 @@ test('date wording: the page check reads days that share one month word', () => 
   assert.deepEqual(parser.readDaysSharingMonthWord('saturday oct 24 10pm-3am', 9, 12), [], 'one day is no list');
 });
 
+test('date wording: the page check reads a numeric date only where the page settles its order', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-08-01T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    // The date settles itself: year first, or a day past 12.
+    assert.equal(parser.hasDateEvidence(ctx('BUENA EPISODE 20 2026.10.22 (THU) AT ZOUK TOKYO'), '2026-10-22'), true);
+    assert.equal(parser.hasDateEvidence(ctx('WOLFTONES PRESENTS WITCH PLEASE 10.24.26'), '2026-10-24'), true);
+    assert.equal(parser.hasDateEvidence(ctx('ALLEY BEARS UNTIL 12.13.2026.'), '2026-12-13'), true);
+    assert.equal(parser.hasDateEvidence(ctx('WITCH PLEASE 10.24.25'), '2026-10-24'), false, 'another year');
+    // Two small numbers: the page's other dates show the order, or nothing does.
+    assert.equal(parser.hasDateEvidence(ctx('WILD THING 10.11.26 9PM-4AM'), '2026-10-11'), false, 'nothing says the 10 is the month');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026 … Clausura 27/11/2026'), '2026-11-03'), true, '27/11 shows the page writes the day first');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026 … Clausura 11/27/2026 … 27/11/2026'), '2026-11-03'), false, 'the page writes both orders');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026'), '2026-11-03'), false, 'one date settles nothing');
+    // No year: only beside its weekday, and only when the weekday fits.
+    assert.equal(parser.hasDateEvidence(ctx('NO COVER SATURDAY 9.12 BIG.GAY.DANCEMUSIC'), '2026-09-12'), true);
+    assert.equal(parser.hasDateEvidence(ctx('POOL PARTY EDITION SAT 14.11 SOLAR STAGE'), '2026-11-14'), true);
+    assert.equal(parser.hasDateEvidence(ctx('HEX-STRUKT 02.10 FRIDAY'), '2026-10-02'), true, 'the weekday may follow');
+    assert.equal(parser.hasDateEvidence(ctx('NO COVER FRIDAY 9.12'), '2026-09-12'), false, '12 Sept 2026 is a Saturday');
+    assert.equal(parser.hasDateEvidence(ctx('SLASH FICTION! 12.5 AKBAR'), '2026-12-05'), false, 'two numbers with no weekday');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 9.30PM'), '2028-09-30'), false, 'a clock');
+    // A numeric reading never speaks against a worded date.
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 24th OCTOBER, DOORS FRIDAY 10.24'), '2026-10-24'), true);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-10-24" is on the page as "10\.24\.26" \(numeric date, month first\)/.test(line)), 'the rule logs when it fires');
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-11-03" is on the page as "03\/11\/2026" \(numeric date, day first\)/.test(line)));
+});
+
 test('date wording: a word names a weekday only when it can name one day', () => {
   const parser = new AiWebParser({ normalizeUrl: u => u });
   assert.equal(parser.weekdayNamedByWord('sunday'), 0);

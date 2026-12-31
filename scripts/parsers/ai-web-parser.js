@@ -28028,6 +28028,9 @@ TEXT:
             const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
             const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
             if (wrongWeekday || wrongYear) {
+                // A numeric date is too weak a reading to speak against
+                // the page's worded dates: it corroborates or says nothing.
+                if (candidate.neverContradicts) return;
                 if (!contradicted) {
                     contradicted = {
                         family,
@@ -28060,6 +28063,11 @@ TEXT:
                 if (listed.day !== day) continue;
                 judge({ family: 'day in a list or range sharing one month word', printed: listed.printed, start: listed.start, end: listed.end, weekdayWord: listed.weekdayWord });
             }
+        }
+        // The date in numbers, where the page itself settles which number
+        // is the day (readNumericDatesFor).
+        for (const numeric of this.readNumericDatesFor(haystack, dateParts)) {
+            judge(Object.assign({ neverContradicts: true }, numeric));
         }
         if (contradicted) {
             const logged = this._dateWordingContradictionsLogged || (this._dateWordingContradictionsLogged = new Set());
@@ -28162,6 +28170,92 @@ TEXT:
             }
         }
         return listed;
+    }
+
+    // The value's month and day printed in numbers: "10.24.26",
+    // "04/10/2017", "2026.10.22 (thu)", "saturday 9.12". Two small numbers
+    // do not say which is the day, so a printed date counts only where the
+    // PAGE settles the order — never by guessing a country's habit:
+    //   • the year comes first ("2026.10.22"): month then day, everywhere;
+    //   • the day is past 12, or day and month are the same number;
+    //   • another date on the page in the same format (same separator,
+    //     with a year) has a number past 12 in one slot, and none has one
+    //     in the other slot — the page's own dates show its order;
+    //   • otherwise a weekday printed beside it must be the weekday of
+    //     the date as read (`needsWeekday`; findPrintedDateWording tests
+    //     the fit). A date with no year ("9.12", "14.11") is two numbers
+    //     that could as well be a clock or a price, so it always needs
+    //     its weekday.
+    // The slash and dash forms the substring variants already read
+    // (month/day, year-month-day) are left to them.
+    // `text` as in findPrintedDateWording. Returns [{ family, printed,
+    // start, end, weekdayWord, statedYear?, needsWeekday }].
+    readNumericDatesFor(text, dateParts) {
+        const haystack = String(text || '');
+        const month = Number(dateParts && dateParts.month);
+        const day = Number(dateParts && dateParts.day);
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return [];
+        const weekdayBeside = (start, end) => {
+            const before = haystack.slice(Math.max(0, start - 16), start).match(/([a-z]+)[^a-z0-9]{0,4}$/);
+            if (before && this.weekdayNamedByWord(before[1]) !== null) return before[1];
+            const after = haystack.slice(end, end + 16).match(/^[^a-z0-9]{0,4}([a-z]+)/);
+            if (after && this.weekdayNamedByWord(after[1]) !== null) return after[1];
+            return null;
+        };
+        const isYear = (digits) => /^(?:19|20)\d{2}$/.test(digits);
+        const found = [];
+        // Three numbers. First pass: what order do this page's own dates show?
+        const triples = [];
+        const votes = {};
+        for (const match of haystack.matchAll(/(?:^|[^0-9a-z:.,$€£/-])((\d{1,4})([./-])(\d{1,2})\3(\d{1,4}))(?![0-9]|[./:-]\d)/g)) {
+            const start = match.index + match[0].length - match[1].length;
+            const triple = { printed: match[1], start, end: start + match[1].length, first: match[2], separator: match[3], second: Number(match[4]), third: match[5] };
+            triple.yearFirst = isYear(triple.first) && triple.third.length <= 2;
+            if (!triple.yearFirst && !(triple.first.length <= 2 && (triple.third.length === 2 || isYear(triple.third)))) continue;
+            triples.push(triple);
+            if (triple.yearFirst) continue;
+            const tally = votes[triple.separator] || (votes[triple.separator] = { dayFirst: 0, monthFirst: 0 });
+            const first = Number(triple.first);
+            if (first > 12 && first <= 31 && triple.second >= 1 && triple.second <= 12) tally.dayFirst += 1;
+            if (triple.second > 12 && triple.second <= 31 && first >= 1 && first <= 12) tally.monthFirst += 1;
+        }
+        for (const triple of triples) {
+            const weekdayWord = weekdayBeside(triple.start, triple.end);
+            if (triple.yearFirst) {
+                if (triple.separator !== '-' && triple.second === month && Number(triple.third) === day) {
+                    found.push({ family: 'numeric date, year first', printed: triple.printed, start: triple.start, end: triple.end, weekdayWord, statedYear: Number(triple.first), needsWeekday: false });
+                }
+                continue;
+            }
+            const first = Number(triple.first);
+            const dayFirst = first === day && triple.second === month;
+            const monthFirst = first === month && triple.second === day;
+            if (!dayFirst && !monthFirst) continue;
+            const tally = votes[triple.separator];
+            const settled = day === month || day > 12
+                || (dayFirst ? tally.dayFirst > 0 && tally.monthFirst === 0 : tally.monthFirst > 0 && tally.dayFirst === 0);
+            found.push({
+                family: dayFirst && monthFirst ? 'numeric date' : (dayFirst ? 'numeric date, day first' : 'numeric date, month first'),
+                printed: triple.printed,
+                start: triple.start,
+                end: triple.end,
+                weekdayWord,
+                statedYear: triple.third.length === 2 ? 2000 + Number(triple.third) : Number(triple.third),
+                needsWeekday: !settled
+            });
+        }
+        // Two numbers: a date only beside its weekday.
+        for (const match of haystack.matchAll(/(?:^|[^0-9a-z:.,$€£/-])((\d{1,2})[./](\d{1,2}))(?![0-9]|\.?\s?[./:-]\s?\d|\s*(?:[ap]\.?m\b|h\b|uhr\b))/g)) {
+            const first = Number(match[2]);
+            const second = Number(match[3]);
+            const dayFirst = first === day && second === month;
+            const monthFirst = first === month && second === day;
+            if (!dayFirst && !monthFirst) continue;
+            const start = match.index + match[0].length - match[1].length;
+            const end = start + match[1].length;
+            found.push({ family: dayFirst ? 'numeric date, day first' : 'numeric date, month first', printed: match[1], start, end, weekdayWord: weekdayBeside(start, end), needsWeekday: true });
+        }
+        return found;
     }
 
     // adjustLikelyEventYear without its out-of-window warning: asked here
