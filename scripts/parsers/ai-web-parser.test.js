@@ -27615,3 +27615,88 @@ test('sign-up place: a venue every line introduces as where to sign up is droppe
   }
   assert.ok(logs.some(line => /📝 SIGN-UP PLACE: "Bears on All4s" drops venue "Hotel Delfin" and address "Delfin BEACH RESORT pv"/.test(line)), 'the rule logs when it fires');
 });
+
+// ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S POSTER ──────────────────────
+// Run 2026-12-26: a single-event page ended in a list of the site's
+// upcoming nights, each an <li> with a thumbnail and a link to its own
+// page. Every thumbnail's text went into the page's one prompt and the
+// card took the New Year's Eve prices.
+test('a single-event page withholds the poster readings of cards that link other pages of the site', async () => {
+  const parser = createParser();
+  const pageUrl = 'https://venue.example/event-details-2/night-one';
+  const item = (slug, image, title) => `<li class="FwdPeD" data-hook="event-list-item"><div data-hook="ev-list-image">`
+    + `<img src="https://static.cdn.example/media/${image}/v1/fill/w_49,h_28/${image}" alt="${title}"></div>`
+    + `<a data-hook="ev-rsvp-button" href="https://venue.example/event-details/${slug}">Buy Tickets</a>`
+    + `<div>${title}</div><div>31 Dec 2026, 21:30</div>`
+    + `<a href="https://www.facebook.com/sharer/sharer.php?u=https://venue.example/event-details/${slug}">Share</a>`
+    + `<a href="https://venue.example/event-details/${slug}">Details</a></li>`;
+  const hero = '<section><img src="https://static.cdn.example/media/hero_own~mv2.png" alt=""></section><h1>NIGHT ONE</h1><p>About the event</p>';
+  const list = (items) => `<h2>UPCOMING EVENTS</h2><ul>${items.join('')}</ul>`;
+  const html = `<html><body>${hero}${list([
+    item('new-years-eve', 'nye~mv2.png', 'New Years Eve'),
+    item('boxing-day', 'boxing~mv2.png', 'Boxing Day')
+  ])}</body></html>`;
+
+  const images = parser.collectOtherPageCardImages(html, pageUrl);
+  assert.deepEqual([...images.values()].sort(), [
+    'https://venue.example/event-details/boxing-day',
+    'https://venue.example/event-details/new-years-eve'
+  ]);
+  assert.ok(![...images.keys()].some(key => key.includes('hero_own')), "the page's own picture is nobody else's");
+
+  const ocr = [
+    { url: 'https://static.cdn.example/media/hero_own~mv2.png', text: 'NIGHT ONE\nRUBBER // LEATHER' },
+    { url: 'https://static.cdn.example/media/nye~mv2.png', text: 'NEW YEARS EVE\n£10 ADVANCE TICKETS\n£17 ON THE DOOR' },
+    { url: 'https://static.cdn.example/media/boxing~mv2.png', text: 'BOXING DAY\nSAT 26TH' }
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let kept;
+  let seenOcr = null;
+  try {
+    kept = parser.withholdOtherPageCardReadings({ html, url: pageUrl }, ocr);
+    // The prompt is built from the kept readings only.
+    parser.resolvePageSiteRole = () => {};
+    parser.logPageSiteRoleOnce = () => {};
+    parser.getAiPromptFields = () => [];
+    parser.extractSingleEvent = async (segmentHtmlData) => { seenOcr = segmentHtmlData.ocrResults; return null; };
+    await parser.extractEventsFromSinglePage({ html, url: pageUrl }, {}, {}, [], ocr, {});
+  } finally {
+    console.log = originalLog;
+  }
+  assert.deepEqual(kept.map(result => result.url), ['https://static.cdn.example/media/hero_own~mv2.png']);
+  assert.deepEqual(seenOcr.map(result => result.url), ['https://static.cdn.example/media/hero_own~mv2.png']);
+  assert.equal(ocr.length, 3, 'the list of what was read is not changed');
+  assert.ok(logs.some(line => /🖼️🔗 OTHER PAGE'S CARD: 2 poster reading\(s\) withheld from the prompt of https:\/\/venue\.example\/event-details-2\/night-one/.test(line)), 'the rule logs when it fires');
+
+  const same = (variant, why, htmlDataExtra = {}) => {
+    const result = parser.withholdOtherPageCardReadings({ html: variant, url: pageUrl, ...htmlDataExtra }, ocr);
+    assert.equal(result, ocr, why);
+  };
+  // The whole-page fallback of a listing: there the cards are the events.
+  same(html, 'whole-page fallback', { _wholePageFallback: true });
+  // One card is not a row of cards.
+  same(`<html><body>${hero}${list([item('new-years-eve', 'nye~mv2.png', 'New Years Eve')])}</body></html>`, 'a single card');
+  // Cards that all lead to one page are one destination, not a list.
+  same(`<html><body>${hero}${list([item('season', 'nye~mv2.png', 'A'), item('season', 'boxing~mv2.png', 'B')])}</body></html>`, 'one destination');
+  // A series page listing its own nights: the cards lead under this page.
+  same(`<html><body>${hero}<ul>`
+    + `<li><img src="https://static.cdn.example/media/nye~mv2.png"><a href="${pageUrl}/2026-12-31">31 Dec</a></li>`
+    + `<li><img src="https://static.cdn.example/media/boxing~mv2.png"><a href="${pageUrl}/2026-12-26">26 Dec</a></li>`
+    + '</ul></body></html>', "the page's own nights");
+  // A gallery: each item links its picture file, not a page.
+  same(`<html><body>${hero}<ul>`
+    + '<li><a href="https://venue.example/uploads/nye-full.jpg"><img src="https://static.cdn.example/media/nye~mv2.png"></a></li>'
+    + '<li><a href="https://venue.example/uploads/boxing-full.jpg"><img src="https://static.cdn.example/media/boxing~mv2.png"></a></li>'
+    + '</ul></body></html>', 'a gallery');
+
+  // A picture two cards with different destinations share names neither,
+  // and a picture the page also shows as its own hero stays.
+  const shared = parser.collectOtherPageCardImages(`<html><body>${hero}${list([
+    item('new-years-eve', 'hero_own~mv2.png', 'New Years Eve'),
+    item('boxing-day', 'shared~mv2.png', 'Boxing Day'),
+    item('disco', 'shared~mv2.png', 'Disco')
+  ])}</body></html>`, pageUrl);
+  assert.equal(shared.size, 0);
+});
