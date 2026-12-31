@@ -2343,6 +2343,9 @@ class AiWebParser {
         // Another event's poster on a card states nothing about that card.
         this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, htmlData);
 
+        // …and neither does another night's, handed over on shared words.
+        this.applyOtherNightFlyerGate(segments, ocrResults, sourceUrl);
+
         // Fused-listing split (run 20260820, South Seattle Bear Social): with
         // pairings corrected, a window still holding 2+ distinct text-bearing
         // flyers releases the extras into flyer-only segments of their own —
@@ -8594,6 +8597,8 @@ class AiWebParser {
         // Deduplicate matchedImageUrls by stripped URL to prevent same image at different sizes
         // from being assigned to different segments. This is a safety net since pageImageRecords
         // is already deduplicated, but OCR results or matching edge cases could still produce duplicates.
+        // Which of them rest on shared words alone (see applyOtherNightFlyerGate).
+        const pairedOnWordsAlone = matchedImageUrls.onWordsAlone instanceof Set ? matchedImageUrls.onWordsAlone : new Set();
         const seenStrippedUrls = new Set();
         const dedupedMatchedImageUrls = matchedImageUrls.map(url => {
             if (!url) return url;
@@ -8624,7 +8629,8 @@ class AiWebParser {
             if (hasDuplicateSize) return segment;
             return {
                 ...segment,
-                imageHintUrls: [orderedImage]
+                imageHintUrls: [orderedImage],
+                ...(pairedOnWordsAlone.has(index) ? { imageHintsOnWordsAlone: [strippedOrderedImage] } : {})
             };
         });
     }
@@ -8782,7 +8788,8 @@ class AiWebParser {
                         imageIndex: j,
                         score: pairingResult.score,
                         cost: pairingResult.cost,
-                        url: imageRecord.url
+                        url: imageRecord.url,
+                        onWordsAlone: !Number.isFinite(pairingResult.proximity)
                     });
                 }
             }
@@ -8800,16 +8807,21 @@ class AiWebParser {
         const matchedUrls = new Array(boundsList.length).fill(null);
         const usedImages = new Set();
         const usedSegments = new Set();
+        // The flyer sits neither in nor beside the window; only its words
+        // overlap. Noted on the segment for applyOtherNightFlyerGate.
+        const wordsAloneIndexes = new Set();
 
         for (const pair of pairings) {
             if (!usedSegments.has(pair.segmentIndex) && !usedImages.has(pair.imageIndex)) {
                 matchedUrls[pair.segmentIndex] = pair.url;
                 usedSegments.add(pair.segmentIndex);
                 usedImages.add(pair.imageIndex);
+                if (pair.onWordsAlone) wordsAloneIndexes.add(pair.segmentIndex);
                 console.log(`🤖 AI Web: Successfully matched OCR image to segment ${pair.segmentIndex + 1} (score: ${pair.score.toFixed(1)}, cost: ${pair.cost})`);
             }
         }
 
+        matchedUrls.onWordsAlone = wordsAloneIndexes;
         return matchedUrls;
     }
 
@@ -21933,6 +21945,159 @@ class AiWebParser {
     // stays where the site put it. Fails closed: a card that states no
     // date or two, a title that is only the site's name, a poster without
     // a month and day — nothing happens.
+    // ── ANOTHER NIGHT'S FLYER IS NOT THIS CARD'S ON SHARED WORDS ─────────
+    // A flyer that sits in or beside no card of the page can still be
+    // handed to one on text similarity alone (matchOrderedImagesToSegmentsWithOcr,
+    // the pairing with no place on the page behind it). On a page that
+    // lists one party night after night the shared words are the series':
+    // every card is "Bear Tea / Club Cafe" and every poster prints "BEAR
+    // TEA". Run 2026-12-26, a club's events page: the card for Sunday,
+    // November 21, 2027 was handed the poster that prints "FLANNEL BEAR
+    // TEA SUNDAY NOV 15", the year before's theme, and shipped with it as
+    // its picture. The poster gate above lets it through (it names the
+    // card's own title words), and the consistency gate does too (any
+    // shared title word corroborates).
+    // This gate reads only what the two state, and only for a pairing
+    // made on words alone that the gates above left in place:
+    //   • the card's own date line states ONE night (a line that is a
+    //     date and nothing else: "Earlier Event: November 28" is a link
+    //     to another card, not this card's date);
+    //   • the poster prints one night, or one first-to-last pair;
+    //   • no date anywhere in the card's lines, nor the evening before
+    //     one (a card dated after midnight), falls inside what the poster
+    //     prints.
+    // Then the poster is another night's: it is withheld from this card
+    // (ocrExcludedUrlKeys: not its picture hint, not evidence in its
+    // prompt). It is not moved anywhere. Moving, or letting the next-best
+    // flyer in, was measured and reverted: every card that gives one up
+    // on words takes another on words.
+    // Left alone: a flyer that sits in its card by position or in the
+    // card's own markup, a card that states no date line or two, a poster
+    // that prints no date, a season poster (three or more dates: "JAN 14
+    // FEB 11 MAR 11 …"), a printed day that is the card's in look-alike
+    // digits (flyerDayLooksLike), and a file named for the card's own
+    // date (shared-core readImageFilenameDateMillis) whatever its small
+    // rendition was read as.
+    applyOtherNightFlyerGate(segments, ocrResults, sourceUrl = '') {
+        const sourceSegments = Array.isArray(segments) ? segments : [];
+        const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
+        if (sourceSegments.length === 0 || ocrList.length === 0) return 0;
+        let withheld = 0;
+        for (const segment of sourceSegments) {
+            if (!segment || typeof segment !== 'object' || segment._flyerOnlySegment) continue;
+            const onWordsAlone = Array.isArray(segment.imageHintsOnWordsAlone) ? segment.imageHintsOnWordsAlone : [];
+            if (onWordsAlone.length === 0) continue;
+            const hints = Array.isArray(segment.imageHintUrls) ? segment.imageHintUrls : [];
+            for (const ocr of ocrList) {
+                if (!ocr || typeof ocr.text !== 'string' || ocr.text.trim() === '') continue;
+                const strippedOcrUrl = this.stripSizeParams(this.normalizeHttpUrlValue(ocr.url));
+                if (!strippedOcrUrl || !onWordsAlone.includes(strippedOcrUrl)) continue;
+                if (segment.ocrExcludedUrlKeys instanceof Set && segment.ocrExcludedUrlKeys.has(strippedOcrUrl)) continue;
+                const hint = hints.find(url => this.stripSizeParams(this.normalizeHttpUrlValue(url)) === strippedOcrUrl);
+                if (!hint) continue;
+                // In the card's own markup after all: the window's place on
+                // the page was not found, the picture's was.
+                if (this.segmentMarkupCarriesImage(segment, hint, sourceUrl)) continue;
+                const otherNight = this.readOtherNightFlyer(segment.lines, ocr, hint);
+                if (!otherNight) continue;
+                if (!(segment.ocrExcludedUrlKeys instanceof Set)) segment.ocrExcludedUrlKeys = new Set();
+                segment.ocrExcludedUrlKeys.add(strippedOcrUrl);
+                withheld++;
+                const title = this.normalizeWhitespace(this.deriveSegmentListingTitle(segment) || '');
+                console.log(`🖼️📅 OTHER NIGHT: ${ocr.url} was paired with "${title}" on shared words alone — it prints ${otherNight.printed}, the card's date line says ${otherNight.card}; another night's flyer, withheld from this card (not its picture, not evidence)`);
+            }
+        }
+        return withheld;
+    }
+
+    // The verdict behind applyOtherNightFlyerGate, from what the card's
+    // lines and the poster's text state: { printed, card } ("MM-DD" texts
+    // for the log line) when the poster is another night's, else null.
+    readOtherNightFlyer(cardLines, ocrResult, imageUrl = '') {
+        const lines = (Array.isArray(cardLines) ? cardLines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(Boolean);
+        const ordinal = (date) => (date.month * 100) + date.day;
+        const ownNights = new Set();
+        for (const line of lines) {
+            if (this.lineNamesSomethingBesideItsDate(line)) continue;
+            for (const date of this.collectCardStatedDates([line])) ownNights.add(ordinal(date));
+        }
+        if (ownNights.size !== 1) return null;
+        const text = ocrResult && typeof ocrResult.text === 'string' ? ocrResult.text : '';
+        const printed = this.readFlyerPrintedNights(text);
+        if (printed.length === 0) return null;
+        const distinct = Array.from(new Set(printed.map(ordinal)));
+        if (distinct.length > 2) return null;
+        const first = Math.min(...distinct);
+        const last = Math.max(...distinct);
+        const nights = [];
+        for (const date of this.collectCardStatedDates(lines)) {
+            nights.push({ month: date.month, day: date.day });
+            // 2024 is a leap year: the evening before March 1 may be Feb 29.
+            const before = new Date(Date.UTC(Number.isFinite(date.year) ? date.year : 2024, date.month - 1, date.day - 1));
+            nights.push({ month: before.getUTCMonth() + 1, day: before.getUTCDate() });
+        }
+        if (nights.some(night => ordinal(night) >= first && ordinal(night) <= last)) return null;
+        if (printed.every(pair => nights.some(night => night.month === pair.month && flyerDayLooksLike(pair.day, night.day)))) return null;
+        const fileMs = this.core && typeof this.core.readImageFilenameDateMillis === 'function'
+            ? this.core.readImageFilenameDateMillis(imageUrl)
+            : null;
+        if (fileMs !== null && fileMs !== undefined) {
+            const fileDate = new Date(fileMs);
+            const fileNight = (fileDate.getUTCMonth() + 1) * 100 + fileDate.getUTCDate();
+            if (nights.some(night => ordinal(night) === fileNight)) return null;
+        }
+        const pad = (value) => String(value).padStart(2, '0');
+        const show = (value) => `${pad(Math.floor(value / 100))}-${pad(value % 100)}`;
+        return {
+            printed: distinct.sort((a, b) => a - b).map(show).join(' and '),
+            card: show(Array.from(ownNights)[0])
+        };
+    }
+
+    // The nights a poster prints, as [{ month, day }]: a month name with a
+    // day number beside it ("NOV 15", "15 NOVEMBRE", "February 21st"), and
+    // the other end of a day range ("JANUARY 24-31", "06 & 20 DECEMBER",
+    // "du 04 au 07 avril"). A number that is the tail of a longer one
+    // ("2027 JANUARY") or the head of a clock ("DEC 4 - 10PM", "Dec 5
+    // 9:30") is not a day.
+    readFlyerPrintedNights(ocrText) {
+        const text = String(ocrText || '');
+        const nights = [];
+        if (!text.trim()) return nights;
+        const push = (month, dayText) => {
+            const day = parseInt(dayText, 10);
+            if (Number.isFinite(day) && day >= 1 && day <= 31) nights.push({ month, day });
+        };
+        const clockAhead = /^\s*(?::\d{2}|\.\d{2}\b|h\b|[ap]\.?m\b)/i;
+        for (const [month, pattern] of FLYER_OCR_MONTH_TOKEN_PATTERNS) {
+            pattern.lastIndex = 0;
+            let match;
+            while ((match = pattern.exec(text)) !== null) {
+                const rest = text.slice(pattern.lastIndex);
+                const after = rest.match(/^\.?,?[ \t]{0,3}(\d{1,2})(?:st|nd|rd|th|er|e)?(?![0-9])/i);
+                if (after && !clockAhead.test(rest.slice(after[0].length))) {
+                    push(month, after[1]);
+                    const range = rest.slice(after[0].length).match(/^\s{0,2}(?:[-–—]|to|thru|through|au|al|bis)\s{0,2}(\d{1,2})(?:st|nd|rd|th|er|e)?(?![0-9])/i);
+                    if (range && !clockAhead.test(rest.slice(after[0].length + range[0].length))
+                        && parseInt(range[1], 10) > parseInt(after[1], 10)) {
+                        push(month, range[1]);
+                    }
+                }
+                const head = text.slice(0, match.index);
+                const before = head.match(/(?:^|[^0-9])(\d{1,2})(?:st|nd|rd|th|er|e)?\.?[ \t]{0,3}(?:de |of )?$/i);
+                if (before) {
+                    push(month, before[1]);
+                    const lead = head.slice(0, head.length - before[0].length + (/^[^0-9]/.test(before[0]) ? 1 : 0))
+                        .match(/(?:^|[^0-9])(\d{1,2})(?:st|nd|rd|th|er|e)?\s{0,2}(?:[-–—&]|to|au|al|bis|and|et|y)\s{0,2}$/i);
+                    if (lead) push(month, lead[1]);
+                }
+            }
+        }
+        return nights;
+    }
+
     applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', htmlData = null) {
         const sourceSegments = Array.isArray(segments) ? segments : [];
         const ocrList = Array.isArray(ocrResults) ? ocrResults : [];

@@ -27340,3 +27340,87 @@ test('a festival priced by the ticket that carries its own name, not by its part
     console.log = original;
   }
 });
+
+test('another night\'s flyer, paired on shared words alone, is withheld from the card (massbearsandcubs.org "Bear Tea / Club Cafe", run 20261226)', () => {
+  const parser = createParser();
+  const flyer = 'https://images.example/content/v1/1793473644359/864955393_n.jpg?format=100w';
+  const flannel = 'FLANNEL BEAR TEA\nSUNDAY NOV 15';
+  const tea = ['Nov', 'Events', 'Bear Tea / Club Cafe', 'Sunday, November 21, 2027', '4:00 PM', '10:00 PM', 'Club Cafe', 'Join us every third Sunday Bear Tea from 4–10 p.m.'];
+  const card = (lines, extra = {}) => ({
+    lines,
+    html: '<article><h1>Bear Tea / Club Cafe</h1></article>',
+    imageHintUrls: [flyer],
+    imageHintsOnWordsAlone: [parser.stripSizeParams(parser.normalizeHttpUrlValue(flyer))],
+    ...extra
+  });
+  const run = (segment, text = flannel, url = flyer) => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let count;
+    try { count = parser.applyOtherNightFlyerGate([segment], [{ url, text }], 'https://www.massbearsandcubs.example/events'); } finally { console.log = original; }
+    return { count, excluded: segment.ocrExcludedUrlKeys instanceof Set ? segment.ocrExcludedUrlKeys.size : 0, lines: lines.filter(line => line.includes('OTHER NIGHT')) };
+  };
+
+  const real = run(card(tea));
+  assert.equal(real.count, 1, 'the card says November 21, the flyer prints NOV 15');
+  assert.equal(real.excluded, 1);
+  assert.equal(real.lines.length, 1);
+  assert.match(real.lines[0], /prints 11-15, the card's date line says 11-21/);
+  // Withheld means: not this window's picture hint, not evidence in its prompt.
+  const withheldCard = card(tea);
+  run(withheldCard);
+  assert.deepEqual(parser.filterOcrResultsForSegment([{ url: flyer, text: flannel }], withheldCard, 'https://www.massbearsandcubs.example/events'), []);
+
+  // Only a pairing made on words alone is judged: a flyer placed by position is the card's.
+  assert.equal(run(card(tea, { imageHintsOnWordsAlone: undefined })).count, 0);
+  // …and so is one the card's own markup carries.
+  assert.equal(run(card(tea, { html: `<article><img src="${flyer}"></article>` })).count, 0);
+  // The flyer's own night, and the evening before a card dated after midnight.
+  assert.equal(run(card(tea), 'FLANNEL BEAR TEA\nSUNDAY NOV 21').count, 0);
+  assert.equal(run(card(tea), 'FLANNEL BEAR TEA\nSATURDAY NOV 20').count, 0);
+  // A range that holds the card's night (a week's takeover poster on the closing party), and a season poster.
+  assert.equal(run(card(['BEEFDIP 2027 — SWEAT: THE LOCKER ROOM', 'Sunday, January 31 • 10 PM – 4 AM']), 'THE BEEFDIP TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV').count, 0);
+  assert.equal(run(card(tea), '2027 DATES\nJAN 14 FEB 11 MAR 11 APR 8').count, 0, 'three or more dates: a season poster');
+  // A flyer that prints no date; a card with no date line, with two, or dated only by a link to another card.
+  assert.equal(run(card(tea), 'BEAR TEA\nEVERY THIRD SUNDAY').count, 0);
+  assert.equal(run(card(['Bear Tea / Club Cafe', 'Club Cafe'])).count, 0);
+  assert.equal(run(card(['to Jan 10', 'The Belly Party', 'Sat, Jan 9, 2027'])).count, 0, 'two date lines');
+  assert.equal(run(card(['ICS', 'Come and join us for the beer bust.', 'Earlier Event: November 28']), 'BEER BUST\nNOV 29TH 4 PM - 8 PM').count, 0, 'a link to another card is not this card\'s date');
+  // A date the card states anywhere inside what the flyer prints.
+  assert.equal(run(card([...tea, 'Back on November 15 for one night.'])).count, 0);
+  // A printed day that is the card's in look-alike digits is a misread.
+  assert.equal(run(card(['Bear Tea', 'Sunday, November 17, 2027']), 'BEAR TEA\nSUNDAY NOV 11').count, 0);
+  // A file named for the card's own date stands, whatever its thumbnail was read as.
+  const dated = 'https://images.example/content/2027-11-21-bear-tea.jpg?format=100w';
+  assert.equal(run(card(tea, { imageHintUrls: [dated], imageHintsOnWordsAlone: [parser.stripSizeParams(dated)] }), flannel, dated).count, 0);
+});
+
+test('readFlyerPrintedNights: month-and-day pairs and range ends, never a year\'s tail or a clock', () => {
+  const parser = createParser();
+  const read = (text) => parser.readFlyerPrintedNights(text).map(night => `${night.month}-${night.day}`).sort().join(',');
+  assert.equal(read('FLANNEL BEAR TEA SUNDAY NOV 15'), '11-15');
+  assert.equal(read('THE BEEFDIP TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV'), '1-24,1-31');
+  assert.equal(read('SUNDAY 06 & 20 DECEMBER'), '12-20,12-6');
+  assert.equal(read('DU 04 AU 07 AVRIL'), '4-4,4-7');
+  assert.equal(read('CHAPSTICK DEC 4 - 10PM $10 COVER'), '12-4');
+  assert.equal(read('18 DÉCEMBRE - 18H AU DIAMANT ROUGE'), '12-18');
+  assert.equal(read('MR LEATHER 2027 JANUARY'), '', 'the tail of a year is not a day');
+  assert.equal(read('EVERY THIRD SUNDAY'), '');
+});
+
+test('a flyer matched to a window on text similarity alone is marked as such', () => {
+  const parser = createParser();
+  const flyer = 'https://images.example/flyers/tea.jpg';
+  const segments = [{ lines: ['Bear Tea / Club Cafe', 'Sunday, November 21, 2027', 'Bear Tea at Club Cafe with DJ Darrin'], html: '' }];
+  const ocr = [{ url: flyer, text: 'BEAR TEA\nCLUB CAFE\nDJ DARRIN', imageClassification: 'event-flyer' }];
+  const original = console.log; console.log = () => {};
+  let far; let near;
+  try {
+    far = parser.matchOrderedImagesToSegmentsWithOcr(segments, [{ rawStart: 100, rawEnd: 400 }], [{ url: flyer, start: 900000, end: 900100 }], ocr);
+    near = parser.matchOrderedImagesToSegmentsWithOcr(segments, [{ rawStart: 100, rawEnd: 400 }], [{ url: flyer, start: 200, end: 300 }], ocr);
+  } finally { console.log = original; }
+  assert.equal(far[0], flyer);
+  assert.equal(far.onWordsAlone.has(0), true, 'no place on the page behind the pairing');
+  assert.equal(near[0], flyer);
+  assert.equal(near.onWordsAlone.has(0), false, 'the flyer sits inside the window');
+});
