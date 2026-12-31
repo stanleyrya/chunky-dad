@@ -27756,15 +27756,215 @@ TEXT:
         return tokens;
     }
 
-    hasDateEvidence(evidenceContext, value) {
+    // Which day of the week (0 = Sunday … 6 = Saturday) a word names, in
+    // any language of the date vocabulary, or null. A short form names the
+    // day whose full names it begins, and only when every full name it
+    // begins is the same day ("sat", "thurs", "sab", "mer"; never "dim").
+    weekdayNamedByWord(word) {
+        const token = String(word || '');
+        if (token.length < 3) return null;
+        const vocab = this.getMultilingualDateVocabulary();
+        const byName = (vocab && vocab.weekdayIndexByName) || {};
+        const toSundayFirst = (mondayFirst) => (mondayFirst + 1) % 7;
+        if (token in byName) return toSundayFirst(byName[token]);
+        const named = new Set(Object.keys(byName).filter(name => name.startsWith(token)).map(name => byName[name]));
+        return named.size === 1 ? toSundayFirst(Array.from(named)[0]) : null;
+    }
+
+    // The page prints the value's month and day in a wording the substring
+    // variants (buildDateEvidenceVariants) cannot spell. Every variant puts
+    // a bare day number against a bare English month name, so a correct
+    // date was dropped as unsupported whenever the page wrote it any other
+    // common way (measured over the 16,578 cached date answers: 2,693
+    // failed the page check, and more than half of those were printed on
+    // the page in one of the wordings below). One family per rule:
+    //   • 'ordinal before the month' — "20th September", "Sunday 27th
+    //     September", "1st of October", "25th. Oct", "27. Sept", "07Feb2027".
+    //   • 'dotted month abbreviation' — "JAN. 2", "SATURDAY, OCT. 24",
+    //     "Sept. 16-19, 2027", "Nov. 5th".
+    //   • 'month name in another language' — "SAMEDI 11 AVRIL 2026",
+    //     "viernes 13 de octubre", "1er juin", "Do. 31. Dez", "octobre 30".
+    //     The names are the date vocabulary's (Intl-derived for its
+    //     locales, see getMultilingualDateVocabulary); no list is kept here.
+    // Each match is one calendar day, exactly as specific as "sep 20": the
+    // number is bounded on both sides (never a year's or a clock's digits)
+    // and the month name ends at a word boundary. A price is not a day
+    // ("$5 mai tais").
+    // A weekday printed right before the match must be the weekday of the
+    // date the value ENDS UP AS: "VIERNES 13 DICIEMBRE" does not
+    // corroborate a 13 December that falls on a Sunday (a flyer from
+    // another year), and "SAMEDI 11 AVRIL" read in December does not
+    // corroborate last April's Saturday once the window repair has moved
+    // it to next April's Sunday. The older variants leave that to the
+    // year pin, which does not read these wordings, so the check is made
+    // here and a contradicted match corroborates nothing — the value is
+    // dropped, as it was before. `options.yearHeld`: a weekday pin holds
+    // the value's year, so the repair will not move it.
+    // A year printed right after the match is held to the same test: it
+    // must be the year the value ends up in. "Inscrivez-vous avant le 28
+    // février 2025" does not corroborate a 28 February of any other year,
+    // and "Sat, 6th Nov 2026" does not corroborate the 2027 a weekday pin
+    // chose because 6 Nov 2026 is a Friday.
+    // `text` is lower-cased, whitespace-collapsed and diacritic-folded.
+    // Returns { family, printed } or null.
+    findPrintedDateWording(text, dateParts, options = {}) {
+        const haystack = String(text || '');
+        const month = Number(dateParts && dateParts.month);
+        const day = Number(dateParts && dateParts.day);
+        const year = Number(dateParts && dateParts.year);
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return null;
+        const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const alternation = (names) => `(?:${names.slice().sort((a, b) => b.length - a.length).map(escape).join('|')})`;
+        const english = this.getEnglishMonthSpellings(month);
+        const patterns = [];
+        // "20th september", "1st of october", "25th. oct", "27. sept",
+        // "07feb2027": the day carries an ordinal mark, "of", or no gap.
+        patterns.push({
+            family: 'ordinal before the month',
+            regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:(?:st|nd|rd|th)\\.?\\s*(?:of\\s+)?|\\.\\s*|\\s+of\\s+|(?=[a-z]))${alternation(english)}(?![a-z]))`, 'g')
+        });
+        // The weekdays this value can still have: its own, and the one it
+        // gets if the year repair (adjustLikelyEventYear) moves its year.
+        // "jan. 2", "saturday, oct. 24", "sept. 16-19", "nov. 5th": the
+        // month is cut short with a full stop. Not a clock ("dec. 10pm").
+        patterns.push({
+            family: 'dotted month abbreviation',
+            regex: new RegExp(`(?:^|[^a-z])(${alternation(english)}\\.\\s*0?${day}(?:st|nd|rd|th)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+        });
+        // The month in another language of the date vocabulary, day first
+        // ("samedi 11 avril", "13 de octubre", "1er juin", "31. dez") or
+        // month first ("octobre 30"). Full names stand on their own. A
+        // short form is also an ordinary word somewhere ("$10 gen
+        // admission"), so it counts only where the line shows it is a
+        // date: a weekday right before it, or a dotted day ("31. dez").
+        const vocab = this.getMultilingualDateVocabulary();
+        const monthsByName = (vocab && vocab.monthsByName) || {};
+        const shortForms = CURATED_DATE_VOCABULARY.monthAbbreviations;
+        const foreign = Object.keys(monthsByName)
+            .filter(name => monthsByName[name] === month && name.length >= 3 && !english.includes(name));
+        const foreignFull = foreign.filter(name => !(name in shortForms));
+        const foreignShort = foreign.filter(name => name in shortForms);
+        const foreignPatterns = (names, needsDateShape) => {
+            if (names.length === 0) return;
+            const family = needsDateShape ? 'short month name in another language' : 'month name in another language';
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:er|re|e|º|ª|o)?\\.?\\s*(?:de\\s+|del\\s+|di\\s+|d['’]\\s*)?${alternation(names)}(?![a-z]))`, 'g')
+            });
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z])(${alternation(names)}\\.?,?\\s+(?:le\\s+|el\\s+)?0?${day}(?:er|º)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+            });
+        };
+        foreignPatterns(foreignFull, false);
+        foreignPatterns(foreignShort, true);
+        // The weekday of the date this value ends up as. Its year is kept
+        // when a weekday pin holds it or the page prints that year right
+        // after the match; otherwise the window repair
+        // (adjustLikelyEventYear) decides the year, and that is the date
+        // the printed weekday has to fit.
+        const hasYear = Number.isFinite(year) && year > 0;
+        const asGiven = hasYear ? new Date(year, month - 1, day, 12) : null;
+        const repaired = asGiven ? (this.yearRepairedDateQuietly(asGiven) || asGiven) : null;
+        const yearHeld = Boolean(options && options.yearHeld);
+        const yearAfter = /^\.?,?\s*(?:de\s+|del\s+)?((?:19|20)\d{2})(?![0-9])/;
+        let contradicted = null;
+        let found = null;
+        for (const pattern of patterns) {
+            for (const match of haystack.matchAll(pattern.regex)) {
+                const printed = match[1];
+                const start = match.index + match[0].length - printed.length;
+                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
+                const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
+                const yearMatch = haystack.slice(start + printed.length, start + printed.length + 12).match(yearAfter);
+                const statedYear = yearMatch ? Number(yearMatch[1]) : null;
+                const keepsYear = yearHeld || (hasYear && statedYear === year);
+                const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
+                const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
+                const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
+                if (wrongWeekday || wrongYear) {
+                    if (!contradicted) {
+                        contradicted = {
+                            family: pattern.family,
+                            printed: `${statedWeekday !== null ? `${before[1]} ` : ''}${printed}${statedYear !== null ? ` ${statedYear}` : ''}`,
+                            finalYear: finalDate.getFullYear(),
+                            why: wrongWeekday ? 'is not that weekday' : 'is not that year'
+                        };
+                    }
+                    continue;
+                }
+                if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
+                if (!found) found = { family: pattern.family, printed };
+            }
+        }
+        if (contradicted) {
+            const logged = this._dateWordingContradictionsLogged || (this._dateWordingContradictionsLogged = new Set());
+            const logKey = `${year}-${month}-${day}|${contradicted.printed}`;
+            if (!logged.has(logKey)) {
+                logged.add(logKey);
+                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${contradicted.finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, ${contradicted.why} — another year's date, not corroborated`);
+            }
+            return null;
+        }
+        return found;
+    }
+
+    // adjustLikelyEventYear without its out-of-window warning: asked here
+    // as a question, not applied.
+    yearRepairedDateQuietly(date) {
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            return this.adjustLikelyEventYear(date);
+        } catch (_) {
+            return null;
+        } finally {
+            console.warn = warn;
+        }
+    }
+
+    // The English spellings of a month the variants know: full, three
+    // letters, and September's "sept".
+    getEnglishMonthSpellings(month) {
+        const full = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][month - 1];
+        if (!full) return [];
+        const spellings = [full, full.slice(0, 3)];
+        if (month === 9) spellings.push('sept');
+        return Array.from(new Set(spellings));
+    }
+
+    hasDateEvidence(evidenceContext, value, validationContext = null) {
         const dateParts = this.extractDateEvidenceParts(value);
         if (!dateParts) {
             return this.hasExactEvidence(evidenceContext, value);
         }
         const normalizedEvidence = String(evidenceContext && evidenceContext.normalized ? evidenceContext.normalized : '');
         if (!normalizedEvidence) return false;
-        const hasDateMatch = this.buildDateEvidenceVariants(dateParts)
+        let hasDateMatch = this.buildDateEvidenceVariants(dateParts)
             .some(variant => normalizedEvidence.includes(variant));
+        if (!hasDateMatch) {
+            // The wordings the substring variants cannot spell
+            // (findPrintedDateWording), asked only when they found nothing.
+            if (typeof evidenceContext.foldedForDateWording !== 'string') {
+                evidenceContext.foldedForDateWording = this.foldDiacritics(normalizedEvidence);
+            }
+            const pinnedYears = validationContext && validationContext.weekdayPinnedYears && typeof validationContext.weekdayPinnedYears === 'object'
+                ? validationContext.weekdayPinnedYears
+                : null;
+            const yearHeld = Boolean(pinnedYears && (pinnedYears.start === true || pinnedYears.end === true));
+            const wording = this.findPrintedDateWording(evidenceContext.foldedForDateWording, dateParts, { yearHeld });
+            if (wording) {
+                hasDateMatch = true;
+                const logged = evidenceContext.dateWordingLogged || (evidenceContext.dateWordingLogged = new Set());
+                const logKey = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+                if (!logged.has(logKey)) {
+                    logged.add(logKey);
+                    console.log(`📅🔤 DATE WORDING: "${this.trimToMaxLength(String(value), 40)}" is on the page as "${wording.printed}" (${wording.family}) — kept as stated`);
+                }
+            }
+        }
         if (!hasDateMatch) return false;
         if (!dateParts.hasTime) return true;
         // T00:00 is the pipeline's "no time stated" placeholder (see
@@ -28120,7 +28320,7 @@ TEXT:
             case 'coords':
                 return this.hasCoordinateEvidence(evidenceContext, valueText);
             case 'date':
-                return this.hasDateEvidence(evidenceContext, valueText);
+                return this.hasDateEvidence(evidenceContext, valueText, validationContext);
             case 'time':
                 return this.hasTimeEvidence(evidenceContext, valueText);
             case 'cover':
