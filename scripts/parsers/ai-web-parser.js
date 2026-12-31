@@ -28005,31 +28005,60 @@ TEXT:
         const yearAfter = /^\.?,?\s*(?:de\s+|del\s+)?((?:19|20)\d{2})(?![0-9])/;
         let contradicted = null;
         let found = null;
+        // One printed wording, judged: `start`/`end` bound it in the text.
+        // The weekday is the word right before it and the year the one
+        // right after, unless the reader that found it names its own
+        // (`weekdayWord`, `statedYear`: a day inside a list has its own
+        // weekday or none, a numeric date carries its year inside).
+        const judge = (candidate) => {
+            const { family, printed, start, end } = candidate;
+            let weekdayWord = candidate.weekdayWord;
+            if (weekdayWord === undefined) {
+                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
+                weekdayWord = before ? before[1] : null;
+            }
+            const statedWeekday = weekdayWord ? this.weekdayNamedByWord(weekdayWord) : null;
+            let statedYear = candidate.statedYear;
+            if (statedYear === undefined) {
+                const yearMatch = haystack.slice(end, end + 12).match(yearAfter);
+                statedYear = yearMatch ? Number(yearMatch[1]) : null;
+            }
+            const keepsYear = yearHeld || (hasYear && statedYear === year);
+            const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
+            const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
+            const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
+            if (wrongWeekday || wrongYear) {
+                if (!contradicted) {
+                    contradicted = {
+                        family,
+                        printed: `${statedWeekday !== null && candidate.weekdayWord === undefined ? `${weekdayWord} ` : ''}${printed}${statedYear !== null && candidate.statedYear === undefined ? ` ${statedYear}` : ''}`,
+                        finalYear: finalDate.getFullYear(),
+                        why: wrongWeekday ? 'is not that weekday' : 'is not that year'
+                    };
+                }
+                return;
+            }
+            if (candidate.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) return;
+            if (candidate.needsWeekday && statedWeekday === null) return;
+            if (!found) found = { family, printed };
+        };
         for (const pattern of patterns) {
             for (const match of haystack.matchAll(pattern.regex)) {
                 const printed = match[1];
                 const start = match.index + match[0].length - printed.length;
-                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
-                const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
-                const yearMatch = haystack.slice(start + printed.length, start + printed.length + 12).match(yearAfter);
-                const statedYear = yearMatch ? Number(yearMatch[1]) : null;
-                const keepsYear = yearHeld || (hasYear && statedYear === year);
-                const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
-                const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
-                const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
-                if (wrongWeekday || wrongYear) {
-                    if (!contradicted) {
-                        contradicted = {
-                            family: pattern.family,
-                            printed: `${statedWeekday !== null ? `${before[1]} ` : ''}${printed}${statedYear !== null ? ` ${statedYear}` : ''}`,
-                            finalYear: finalDate.getFullYear(),
-                            why: wrongWeekday ? 'is not that weekday' : 'is not that year'
-                        };
-                    }
-                    continue;
-                }
-                if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
-                if (!found) found = { family: pattern.family, printed };
+                judge({ family: pattern.family, printed, start, end: start + printed.length, needsDateShape: pattern.needsDateShape });
+            }
+        }
+        // Several days sharing one month word: "8 - 12 avril", "del 3 al 13
+        // de septiembre", "July 12th & 13th", "Fri 3 to Sun 5 October".
+        // Only a day the page prints counts (readDaysSharingMonthWord).
+        const sharedMonthNames = english.concat(foreignFull);
+        const sharedMonthRegex = new RegExp(`(?:^|[^a-z])(${alternation(sharedMonthNames)})(?![a-z])`, 'g');
+        for (const match of haystack.matchAll(sharedMonthRegex)) {
+            const monthStart = match.index + match[0].length - match[1].length;
+            for (const listed of this.readDaysSharingMonthWord(haystack, monthStart, monthStart + match[1].length)) {
+                if (listed.day !== day) continue;
+                judge({ family: 'day in a list or range sharing one month word', printed: listed.printed, start: listed.start, end: listed.end, weekdayWord: listed.weekdayWord });
             }
         }
         if (contradicted) {
@@ -28042,6 +28071,97 @@ TEXT:
             return null;
         }
         return found;
+    }
+
+    // The days a page prints against ONE month word, when it prints more
+    // than one: a range or list before the month ("8 - 12 avril", "del 3
+    // al 13 de septiembre", "12/13 july", "wednesday 9 - saturday 12
+    // september", "fri 25 sat 26 sun 27 sept") or after it ("july 12th &
+    // 13th", "nov 23–29", "march 1st - 3rd", "november 27th through the
+    // 30th"), and a lone day with its weekday between it and the month
+    // ("november wednesday 25"). Measured over the 16,578 cached date
+    // answers: 1,285 still failed the page check after the single-day
+    // wordings, and these shapes were the largest printed family left.
+    // Only the days the page PRINTS are returned — never a day between
+    // the ends of a range (no cached answer needed one, so none is
+    // guessed). The numbers must rise ("oct 24, 9 - late" lists one day),
+    // none is a clock, a price or part of a longer number, and a word
+    // inside the run must be a weekday. Bare spaces join days only when
+    // each carries its weekday.
+    // `text` as in findPrintedDateWording. Returns [{ day, printed,
+    // start, end, weekdayWord }]: `weekdayWord` is the weekday printed
+    // with that day (null = none), or undefined for the first day of a
+    // run, whose weekday is whatever word precedes `start`.
+    readDaysSharingMonthWord(text, monthStart, monthEnd) {
+        const haystack = String(text || '');
+        const token = /^(?:(?:the|le|el)\s+)?(?:([a-z]{2,12})\.?,?\s+)?(\d{1,2})(?:st|nd|rd|th|er|e|º)?(?![0-9a-z]|[:.]\d|\s*(?:[ap]\.?m\b|h\b|uhr\b))\.?/;
+        const joiner = /^\s*(?:[-–—&+/,]|(?:to|and|through|thru|until|til|au|al|a|bis|und|et|y|e|i|tot|en)(?![a-z0-9]))\s*/;
+        const reachesMonth = /^\s*(?:(?:de|del|of|di)\s+)?$/;
+        // Reads a run of rising day numbers from `from`. With
+        // `mustReachLimit` the run counts only if it ends against `limit`
+        // (the month word); otherwise it ends where the days end.
+        const readRun = (from, limit, mustReachLimit) => {
+            const days = [];
+            let pos = from;
+            while (pos < limit) {
+                const read = token.exec(haystack.slice(pos, Math.min(limit, pos + 40)));
+                if (!read) break;
+                const word = read[1] || null;
+                const named = word ? this.weekdayNamedByWord(word) : null;
+                if (word && named === null) break;
+                const number = Number(read[2]);
+                if (!(number >= 1 && number <= 31)) break;
+                if (days.length > 0 && number <= days[days.length - 1].day) break;
+                pos += read[0].length;
+                days.push({ day: number, weekdayWord: word, end: pos });
+                const rest = haystack.slice(pos, limit);
+                if (mustReachLimit && reachesMonth.test(rest)) return days;
+                const joined = joiner.exec(rest);
+                if (joined && joined[0].trim()) {
+                    pos += joined[0].length;
+                    continue;
+                }
+                const gap = /^\s+/.exec(rest);
+                const next = gap ? token.exec(rest.slice(gap[0].length, gap[0].length + 40)) : null;
+                if (!(next && next[1] && this.weekdayNamedByWord(next[1]) !== null)) break;
+                pos += gap[0].length;
+            }
+            return mustReachLimit ? [] : days;
+        };
+        const listed = [];
+        // After the month: the run starts right behind the month word.
+        const lead = /^\.?,?\s*/.exec(haystack.slice(monthEnd, monthEnd + 6));
+        const afterDays = readRun(monthEnd + lead[0].length, Math.min(haystack.length, monthEnd + 120), false);
+        if (afterDays.length > 1 || (afterDays.length === 1 && afterDays[0].weekdayWord)) {
+            const end = afterDays[afterDays.length - 1].end;
+            afterDays.forEach((entry, index) => listed.push({
+                day: entry.day,
+                printed: haystack.slice(monthStart, end),
+                start: monthStart,
+                end,
+                weekdayWord: index === 0 && !entry.weekdayWord ? undefined : entry.weekdayWord
+            }));
+        }
+        // Before the month: the run must end against the month word. The
+        // leftmost start that reads through to it wins.
+        const windowStart = Math.max(0, monthStart - 120);
+        const before = haystack.slice(windowStart, monthStart);
+        if (/\d(?:st|nd|rd|th|er|e|º)?\.?\s*(?:(?:de|del|of|di)\s+)?$/.test(before)) {
+            for (const candidate of before.matchAll(/(?:^|[^0-9a-z:.,$€£/-])(\d{1,2})/g)) {
+                const from = windowStart + candidate.index + candidate[0].length - candidate[1].length;
+                const beforeDays = readRun(from, monthStart, true);
+                if (beforeDays.length < 2) continue;
+                beforeDays.forEach((entry, index) => listed.push({
+                    day: entry.day,
+                    printed: haystack.slice(from, monthEnd),
+                    start: from,
+                    end: monthEnd,
+                    weekdayWord: index === 0 ? undefined : entry.weekdayWord
+                }));
+                break;
+            }
+        }
+        return listed;
     }
 
     // adjustLikelyEventYear without its out-of-window warning: asked here

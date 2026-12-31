@@ -21333,6 +21333,43 @@ test('date wording: the page check reads the month in the page\'s own language',
   assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "viernes 13 diciembre" but 2026-12-13, the date "2026-12-13" ends up as, is not that weekday/.test(line)));
 });
 
+test('date wording: the page check reads days that share one month word', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-08-01T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    // Before the month.
+    assert.equal(parser.hasDateEvidence(ctx('FESTIVAL SUGAR BEAR 2027 7 au 11 avril AVRIL 2027 MONTREAL'), '2027-04-07'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Bears Sitges Week 2026 Del 3 al 13 de SEPTIEMBRE'), '2026-09-03'), true);
+    assert.equal(parser.hasDateEvidence(ctx('MADBEAR 3–10 DICIEMBRE 2026 - packs & tickets'), '2026-12-03'), true);
+    assert.equal(parser.hasDateEvidence(ctx('open Wednesday 9 - Saturday 12 September from 01:00 until 06:00'), '2026-09-09'), true);
+    assert.equal(parser.hasDateEvidence(ctx('FRI 25 SAT 26 SUN 27 SEPT 2026'), '2026-09-26'), true, 'each day carries its weekday');
+    // After the month.
+    assert.equal(parser.hasDateEvidence(ctx('STUD STAGE FOLSOM STREET FAIR JULY 12TH & 13TH 6PM - 8PM'), '2027-07-13'), true);
+    assert.equal(parser.hasDateEvidence(ctx('took place from July 2 – 5, 2026, and we have the inside'), '2026-07-05'), true);
+    assert.equal(parser.hasDateEvidence(ctx('returns November 27th through the 30th'), '2026-11-30'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Anniversary Shows on Tuesday, Sept. 15, 22 & 29'), '2026-09-29'), true);
+    assert.equal(parser.hasDateEvidence(ctx('NOVEMBER WEDNESDAY 25 10 PM-3AM'), '2026-11-25'), true, 'the weekday stands between the month and its day');
+    // Only a printed day counts, and only a day.
+    assert.equal(parser.hasDateEvidence(ctx('8 – 12 avril 2027'), '2027-04-10'), false, 'a day between the ends is not printed');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, OCT 24, 9 – LATE'), '2026-10-09'), false, 'the numbers fall: one day and an hour');
+    assert.equal(parser.hasDateEvidence(ctx('happy hour in July 2 – 5pm'), '2026-07-05'), false, 'a clock');
+    assert.equal(parser.hasDateEvidence(ctx('March 3 – 12 Main Street'), '2027-03-12'), true, 'as loose as "march 12" already is');
+    assert.equal(parser.hasDateEvidence(ctx('NOVEMBER THURSDAY 25'), '2026-11-25'), false, '25 Nov 2026 is a Wednesday');
+    assert.equal(parser.hasDateEvidence(ctx('Thursday 12 – Sunday 14 June'), '2027-06-12'), false, '12 June is a Friday in 2026 and a Saturday in 2027');
+    assert.equal(parser.hasDateEvidence(ctx('July 2 – 5, 2025'), '2026-07-05'), false, 'the year printed after the range is another year');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2027-04-07" is on the page as "7 au 11 avril" \(day in a list or range sharing one month word\)/.test(line)), 'the rule logs when it fires');
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "november thursday 25" but 2026-11-25, the date "2026-11-25" ends up as, is not that weekday/.test(line)), 'the refusal logs too');
+  assert.deepEqual(parser.readDaysSharingMonthWord('8 - 12 avril', 7, 12).map(entry => entry.day), [8, 12]);
+  assert.deepEqual(parser.readDaysSharingMonthWord('saturday oct 24 10pm-3am', 9, 12), [], 'one day is no list');
+});
+
 test('date wording: a word names a weekday only when it can name one day', () => {
   const parser = new AiWebParser({ normalizeUrl: u => u });
   assert.equal(parser.weekdayNamedByWord('sunday'), 0);
