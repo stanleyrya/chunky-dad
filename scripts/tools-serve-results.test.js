@@ -3274,3 +3274,11 @@ test('the filter tabs are one row that scrolls sideways, fades at a cut edge and
   assert.ok(html.includes("row.classList.toggle('cut-r', row.scrollLeft + row.clientWidth < row.scrollWidth - 2)"));
   assert.ok(html.includes("var on = row.querySelector('.pill.on');") && html.includes('row.scrollLeft = '), 'the row, not the page, scrolls to the tab in use');
 });
+
+test('tabs, link chips and route links take a 40px tap: an invisible box centred on each, and route lines far enough apart to keep the boxes off each other\'s words', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('.pill, a.chip, .route a { position:relative; }'));
+  assert.match(html, /\.pill::after, a\.chip::after, \.route a::after \{[^}]*position:absolute;[^}]*height:40px;[^}]*min-width:40px;/);
+  assert.ok(html.includes('.line.route { line-height:29px; }'), '18px of words + 11px: the box of the line below stops at this line\'s words');
+  assert.match(html, /#filters \{[^}]*padding:8px 0; margin:-8px 0;/, 'the tab row leaves its tap boxes room inside its own scroll box');
+});

@@ -2568,6 +2568,15 @@ h2 { font-size:20px; line-height:1.2; margin:0 0 8px; text-wrap:balance; }
 .line { margin:3px 0; }
 .muted { color:var(--muted); }
 .label { margin-top:12px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+/* A finger needs 40px. The tabs (25px), the link chips (28px) and the route
+   links (18px) keep their size: an invisible box centred on each one takes
+   the tap. Chip rows are 34px apart, so their boxes meet only in the gap
+   between rows. Route links are words on wrapped lines: the lines sit 29px
+   apart (8px more than plain text), which is the least that keeps one
+   line's box off the words of the line above it. */
+.pill, a.chip, .route a { position:relative; }
+.pill::after, a.chip::after, .route a::after { content:''; position:absolute; left:0; right:0; top:50%; height:40px; min-width:40px; transform:translateY(-50%); }
+.line.route { line-height:29px; }
 .chips { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
 .chip { font-size:13px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); text-decoration:none; color:var(--ink); background:var(--bg); }
 .chip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
