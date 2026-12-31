@@ -19460,19 +19460,50 @@ class AiWebParser {
             return 0;
         }
         const counts = new Map();
+        // One title however it is punctuated: "b/w 7th & 8th Avenues" and
+        // "b/w 7th and 8th Avenues" are one party's two rows.
+        const titleKeyOf = (event) => this.normalizeDescriptionChunkKey(event && event.title)
+            .replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : [];
-            const titleKey = this.normalizeDescriptionChunkKey(event && event.title);
+            const titleKey = titleKeyOf(event);
             for (const chunk of new Set(chunks.map(chunk => this.normalizeDescriptionChunkKey(chunk)))) {
                 if (!counts.has(chunk)) counts.set(chunk, new Set());
                 counts.get(chunk).add(titleKey);
             }
         }
+        // …and an EDITION of a party is that party: a row whose title
+        // carries the party's name beside a guest's ("Bear Party + Bear
+        // Milk") repeats the party's own paragraph under a second title,
+        // and the rule above then took the paragraph away from every row
+        // of the party (deck audit 2026-12-31: the Friday and Sunday rows
+        // lost theirs and borrowed the Wednesday row's). Told from
+        // furniture by the feed itself: every title that carries the
+        // chunk shares a word that no other title of the feed has, and
+        // the feed does have other titles. A plugin's block sits under
+        // unrelated titles, or under all of them.
+        const wordsOf = (titleKey) => new Set(String(titleKey || '').split(/[^\p{L}\p{N}]+/u)
+            .filter(word => word.length >= 3 && /\p{L}/u.test(word) && !['the', 'and', 'for', 'with'].includes(word)));
+        const allTitles = new Set(events.map(titleKeyOf).filter(Boolean));
+        const familyWordCache = new Map();
+        const familyWord = (chunkKey, titles) => {
+            if (familyWordCache.has(chunkKey)) return familyWordCache.get(chunkKey);
+            let word = '';
+            const others = [...allTitles].filter(title => !titles.has(title));
+            if (titles.size >= 2 && others.length > 0) {
+                const otherWords = new Set(others.flatMap(title => [...wordsOf(title)]));
+                const [first, ...rest] = [...titles].map(wordsOf);
+                word = [...first].find(candidate => !otherWords.has(candidate) && rest.every(set => set.has(candidate))) || '';
+            }
+            familyWordCache.set(chunkKey, word);
+            if (word) console.log(`🧽👪 OWN PARAGRAPH: a description block repeats under ${titles.size} titles of the feed that all carry "${word}", a word no other title has (${[...titles].slice(0, 3).map(title => `"${title}"`).join(', ')}) — one party and its editions, not the feed's furniture; kept`);
+            return word;
+        };
         let strippedRows = 0;
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : null;
             if (!chunks) continue;
-            const kept = chunks.filter(chunk => { const titles = counts.get(this.normalizeDescriptionChunkKey(chunk)); return !titles || titles.size < 2; });
+            const kept = chunks.filter(chunk => { const key = this.normalizeDescriptionChunkKey(chunk); const titles = counts.get(key); return !titles || titles.size < 2 || Boolean(familyWord(key, titles)); });
             delete event._descriptionChunks;
             if (kept.length === chunks.length) continue;
             const rebuilt = kept.join(' ').trim();

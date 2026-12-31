@@ -20231,6 +20231,52 @@ test('a description block repeated across a feed’s rows is chrome', () => {
   assert.equal(sameParty[2].description, 'A party for all bears. See bearpartynyc.com');
 });
 
+test('a description block repeated under a party and its own edition is the party\'s paragraph, not chrome', () => {
+  // Deck audit 2026-12-31, Lodge NY's calendar: "Bear Party + Bear Milk"
+  // repeats The Bear Party's paragraph; the Friday and Sunday rows lost it
+  // as "repeated across the feed's rows" and borrowed the Wednesday row's.
+  const parser = createParser();
+  const own = 'The Bear Party is a sex party for all bears, daddies, cubs, chubs, chasers and friends. See bearpartynyc.com for details.';
+  const row = (title, text) => ({ title, description: text, _descriptionChunks: [text] });
+  const feed = () => [
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A sex party for bears, daddies, cubs, chubs, chasers and friends. Sign up at bearpartynyc.com.'),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('Bear Party + Bear Milk 232 W 37th St, 2nd Fl between 7th and 8th Avenues', own),
+    row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A party for the working crowd.'),
+    row('Chub Chaser Party 232 W 37th St, 2nd Fl b/w 7th and 8th Avenues', 'For chubs and chasers only.')
+  ];
+  const rows = feed();
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let stripped;
+  try { stripped = parser.stripRepeatedFeedDescriptionChunks(rows); } finally { console.log = original; }
+  assert.equal(stripped, 0);
+  assert.equal(rows[1].description, own);
+  assert.equal(rows[3].description, own);
+  assert.equal(logs.filter(line => line.startsWith('🧽👪 OWN PARAGRAPH:') && line.includes('"bear"')).length, 1, logs.join('\n'));
+
+  // One title punctuated two ways is one party.
+  const lunch = 'A midday party for the working crowd.';
+  const punct = [row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', lunch), row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th and 8th Avenues', lunch), row('Workman\'s Lunch Long Island', 'For guys on Long Island.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(punct), 0);
+  assert.equal(punct[0].description, lunch);
+
+  // Furniture under unrelated titles is still chrome, even when two of them share a word.
+  const menu = 'Subscribe to our calendar';
+  const chrome = feed().map(entry => ({ ...entry, description: `${entry.description} ${menu}`, _descriptionChunks: [entry.description, menu] }));
+  parser.stripRepeatedFeedDescriptionChunks(chrome);
+  assert.ok(chrome.every(entry => !entry.description.includes(menu)));
+  assert.equal(chrome[1].description, own, 'and the party keeps its own paragraph beside it');
+  // Under every title of the feed there is no other title to tell it from: chrome, as before.
+  const two = [row('Sugar Bear Party', menu), row('Sugar Bear Brunch', menu)];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(two), 2);
+  // Two parties that share a block while a third does not, with no word of their own in common: chrome.
+  const unrelated = [row('Leather Night', menu), row('Trivia Tuesday', menu), row('Cub Camp', 'Tents.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(unrelated), 2);
+});
+
 // ---------------------------------------------------------------------------
 // SITE ROLE: a registered promoter's own host is an own-site role, so a feed
 // row's own /event/<slug>/ page becomes the event's website instead of the
