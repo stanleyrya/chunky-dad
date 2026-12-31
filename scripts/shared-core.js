@@ -12113,12 +12113,21 @@ Rules:
         // on their own key for the venue-statement check.
         const isClosureDrop = (drop) => Boolean(drop && typeof drop === 'object' && /^closed:/.test(String(drop.reason || '')));
         const closureNotices = undatedDropCollector.filter(isClosureDrop);
-        const droppedRows = [...bearDropCollector, ...undatedDropCollector.filter(drop => !isClosureDrop(drop))];
+        // …and except the records left out for a date that could not be
+        // settled (reason 'date-unsettled: …', no event object): they are
+        // information for the owner, never a dropped event — kept out of the
+        // drop list so no bear verdict, rescue or ledger tally can reach them.
+        const isDateUnsettledDrop = (drop) => Boolean(drop && typeof drop === 'object' && /^date-unsettled:/.test(String(drop.reason || '')));
+        const dateUnsettledNotices = undatedDropCollector.filter(isDateUnsettledDrop);
+        const droppedRows = [...bearDropCollector, ...undatedDropCollector.filter(drop => !isClosureDrop(drop) && !isDateUnsettledDrop(drop))];
         if (droppedRows.length > 0) {
             result.bearDroppedEvents = droppedRows;
         }
         if (closureNotices.length > 0) {
             result.closureNotices = closureNotices;
+        }
+        if (dateUnsettledNotices.length > 0) {
+            result.dateUnsettledNotices = dateUnsettledNotices;
         }
 
         if (discoveryOnly && discoveryTreeCollector) {
@@ -14887,6 +14896,20 @@ Rules:
                         undatedDropCollector.push(drop);
                     }
                     await displayAdapter.logInfo(`SYSTEM: ${url} → ${parseResult.closureNoticeDrops.length} closure notice(s) set aside (the venue says it is closed): ${parseResult.closureNoticeDrops.map(drop => `"${drop && drop.title || 'Unknown'}"`).join(', ')}`);
+                }
+
+                // Records the parser left out because their date could not
+                // be settled (AiWebParser.noteDateUnsettled): no events, and
+                // they carry none — collected with the page they came from
+                // (reason 'date-unsettled: …') and set on the parser result
+                // on their own key, so the review deck can show them.
+                if (undatedDropCollector && parseResult && Array.isArray(parseResult.dateUnsettledDrops) && parseResult.dateUnsettledDrops.length > 0) {
+                    for (const drop of parseResult.dateUnsettledDrops) {
+                        if (!drop || typeof drop !== 'object') continue;
+                        if (!drop.sourcePageUrl) drop.sourcePageUrl = url;
+                        undatedDropCollector.push(drop);
+                    }
+                    await displayAdapter.logInfo(`SYSTEM: 📅🚫 DATE NOT SETTLED: ${url} → ${parseResult.dateUnsettledDrops.length} record(s) left out with no start date, shown to the owner as information cards: ${parseResult.dateUnsettledDrops.map(drop => `"${drop && drop.title || 'Unknown'}"`).join(', ')}`);
                 }
 
                 if (discoveryTreeCollector && segmentCount > 0) {

@@ -1357,6 +1357,28 @@ function renderReviewVerdictConflictCard(entry, ctx = {}) {
 </div>`;
 }
 
+// A "left out, date not settled" card (tools/review-queue.js buildDeck, kind
+// undated): the reader's start date contradicted the words it quoted for it
+// and nothing else on the page dated the record, so the run left it out.
+// The card only informs — the title, the page, the date read, the words
+// quoted — and says so. Either swipe records that he has seen it; nothing
+// is written, removed or changed. Neutral band: the calendar-hygiene
+// colours belong to cards that edit his calendar.
+function renderReviewUndatedCard(entry, ctx = {}) {
+    const p = entry && entry.proposal ? entry.proposal : {};
+    const sourceBits = [p.source || '', p.host ? `from ${p.host}` : ''].filter(Boolean);
+    const chip = reviewChip(ctx, 'website', '🔗', p.url);
+    return `<div class="card-body">
+  <div class="kind-row"><span class="kind kind-notice">📅 Left out — date not settled</span><span class="muted reason">for your information · either swipe = seen${p.occurrences > 1 ? ` · ${p.occurrences} rows this run` : ''}</span></div>
+  <h2>${escapeHtmlText(p.title || 'Untitled')}</h2>
+  ${sourceBits.length > 0 ? `<div class="line muted">${escapeHtmlText(sourceBits.join(' · '))}</div>` : ''}
+  ${chip ? `<div class="chips">${chip}</div>` : ''}
+  <div class="line">📅 Date the reader returned: <b>${escapeHtmlText(p.modelDate || 'none')}</b></div>
+  <div class="line">💬 Words it quoted for that date: ${p.quote ? `“${escapeHtmlText(p.quote)}”` : '<span class="muted">none recorded</span>'}</div>
+  <div class="line muted">This event was left out of the run because its date could not be settled: the date returned is not the day the quoted words state, and nothing else on the page dates it. Nothing was written to your calendar, and swiping this card changes nothing — it only marks it as seen.</div>
+</div>`;
+}
+
 // A MANUAL card (tools/review-queue.js loadManualCards): a one-off the
 // assistant wrote by hand — "set this end time", "remove this stale record",
 // "which of these two is the real night?". Teal, with its own band, so the
@@ -1582,6 +1604,7 @@ function renderReviewCard(entry, ctx = {}) {
     if (entry && entry.kind === 'gone' && entry.proposal && entry.proposal.reason === 'twin') return renderReviewTwinCard(entry, ctx);
     if (entry && entry.kind === 'gone') return renderReviewGoneCard(entry, ctx);
     if (entry && entry.kind === 'verdict-conflict') return renderReviewVerdictConflictCard(entry, ctx);
+    if (entry && entry.kind === 'undated') return renderReviewUndatedCard(entry, ctx);
     if (entry && entry.kind === 'series-change') return renderReviewSeriesChangeCard(entry, ctx);
     const proposal = entry && entry.proposal ? entry.proposal : {};
     const display = entry && entry.display ? entry.display : {};
@@ -2343,6 +2366,11 @@ body { overscroll-behavior-y:none; }
 .kind-merge { background:rgba(255,107,53,.16); color:var(--accent); }
 .kind-bar { background:rgba(80,120,255,.14); color:#4a6cf7; }
 .kind-dropped { background:rgba(208,69,60,.14); color:var(--no); }
+.kind-notice { background:rgba(142,148,182,.16); color:var(--muted); }
+/* A title, a host or quoted poster text can be one unbroken run of letters
+   (a URL inside the quote): it wraps inside the card instead of running
+   off its right edge, where the card clips it. */
+.card-body h2, .card-body .line { overflow-wrap:anywhere; }
 .kind-gone { background:rgba(122,92,199,.16); color:#7a5cc7; }
 /* Manual cards: the assistant's one-offs — teal, a band across the top, a tinted body. */
 .kind-manual { background:rgba(0,140,140,.18); color:#0a7f7f; }
@@ -2972,7 +3000,7 @@ window.__startDeck = function () {
     if (join && series) join.onclick = function () { delete solo[series.key]; toast('Folded back — one swipe decides them all'); render(); };
   }
   function counts() {
-    var out = { all: 0, new: 0, merge: 0, series: 0, bar: 0, gone: 0, dropped: 0, 'verdict-conflict': 0, maybe: 0, worth: 0, lowrisk: 0 };
+    var out = { all: 0, new: 0, merge: 0, series: 0, bar: 0, gone: 0, dropped: 0, 'verdict-conflict': 0, undated: 0, maybe: 0, worth: 0, lowrisk: 0 };
     queue.forEach(function (c) {
       if (!matchesCity(c)) return;
       // A parked card is in the Maybes count and no other.
@@ -3011,6 +3039,9 @@ window.__startDeck = function () {
   // A verdict-conflict card is a bear verdict either way (see saveOne):
   // right = bear, left = not bear, no sheet, no "later".
   function isConflict(c) { return Boolean(c) && c.kind === 'verdict-conflict'; }
+  // A "left out, date not settled" card only informs: either swipe stores
+  // the same thing (seen), with no sheet and nothing for the phone.
+  function isNotice(c) { return Boolean(c) && c.kind === 'undated'; }
   function isManual(c) { return c && c.kind === 'manual'; }
   function isParty(c) { return isManual(c) && c.proposal && c.proposal.action === 'party'; }
   function isChoose(c) { return isManual(c) && c.proposal && c.proposal.action === 'choose' && Array.isArray(c.proposal.options) && c.proposal.options.length === 2; }
@@ -3034,6 +3065,7 @@ window.__startDeck = function () {
     if (c.worth > 0 || filter === 'worth') tabs.push(['worth', '👀 Worth a look']);
     if (c.maybe > 0 || filter === 'maybe') tabs.push(['maybe', '🤔 Maybes']);
     if (c['verdict-conflict'] > 0 || filter === 'verdict-conflict') tabs.push(['verdict-conflict', 'Both ways']);
+    if (c.undated > 0 || filter === 'undated') tabs.push(['undated', '📅 No date']);
     tabs.forEach(function (pair) {
       html += '<span class="pill' + (filter === pair[0] ? ' on' : '') + '" data-f="' + pair[0] + '">' + pair[1] + ' <b>' + (c[pair[0]] || 0) + '</b></span>';
     });
@@ -3058,6 +3090,8 @@ window.__startDeck = function () {
         el.setAttribute('data-key', item.key);
         el.innerHTML = item.cards[0].html.replace('<h2>', seriesStrip(item) + '<h2>') + (isConflict(item.cards[0])
           ? '<div class="stamp ok">🐻 BEAR</div><div class="stamp no">NOT BEAR</div>'
+          : isNotice(item.cards[0])
+          ? '<div class="stamp ok">SEEN</div><div class="stamp no">SEEN</div>'
           : isRemoval(item.cards[0])
           ? '<div class="stamp ok">KEEP IT</div><div class="stamp no">TAKE IT OFF</div>'
           : isChoose(item.cards[0])
@@ -3106,8 +3140,10 @@ window.__startDeck = function () {
     var disabled = list.length === 0;
     ['btn-reject', 'btn-skip', 'btn-approve', 'btn-ask'].forEach(function (id) { document.getElementById(id).disabled = disabled; });
     var removalOnTop = list.length > 0 && isRemoval(list[0].cards[0]);
-    document.querySelector('#btn-approve .lb').textContent = removalOnTop ? 'Keep it' : friendMode ? 'Looks right' : 'Approve';
-    document.querySelector('#btn-reject .lb').textContent = removalOnTop ? 'Take it off' : friendMode ? 'Not right' : 'Not yet';
+    // A notice card only informs: both buttons say what either swipe does.
+    var noticeOnTop = list.length > 0 && isNotice(list[0].cards[0]);
+    document.querySelector('#btn-approve .lb').textContent = noticeOnTop ? 'Seen' : removalOnTop ? 'Keep it' : friendMode ? 'Looks right' : 'Approve';
+    document.querySelector('#btn-reject .lb').textContent = noticeOnTop ? 'Seen' : removalOnTop ? 'Take it off' : friendMode ? 'Not right' : 'Not yet';
     // Maybe parks a new or a not-bear card; on a parked card the same
     // button takes the maybe back.
     var topCard = list.length > 0 ? list[0].cards[0] : null;
@@ -3199,7 +3235,7 @@ window.__startDeck = function () {
       var waitingMark2 = d.pendingExecute && d.verdict === 'approve' && !d.executed && (isRemoval(d) || (isManual(d) && Boolean(d.proposal) && d.proposal.action === 'edit')) ? '<div class="r">⏳ waiting for the phone</div>' : '';
       var via = d.via ? '<div class="r">' + (String(d.via).indexOf('series|') === 0 ? '↪ with the series card — you decided the party there' : '↪ with the series — you decided its ' + escapeHtml(String(d.via).split('|')[3] || 'earlier') + ' night') + '</div>' : '';
       var night = d.key && d.key.split('|').length === 4 ? ' · ' + escapeHtml(d.key.split('|')[3]) : '';
-      li.innerHTML = '<span class="v">' + (isRemoval(d) ? (d.verdict === 'approve' ? '🗑' : '✅') : d.verdict === 'approve' ? '✅' : d.rejectionMode === 'fix' ? '🔧' : d.rejectionMode === 'never' ? '🗑' : '🚫') + '</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(d.kind) + night + (d.stampedAt ? ' · ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + '</span></div>' + (reason ? '<div class="r">' + escapeHtml(reason) + '</div>' : '') + via + executed + refusedMark + waitingMark2 + '</div>';
+      li.innerHTML = '<span class="v">' + (isNotice(d) ? '👁' : isRemoval(d) ? (d.verdict === 'approve' ? '🗑' : '✅') : d.verdict === 'approve' ? '✅' : d.rejectionMode === 'fix' ? '🔧' : d.rejectionMode === 'never' ? '🗑' : '🚫') + '</span><div class="t"><div>' + escapeHtml(d.title || d.key) + ' <span class="r">' + escapeHtml(d.kind) + night + (d.stampedAt ? ' · ' + escapeHtml(String(d.stampedAt).slice(0, 10)) : '') + '</span></div>' + (reason ? '<div class="r">' + escapeHtml(reason) + '</div>' : '') + via + executed + refusedMark + waitingMark2 + '</div>';
       if (d.queued) { var waitingMark = document.createElement('div'); waitingMark.className = 'r'; waitingMark.textContent = '📡 waiting to send to the Mac'; (li.querySelector('.t') || li).appendChild(waitingMark); }
       if (awaitsSeriesSave(d) || (d.seriesSave && d.seriesSave.saved)) {
         var seriesMark = document.createElement('div');
@@ -3659,7 +3695,7 @@ window.__startDeck = function () {
   }
   function notBearItem(item, quiet) {
     var c = item.cards[0];
-    if (c.kind === 'dropped' || isConflict(c) || isChoose(c)) { decide(item, 'reject', null, 'gone-left'); return; }
+    if (c.kind === 'dropped' || isConflict(c) || isChoose(c) || isNotice(c)) { decide(item, 'reject', null, 'gone-left'); return; }
     // A removal card: "not bear" is the removal. Never as part of a bulk
     // answer — a removal is said card by card.
     if (isRemoval(c)) { if (!quiet) takeOff(item); return; }
@@ -3796,6 +3832,10 @@ window.__startDeck = function () {
     return body;
   }
   function saveOne(card, verdict, reason) {
+    // An information card has one answer whichever way it left the stack,
+    // by a swipe, a button, the sheet or a bulk action: seen. No reason, no
+    // bear verdict, nothing under an event's key.
+    if (isNotice(card)) { verdict = 'approve'; reason = null; }
     var alsoNotBear = card.kind !== 'dropped' && verdict === 'reject' && reason && (reason.tags || []).indexOf('not bear') !== -1;
     // A not-bear card sent back with a note. "Needs a fix" says the party
     // IS bear (the next run keeps it) and parks the note under the event's
@@ -3857,7 +3897,7 @@ window.__startDeck = function () {
     return request.then(function (result) {
       return clearsMaybe ? postBear(card, 'clear').then(function () { return result; }) : result;
     }).then(function (result) {
-      var record = { parked: card.parked === true, worth: card.worth || [], clearedMaybe: clearsMaybe, queued: !!(result && result.queued), replaced: replaced, id: card.id, kind: card.kind, key: card.key, verdict: verdict, stampedAt: new Date().toISOString(), reason: reason || null, rejectionMode: verdict === 'reject' && reason ? ((reason.tags || []).indexOf('not bear') !== -1 ? 'not-bear' : (reason.mode || '')) : '', title: card.kind === 'bar' ? card.proposal.name : card.proposal.title, proposal: card.proposal, bearIdentity: card.bearIdentity, fixTarget: card.fixTarget || null, noteKey: (droppedNote || droppedApprove) ? card.fixTarget.key : '', notBearVerdict: alsoNotBear, pendingExecute: verdict === 'approve' && !isConflict(card) && !(card.kind === 'series' && deck.seriesSaveMode !== 'enforce'), html: card.html, series: card.series || null };
+      var record = { parked: card.parked === true, worth: card.worth || [], clearedMaybe: clearsMaybe, queued: !!(result && result.queued), replaced: replaced, id: card.id, kind: card.kind, key: card.key, verdict: verdict, stampedAt: new Date().toISOString(), reason: reason || null, rejectionMode: verdict === 'reject' && reason ? ((reason.tags || []).indexOf('not bear') !== -1 ? 'not-bear' : (reason.mode || '')) : '', title: card.kind === 'bar' ? card.proposal.name : card.proposal.title, proposal: card.proposal, bearIdentity: card.bearIdentity, fixTarget: card.fixTarget || null, noteKey: (droppedNote || droppedApprove) ? card.fixTarget.key : '', notBearVerdict: alsoNotBear, pendingExecute: verdict === 'approve' && !isConflict(card) && !isNotice(card) && !(card.kind === 'series' && deck.seriesSaveMode !== 'enforce'), html: card.html, series: card.series || null };
       decided.push(record);
       return record;
     });
@@ -3886,7 +3926,7 @@ window.__startDeck = function () {
       var alsoNotBear = records.length > 0 && records[0].notBearVerdict;
       var queued = records.some(function (r) { return r.queued; });
       if (friendMode) { toast(verdict === 'approve' ? 'Looks right — got it' : 'Noted'); return; }
-      toast((queued ? 'Kept on the phone — it sends when the Mac is back' : isConflict(card) ? (verdict === 'approve' ? 'Settled: bear — one verdict now, the next run keeps it' : 'Settled: not bear — one verdict now, the next run drops it') : isChoose(card) ? ('Noted: ' + card.proposal.options[verdict === 'approve' ? 0 : 1]) : isManual(card) ? (verdict === 'approve' ? (card.proposal.action === 'edit' ? 'Edit approved — the phone applies it on the next execute' : 'Taking it off — the phone removes it from the calendar on the next execute') : (isRemoval(card) ? 'Kept on the calendar' : 'Not now')) : card.kind === 'gone' ? (verdict === 'approve' ? (card.proposal && card.proposal.reason === 'twin' ? 'Taking this copy off — it goes on the next execute, its twin stays' : 'Taking it off — the phone removes it from the calendar on the next execute') : (card.proposal && card.proposal.reason === 'twin' && reason && (reason.tags || []).indexOf('keep the other one instead') !== -1 ? 'Keeping this copy — the other one comes off on the next execute' : card.proposal && card.proposal.reason === 'twin' ? 'Both stay on the calendar' : 'Kept on the calendar')) : card.kind === 'dropped' ? (verdict === 'approve' ? 'Marked bear — the next run keeps it' : reason && reason.mode === 'fix' ? 'Bear, needs a fix — the next run keeps it and it waits for the fix' : reason && reason.mode === 'never' ? 'Not an event — stays dropped' : 'Not bear, confirmed') : (verdict === 'approve' ? 'Approved' : (alsoNotBear ? 'Rejected — and marked not bear' : 'Rejected'))) + nights);
+      toast((queued ? 'Kept on the phone — it sends when the Mac is back' : isNotice(card) ? 'Seen — nothing was changed' : isConflict(card) ? (verdict === 'approve' ? 'Settled: bear — one verdict now, the next run keeps it' : 'Settled: not bear — one verdict now, the next run drops it') : isChoose(card) ? ('Noted: ' + card.proposal.options[verdict === 'approve' ? 0 : 1]) : isManual(card) ? (verdict === 'approve' ? (card.proposal.action === 'edit' ? 'Edit approved — the phone applies it on the next execute' : 'Taking it off — the phone removes it from the calendar on the next execute') : (isRemoval(card) ? 'Kept on the calendar' : 'Not now')) : card.kind === 'gone' ? (verdict === 'approve' ? (card.proposal && card.proposal.reason === 'twin' ? 'Taking this copy off — it goes on the next execute, its twin stays' : 'Taking it off — the phone removes it from the calendar on the next execute') : (card.proposal && card.proposal.reason === 'twin' && reason && (reason.tags || []).indexOf('keep the other one instead') !== -1 ? 'Keeping this copy — the other one comes off on the next execute' : card.proposal && card.proposal.reason === 'twin' ? 'Both stay on the calendar' : 'Kept on the calendar')) : card.kind === 'dropped' ? (verdict === 'approve' ? 'Marked bear — the next run keeps it' : reason && reason.mode === 'fix' ? 'Bear, needs a fix — the next run keeps it and it waits for the fix' : reason && reason.mode === 'never' ? 'Not an event — stays dropped' : 'Not bear, confirmed') : (verdict === 'approve' ? 'Approved' : (alsoNotBear ? 'Rejected — and marked not bear' : 'Rejected'))) + nights);
       renderDecided(); renderExecute(); renderSeriesSave(); renderWaiting();
     }).catch(function (error) {
       toast('Not saved: ' + error.message + (left.length > 1 ? ' (' + left.length + ' ' + unitOf(item.series, left.length) + ' back on the stack)' : ''));
@@ -3906,7 +3946,7 @@ window.__startDeck = function () {
     var c = topItem(); if (!c) return;
     // A "you said both" card has no "not yet": left is not bear, settled.
     // A "your call" manual card: left IS the second option.
-    if (isConflict(c.cards[0]) || isChoose(c.cards[0])) { decide(c, 'reject', null, 'gone-left'); return; }
+    if (isConflict(c.cards[0]) || isChoose(c.cards[0]) || isNotice(c.cards[0])) { decide(c, 'reject', null, 'gone-left'); return; }
     // A removal card has one left answer too: take it off.
     if (isRemoval(c.cards[0])) { takeOff(c); return; }
     // Reached by a down-left swipe: the sheet opens on "needs a fix".
@@ -4114,6 +4154,8 @@ window.__startDeck = function () {
     // Both verdicts on a conflict card are the owner's own words; a friend
     // has nothing to add that settles it.
     if (isConflict(item.cards[0])) { toast('Both verdicts are yours — settle it with a swipe'); return; }
+    // An information card asks nothing a friend could answer.
+    if (isNotice(item.cards[0])) { toast('Nothing to ask — this card only informs'); return; }
     pending = item;
     openSheet(item);
     sheet.classList.add('ask');
@@ -4274,7 +4316,7 @@ window.__startDeck = function () {
   document.getElementById('sheet-never').onclick = function () { answerSheet('never'); };
   function notBearTop() {
     var c = topItem(); if (!c) return;
-    if (c.cards[0].kind === 'dropped' || isConflict(c.cards[0]) || isChoose(c.cards[0])) { decide(c, 'reject', null, 'gone-left'); return; }
+    if (c.cards[0].kind === 'dropped' || isConflict(c.cards[0]) || isChoose(c.cards[0]) || isNotice(c.cards[0])) { decide(c, 'reject', null, 'gone-left'); return; }
     if (isRemoval(c.cards[0])) { takeOff(c); return; }
     if (c.cards[0].kind === 'bar' || isManual(c.cards[0])) { pending = c; openSheet(c); return; }
     decide(c, 'reject', { tags: ['not bear'], text: '' }, 'gone-left');
@@ -4297,6 +4339,7 @@ window.__startDeck = function () {
     var lockedD = false, atTop = false;
     var conflict = isConflict(card.cards[0]);
     var removal = isRemoval(card.cards[0]);
+    var notice = isNotice(card.cards[0]);
     var okStamp = el.querySelector('.stamp.ok'), noStamp = el.querySelector('.stamp.no'), askStamp = el.querySelector('.stamp.ask');
     var frame = null;
     // A left swipe has three directions: UP-left = not bear (done, no
@@ -4325,8 +4368,9 @@ window.__startDeck = function () {
       if (noStamp) {
         noStamp.style.opacity = Math.max(0, Math.min(1, -dx / 90));
         var zone = leftZone();
-        // A conflict card has one left answer, whatever the angle.
-        var label = removal ? 'TAKE IT OFF' : conflict ? 'NOT BEAR' : zone === 'notbear' ? 'NOT BEAR' : zone === 'fix' ? 'NEEDS FIX' : 'NOT YET';
+        // A conflict card has one left answer, whatever the angle; a
+        // notice card's left is "seen", like its right.
+        var label = notice ? 'SEEN' : removal ? 'TAKE IT OFF' : conflict ? 'NOT BEAR' : zone === 'notbear' ? 'NOT BEAR' : zone === 'fix' ? 'NEEDS FIX' : 'NOT YET';
         if (noStamp.textContent !== label) noStamp.textContent = label;
       }
     }

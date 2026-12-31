@@ -1306,6 +1306,9 @@ class AiWebParser {
             // events, but a statement about that day — handed back the same
             // way so SharedCore can hold it against saved nights there.
             this.closureNoticeDrops = [];
+            // Records left out because their date could not be settled
+            // (noteDateUnsettled): handed back so the owner sees them.
+            this.dateUnsettledDrops = [];
             // The object the CALLER holds. A page is parsed through COPIES of
             // it (a linearized JSON payload, an html-augmented twin, the
             // per-segment spreads), so a page-level determination resolved on
@@ -1887,6 +1890,7 @@ class AiWebParser {
                 return {
                     events: structuredSessionEvents,
                     closureNoticeDrops: this.closureNoticeDrops,
+                    dateUnsettledDrops: this.dateUnsettledDrops,
                     additionalLinks: additionalLinks,
                     doorProblems: this.doorProblems,
                     discoveredSegments: null,
@@ -2137,6 +2141,7 @@ class AiWebParser {
                 undatedRowDrops: this.undatedRowDrops,
                 doorProblems: this.doorProblems,
                 closureNoticeDrops: this.closureNoticeDrops,
+                dateUnsettledDrops: this.dateUnsettledDrops,
                 additionalLinks,
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -2153,6 +2158,7 @@ class AiWebParser {
                 events: [],
                 undatedRowDrops: Array.isArray(this.undatedRowDrops) ? this.undatedRowDrops : [],
                 doorProblems: Array.isArray(this.doorProblems) ? this.doorProblems : [],
+                dateUnsettledDrops: Array.isArray(this.dateUnsettledDrops) ? this.dateUnsettledDrops : [],
                 additionalLinks: this.extractAdditionalUrls(html, sourceUrl, parserConfig),
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -2194,14 +2200,16 @@ class AiWebParser {
         // parseEvents; announce it once before extraction prompts are built.
         this.resolvePageSiteRole(htmlData, parserConfig);
         this.logPageSiteRoleOnce(htmlData);
+        // Another page's card on this page is not this page's poster.
+        const ownOcrResults = this.withholdOtherPageCardReadings(htmlData, ocrResults);
         const segmentHtmlData = {
             ...htmlData,
-            ocrResults: ocrResults
+            ocrResults: ownOcrResults
         };
         // For single-page events, combine OCR flags with any existing structured data flags
         // If OCR is present, add ocr flag; preserve htmlData.dataFlags if present
         const dataFlags = {
-            ...(ocrResults && ocrResults.length > 0 ? { ocr: true } : {}),
+            ...(ownOcrResults && ownOcrResults.length > 0 ? { ocr: true } : {}),
             ...(htmlData.dataFlags || {})
         };
 
@@ -2217,6 +2225,137 @@ class AiWebParser {
             this.adoptPageTicketLink(event, htmlData);
         }
         return event ? [event] : [];
+    }
+
+    // ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S POSTER ────────────────────
+    // A single-event page hands every poster it shows to the prompt as
+    // evidence for its one event. Many such pages end in a row of cards
+    // for OTHER pages of the site — "upcoming events", "you may also
+    // like", the shop's products, the latest news — each with its own
+    // thumbnail. Run 2026-12-26: a fetish night's page listed eight
+    // upcoming nights under its own text, and its card took "£10 advance /
+    // £12 standard online / £17 on the door" off the New Year's Eve
+    // thumbnail.
+    //
+    // The page says whose each picture is: it sits inside a card that
+    // links exactly one other page of the site. Read from the markup,
+    // nothing else:
+    //   • a card is an <li>, an <article>, or a card-shaped div/section
+    //     (isCardShapedTagAttrs) that holds a picture and links exactly
+    //     ONE page of this site (share buttons, files and calendar exports
+    //     are not pages) — and that page is not this page, nor a page
+    //     under it (a series page listing its own nights);
+    //   • innermost wins, and a card stands only among siblings: two or
+    //     more cards with the same tag and class that lead to two or more
+    //     different pages;
+    //   • a picture that two such cards with different destinations share,
+    //     or that the page also shows outside the cards (its own hero), is
+    //     nobody else's and stays.
+    // Returns Map(image key → the other page's URL). Fails open on any
+    // page without such a row.
+    collectOtherPageCardImages(html, sourceUrl = '') {
+        const found = new Map();
+        const source = String(html || '');
+        if (!source || !sourceUrl) return found;
+        const pageKey = this.getUrlDedupeKey(sourceUrl);
+        const pageDomain = this.getRegistrableDomainFromUrl(sourceUrl);
+        if (!pageKey || !pageDomain) return found;
+        const pathOf = (url) => (String(url).match(/^https?:\/\/[^/?#]+([^?#]*)/i) || ['', ''])[1].replace(/\/+$/, '').toLowerCase();
+        const pagePath = pathOf(sourceUrl);
+        const candidates = [];
+        const openPattern = /<(article|li|div|section)\b([^>]*)>/gi;
+        let open;
+        while ((open = openPattern.exec(source)) !== null) {
+            const tag = open[1].toLowerCase();
+            if (tag !== 'li' && tag !== 'article' && !this.isCardShapedTagAttrs(open[2])) continue;
+            const end = this.findElementCloseIndex(source, tag, open.index);
+            // A card is small; anything larger is a section of the page.
+            if (end < 0 || end - open.index > 40000) continue;
+            const elementHtml = source.slice(open.index, end);
+            if (!/<a\b/i.test(elementHtml)) continue;
+            const links = new Map();
+            let ownPage = false;
+            const anchorPattern = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi;
+            let anchor;
+            while ((anchor = anchorPattern.exec(elementHtml)) !== null) {
+                const normalized = this.normalizeUrl(this.decodeEntitiesFully(anchor[1]), sourceUrl);
+                if (!normalized || !/^https?:\/\//i.test(normalized)) continue;
+                if (this.getRegistrableDomainFromUrl(normalized) !== pageDomain) continue;
+                const path = pathOf(normalized);
+                if (/\.(?:jpe?g|png|gif|webp|avif|svg|pdf|ics|mp4|mov|zip)$/i.test(path) || this.isCalendarExportUrl(normalized, path)) continue;
+                const key = this.getUrlDedupeKey(normalized);
+                if (!key) continue;
+                if (key === pageKey || path === pagePath || (pagePath && path.startsWith(`${pagePath}/`))) {
+                    ownPage = true;
+                    break;
+                }
+                if (!links.has(key)) links.set(key, normalized);
+            }
+            if (ownPage || links.size !== 1) continue;
+            const imageKeys = [...new Set(this.extractOrderedImageUrlsFromHtml(elementHtml, sourceUrl)
+                .map(url => this.getDestinationImageKey(url)).filter(Boolean))];
+            if (imageKeys.length === 0) continue;
+            const [[linkKey, link]] = [...links.entries()];
+            const classValue = (open[2].match(/\bclass\s*=\s*["']([^"']*)["']/i) || ['', ''])[1].trim();
+            candidates.push({ start: open.index, end, signature: `${tag}|${classValue}`, linkKey, link, imageKeys });
+        }
+        if (candidates.length < 2) return found;
+        const innermost = candidates.filter(card => !candidates.some(other => other !== card
+            && other.start >= card.start && other.end <= card.end && (other.start > card.start || other.end < card.end)));
+        const groups = new Map();
+        for (const card of innermost) {
+            if (!groups.has(card.signature)) groups.set(card.signature, []);
+            groups.get(card.signature).push(card);
+        }
+        const cards = [...groups.values()]
+            .filter(group => new Set(group.map(card => card.linkKey)).size >= 2)
+            .flat();
+        if (cards.length === 0) return found;
+        const linksByImage = new Map();
+        for (const card of cards) {
+            for (const key of card.imageKeys) {
+                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
+                linksByImage.get(key).set(card.linkKey, card.link);
+            }
+        }
+        const shownOutside = new Set();
+        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
+            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
+            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
+            const key = this.getDestinationImageKey(record.url);
+            if (key) shownOutside.add(key);
+        }
+        for (const [key, links] of linksByImage.entries()) {
+            if (links.size !== 1 || shownOutside.has(key)) continue;
+            found.set(key, [...links.values()][0]);
+        }
+        return found;
+    }
+
+    // The poster readings a single-event page may hand its prompt: all of
+    // them, minus those of pictures that sit in another page's card (see
+    // collectOtherPageCardImages). The list itself is not changed — the
+    // image top-up still knows every picture that was read. Never on the
+    // whole-page fallback of a listing: there the cards ARE the events.
+    withholdOtherPageCardReadings(htmlData, ocrResults) {
+        const list = Array.isArray(ocrResults) ? ocrResults : [];
+        if (list.length === 0 || !htmlData || htmlData._wholePageFallback === true) return ocrResults;
+        const sourceUrl = typeof htmlData.url === 'string' ? htmlData.url : '';
+        const html = typeof htmlData.html === 'string' ? htmlData.html : '';
+        const otherPageImages = this.collectOtherPageCardImages(html, sourceUrl);
+        if (otherPageImages.size === 0) return ocrResults;
+        const withheld = [];
+        const kept = list.filter(result => {
+            const key = result && typeof result.url === 'string'
+                ? this.getDestinationImageKey(this.normalizeUrl(result.url, sourceUrl) || result.url)
+                : '';
+            if (!key || !otherPageImages.has(key)) return true;
+            withheld.push({ url: result.url, link: otherPageImages.get(key) });
+            return false;
+        });
+        if (withheld.length === 0) return ocrResults;
+        console.log(`🖼️🔗 OTHER PAGE'S CARD: ${withheld.length} poster reading(s) withheld from the prompt of ${sourceUrl} — each sits in a card of this page that links another page of the site (${withheld.slice(0, 3).map(entry => `${entry.url} → ${entry.link}`).join('; ')}${withheld.length > 3 ? '; …' : ''})`);
+        return kept;
     }
 
     // An event page that links to exactly ONE event on a ticketing platform
@@ -3582,7 +3721,8 @@ class AiWebParser {
                 const quotedDayDrop = this.describeQuotedDayStartDrop(aiEvent, validationResult);
                 if (quotedDayDrop) {
                     const lostTitle = this.firstNonEmpty(validationResult.event && validationResult.event.title, aiEvent.title, '') || 'untitled';
-                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written, no card)`);
+                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written; shown to the owner as a date-not-settled card)`);
+                    this.noteDateUnsettled(lostTitle, quotedDayDrop, this.describeQuotedDayStartQuote(aiEvent, validationResult), promptHtmlData && promptHtmlData.url);
                 }
                 console.warn('🤖 AI Web: AI output missing required title/startDate after normalization');
                 return null;
@@ -25171,6 +25311,13 @@ class AiWebParser {
                 };
                 return;
             }
+            if (key === '__droppedFieldQuotes' && value && typeof value === 'object') {
+                merged.__droppedFieldQuotes = {
+                    ...value,
+                    ...(merged.__droppedFieldQuotes && typeof merged.__droppedFieldQuotes === 'object' ? merged.__droppedFieldQuotes : {})
+                };
+                return;
+            }
             if (!this.isUsableAiFieldValue(value)) return;
             const normalizedName = this.normalizePromptFieldName(key);
             if (this.hasResolvedFieldValue(merged, normalizedName)) return;
@@ -25800,6 +25947,16 @@ class AiWebParser {
                 }
                 if (!(entry.field in validatedPartial.__droppedFieldReasons)) {
                     validatedPartial.__droppedFieldReasons[entry.field] = typeof entry.reason === 'string' ? entry.reason : '';
+                }
+                // …and the quote the drop was judged on, where the gate
+                // recorded one (the quoted-day gate does): same rule.
+                if (typeof entry.evidence === 'string' && entry.evidence) {
+                    if (!validatedPartial.__droppedFieldQuotes || typeof validatedPartial.__droppedFieldQuotes !== 'object') {
+                        validatedPartial.__droppedFieldQuotes = {};
+                    }
+                    if (!(entry.field in validatedPartial.__droppedFieldQuotes)) {
+                        validatedPartial.__droppedFieldQuotes[entry.field] = entry.evidence;
+                    }
                 }
             });
             // Evidence-pointer rescue memo (internal, additive, LOG-ONLY):
@@ -27732,15 +27889,215 @@ TEXT:
         return tokens;
     }
 
-    hasDateEvidence(evidenceContext, value) {
+    // Which day of the week (0 = Sunday … 6 = Saturday) a word names, in
+    // any language of the date vocabulary, or null. A short form names the
+    // day whose full names it begins, and only when every full name it
+    // begins is the same day ("sat", "thurs", "sab", "mer"; never "dim").
+    weekdayNamedByWord(word) {
+        const token = String(word || '');
+        if (token.length < 3) return null;
+        const vocab = this.getMultilingualDateVocabulary();
+        const byName = (vocab && vocab.weekdayIndexByName) || {};
+        const toSundayFirst = (mondayFirst) => (mondayFirst + 1) % 7;
+        if (token in byName) return toSundayFirst(byName[token]);
+        const named = new Set(Object.keys(byName).filter(name => name.startsWith(token)).map(name => byName[name]));
+        return named.size === 1 ? toSundayFirst(Array.from(named)[0]) : null;
+    }
+
+    // The page prints the value's month and day in a wording the substring
+    // variants (buildDateEvidenceVariants) cannot spell. Every variant puts
+    // a bare day number against a bare English month name, so a correct
+    // date was dropped as unsupported whenever the page wrote it any other
+    // common way (measured over the 16,578 cached date answers: 2,693
+    // failed the page check, and more than half of those were printed on
+    // the page in one of the wordings below). One family per rule:
+    //   • 'ordinal before the month' — "20th September", "Sunday 27th
+    //     September", "1st of October", "25th. Oct", "27. Sept", "07Feb2027".
+    //   • 'dotted month abbreviation' — "JAN. 2", "SATURDAY, OCT. 24",
+    //     "Sept. 16-19, 2027", "Nov. 5th".
+    //   • 'month name in another language' — "SAMEDI 11 AVRIL 2026",
+    //     "viernes 13 de octubre", "1er juin", "Do. 31. Dez", "octobre 30".
+    //     The names are the date vocabulary's (Intl-derived for its
+    //     locales, see getMultilingualDateVocabulary); no list is kept here.
+    // Each match is one calendar day, exactly as specific as "sep 20": the
+    // number is bounded on both sides (never a year's or a clock's digits)
+    // and the month name ends at a word boundary. A price is not a day
+    // ("$5 mai tais").
+    // A weekday printed right before the match must be the weekday of the
+    // date the value ENDS UP AS: "VIERNES 13 DICIEMBRE" does not
+    // corroborate a 13 December that falls on a Sunday (a flyer from
+    // another year), and "SAMEDI 11 AVRIL" read in December does not
+    // corroborate last April's Saturday once the window repair has moved
+    // it to next April's Sunday. The older variants leave that to the
+    // year pin, which does not read these wordings, so the check is made
+    // here and a contradicted match corroborates nothing — the value is
+    // dropped, as it was before. `options.yearHeld`: a weekday pin holds
+    // the value's year, so the repair will not move it.
+    // A year printed right after the match is held to the same test: it
+    // must be the year the value ends up in. "Inscrivez-vous avant le 28
+    // février 2025" does not corroborate a 28 February of any other year,
+    // and "Sat, 6th Nov 2026" does not corroborate the 2027 a weekday pin
+    // chose because 6 Nov 2026 is a Friday.
+    // `text` is lower-cased, whitespace-collapsed and diacritic-folded.
+    // Returns { family, printed } or null.
+    findPrintedDateWording(text, dateParts, options = {}) {
+        const haystack = String(text || '');
+        const month = Number(dateParts && dateParts.month);
+        const day = Number(dateParts && dateParts.day);
+        const year = Number(dateParts && dateParts.year);
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return null;
+        const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const alternation = (names) => `(?:${names.slice().sort((a, b) => b.length - a.length).map(escape).join('|')})`;
+        const english = this.getEnglishMonthSpellings(month);
+        const patterns = [];
+        // "20th september", "1st of october", "25th. oct", "27. sept",
+        // "07feb2027": the day carries an ordinal mark, "of", or no gap.
+        patterns.push({
+            family: 'ordinal before the month',
+            regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:(?:st|nd|rd|th)\\.?\\s*(?:of\\s+)?|\\.\\s*|\\s+of\\s+|(?=[a-z]))${alternation(english)}(?![a-z]))`, 'g')
+        });
+        // The weekdays this value can still have: its own, and the one it
+        // gets if the year repair (adjustLikelyEventYear) moves its year.
+        // "jan. 2", "saturday, oct. 24", "sept. 16-19", "nov. 5th": the
+        // month is cut short with a full stop. Not a clock ("dec. 10pm").
+        patterns.push({
+            family: 'dotted month abbreviation',
+            regex: new RegExp(`(?:^|[^a-z])(${alternation(english)}\\.\\s*0?${day}(?:st|nd|rd|th)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+        });
+        // The month in another language of the date vocabulary, day first
+        // ("samedi 11 avril", "13 de octubre", "1er juin", "31. dez") or
+        // month first ("octobre 30"). Full names stand on their own. A
+        // short form is also an ordinary word somewhere ("$10 gen
+        // admission"), so it counts only where the line shows it is a
+        // date: a weekday right before it, or a dotted day ("31. dez").
+        const vocab = this.getMultilingualDateVocabulary();
+        const monthsByName = (vocab && vocab.monthsByName) || {};
+        const shortForms = CURATED_DATE_VOCABULARY.monthAbbreviations;
+        const foreign = Object.keys(monthsByName)
+            .filter(name => monthsByName[name] === month && name.length >= 3 && !english.includes(name));
+        const foreignFull = foreign.filter(name => !(name in shortForms));
+        const foreignShort = foreign.filter(name => name in shortForms);
+        const foreignPatterns = (names, needsDateShape) => {
+            if (names.length === 0) return;
+            const family = needsDateShape ? 'short month name in another language' : 'month name in another language';
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:er|re|e|º|ª|o)?\\.?\\s*(?:de\\s+|del\\s+|di\\s+|d['’]\\s*)?${alternation(names)}(?![a-z]))`, 'g')
+            });
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z])(${alternation(names)}\\.?,?\\s+(?:le\\s+|el\\s+)?0?${day}(?:er|º)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+            });
+        };
+        foreignPatterns(foreignFull, false);
+        foreignPatterns(foreignShort, true);
+        // The weekday of the date this value ends up as. Its year is kept
+        // when a weekday pin holds it or the page prints that year right
+        // after the match; otherwise the window repair
+        // (adjustLikelyEventYear) decides the year, and that is the date
+        // the printed weekday has to fit.
+        const hasYear = Number.isFinite(year) && year > 0;
+        const asGiven = hasYear ? new Date(year, month - 1, day, 12) : null;
+        const repaired = asGiven ? (this.yearRepairedDateQuietly(asGiven) || asGiven) : null;
+        const yearHeld = Boolean(options && options.yearHeld);
+        const yearAfter = /^\.?,?\s*(?:de\s+|del\s+)?((?:19|20)\d{2})(?![0-9])/;
+        let contradicted = null;
+        let found = null;
+        for (const pattern of patterns) {
+            for (const match of haystack.matchAll(pattern.regex)) {
+                const printed = match[1];
+                const start = match.index + match[0].length - printed.length;
+                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
+                const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
+                const yearMatch = haystack.slice(start + printed.length, start + printed.length + 12).match(yearAfter);
+                const statedYear = yearMatch ? Number(yearMatch[1]) : null;
+                const keepsYear = yearHeld || (hasYear && statedYear === year);
+                const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
+                const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
+                const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
+                if (wrongWeekday || wrongYear) {
+                    if (!contradicted) {
+                        contradicted = {
+                            family: pattern.family,
+                            printed: `${statedWeekday !== null ? `${before[1]} ` : ''}${printed}${statedYear !== null ? ` ${statedYear}` : ''}`,
+                            finalYear: finalDate.getFullYear(),
+                            why: wrongWeekday ? 'is not that weekday' : 'is not that year'
+                        };
+                    }
+                    continue;
+                }
+                if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
+                if (!found) found = { family: pattern.family, printed };
+            }
+        }
+        if (contradicted) {
+            const logged = this._dateWordingContradictionsLogged || (this._dateWordingContradictionsLogged = new Set());
+            const logKey = `${year}-${month}-${day}|${contradicted.printed}`;
+            if (!logged.has(logKey)) {
+                logged.add(logKey);
+                console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${contradicted.finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, ${contradicted.why} — another year's date, not corroborated`);
+            }
+            return null;
+        }
+        return found;
+    }
+
+    // adjustLikelyEventYear without its out-of-window warning: asked here
+    // as a question, not applied.
+    yearRepairedDateQuietly(date) {
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            return this.adjustLikelyEventYear(date);
+        } catch (_) {
+            return null;
+        } finally {
+            console.warn = warn;
+        }
+    }
+
+    // The English spellings of a month the variants know: full, three
+    // letters, and September's "sept".
+    getEnglishMonthSpellings(month) {
+        const full = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][month - 1];
+        if (!full) return [];
+        const spellings = [full, full.slice(0, 3)];
+        if (month === 9) spellings.push('sept');
+        return Array.from(new Set(spellings));
+    }
+
+    hasDateEvidence(evidenceContext, value, validationContext = null) {
         const dateParts = this.extractDateEvidenceParts(value);
         if (!dateParts) {
             return this.hasExactEvidence(evidenceContext, value);
         }
         const normalizedEvidence = String(evidenceContext && evidenceContext.normalized ? evidenceContext.normalized : '');
         if (!normalizedEvidence) return false;
-        const hasDateMatch = this.buildDateEvidenceVariants(dateParts)
+        let hasDateMatch = this.buildDateEvidenceVariants(dateParts)
             .some(variant => normalizedEvidence.includes(variant));
+        if (!hasDateMatch) {
+            // The wordings the substring variants cannot spell
+            // (findPrintedDateWording), asked only when they found nothing.
+            if (typeof evidenceContext.foldedForDateWording !== 'string') {
+                evidenceContext.foldedForDateWording = this.foldDiacritics(normalizedEvidence);
+            }
+            const pinnedYears = validationContext && validationContext.weekdayPinnedYears && typeof validationContext.weekdayPinnedYears === 'object'
+                ? validationContext.weekdayPinnedYears
+                : null;
+            const yearHeld = Boolean(pinnedYears && (pinnedYears.start === true || pinnedYears.end === true));
+            const wording = this.findPrintedDateWording(evidenceContext.foldedForDateWording, dateParts, { yearHeld });
+            if (wording) {
+                hasDateMatch = true;
+                const logged = evidenceContext.dateWordingLogged || (evidenceContext.dateWordingLogged = new Set());
+                const logKey = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+                if (!logged.has(logKey)) {
+                    logged.add(logKey);
+                    console.log(`📅🔤 DATE WORDING: "${this.trimToMaxLength(String(value), 40)}" is on the page as "${wording.printed}" (${wording.family}) — kept as stated`);
+                }
+            }
+        }
         if (!hasDateMatch) return false;
         if (!dateParts.hasTime) return true;
         // T00:00 is the pipeline's "no time stated" placeholder (see
@@ -28096,7 +28453,7 @@ TEXT:
             case 'coords':
                 return this.hasCoordinateEvidence(evidenceContext, valueText);
             case 'date':
-                return this.hasDateEvidence(evidenceContext, valueText);
+                return this.hasDateEvidence(evidenceContext, valueText, validationContext);
             case 'time':
                 return this.hasTimeEvidence(evidenceContext, valueText);
             case 'cover':
@@ -28321,6 +28678,40 @@ TEXT:
         const dropped = validationResult && validationResult.report && Array.isArray(validationResult.report.dropped) ? validationResult.report.dropped : [];
         const entry = dropped.find(item => item && item.field === 'startdate' && item.reason === 'other-day-cited-evidence');
         return entry ? String(entry.value || 'date') : '';
+    }
+
+    // The words the model quoted for that dropped start ('' when the gate
+    // recorded none).
+    describeQuotedDayStartQuote(aiEvent, validationResult = null) {
+        const reasons = aiEvent && aiEvent.__droppedFieldReasons && typeof aiEvent.__droppedFieldReasons === 'object' ? aiEvent.__droppedFieldReasons : {};
+        const quotes = aiEvent && aiEvent.__droppedFieldQuotes && typeof aiEvent.__droppedFieldQuotes === 'object' ? aiEvent.__droppedFieldQuotes : {};
+        if (reasons.startdate === 'other-day-cited-evidence' && typeof quotes.startdate === 'string' && quotes.startdate) return quotes.startdate;
+        const dropped = validationResult && validationResult.report && Array.isArray(validationResult.report.dropped) ? validationResult.report.dropped : [];
+        const entry = dropped.find(item => item && item.field === 'startdate' && item.reason === 'other-day-cited-evidence');
+        return entry && typeof entry.evidence === 'string' ? entry.evidence : '';
+    }
+
+    // A record left out because its date could not be settled, kept for the
+    // caller (parseEvents returns the list as `dateUnsettledDrops`): flag,
+    // don't drop. It is NOT an event — it carries no `event` object, so no
+    // rescue, dedup, ledger or write path can pick it up; SharedCore sets it
+    // on the parser result (dateUnsettledNotices) and the review deck shows
+    // it as a card that only informs.
+    noteDateUnsettled(title, modelDate, quote, pageUrl) {
+        if (!Array.isArray(this.dateUnsettledDrops)) this.dateUnsettledDrops = [];
+        const page = typeof pageUrl === 'string' ? pageUrl : '';
+        const hostMatch = page.match(/^https?:\/\/([^/?#]+)/i);
+        const entry = {
+            title: this.trimToMaxLength(String(title || 'untitled'), 160),
+            modelDate: this.trimToMaxLength(String(modelDate || ''), 40),
+            quote: this.trimToMaxLength(String(quote || ''), 240),
+            reason: 'date-unsettled: the date read contradicts the words quoted for it',
+            host: hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, '') : '',
+            sourcePageUrl: page
+        };
+        // One page read twice (a retry, a cached twin) names the record once.
+        const same = (other) => other && other.title === entry.title && other.modelDate === entry.modelDate && other.sourcePageUrl === entry.sourcePageUrl;
+        if (!this.dateUnsettledDrops.some(same)) this.dateUnsettledDrops.push(entry);
     }
 
     // The day the quote DOES state, when it can be read one way only. The
@@ -29064,6 +29455,9 @@ TEXT:
             }
             else if (otherDayEvidence) {
                 droppedEntry.reason = 'other-day-cited-evidence';
+                // The words the model quoted: the owner's card for a record
+                // this drop leaves undated shows them (noteDateUnsettled).
+                droppedEntry.evidence = this.trimToMaxLength(String(modelEvidence), 240);
                 console.log(`📅🚫 QUOTED DAY: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") states ${otherDayEvidence}, another day; a date found elsewhere on the page is a neighbour's`);
             }
             else if (scheduleEvidence && !scheduleEvidence.valid) {
@@ -32092,7 +32486,13 @@ TEXT:
                 ...this.extractBodyParts(htmlData && htmlData.html)
             ]);
             this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
-            this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
+            // The page's OWN words: on this path htmlData.html carries the
+            // poster readings in front of the page (extractSingleEvent), so
+            // the misread name is always "on the page" and the guard below
+            // stayed silent on the live run of 2026-12-30 for the very card
+            // it was written for. htmlWithoutOcr is the site's text alone.
+            const ownPageHtml = htmlData && typeof htmlData.htmlWithoutOcr === 'string' ? htmlData.htmlWithoutOcr : (htmlData && htmlData.html);
+            this.applyPageSpellingToPosterVenue(event, ownPageHtml, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 

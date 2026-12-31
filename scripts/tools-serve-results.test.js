@@ -2266,6 +2266,22 @@ test('review routes: a gone-from-source card renders with its reason and the Gon
   }
 });
 
+test('review deck: a "left out, date not settled" card informs and offers nothing to execute', () => {
+  const html = renderReviewCard({ kind: 'undated', key: 'undated|deviant|https://venue.example/event-details-2/deviant', proposal: {
+    kind: 'undated', title: 'DEVIANT <b>', url: 'https://venue.example/event-details-2/deviant', host: 'venue.example', source: 'Venue Example',
+    modelDate: '2024-12-28', quote: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', occurrences: 1, changes: {}
+  }, display: {} }, {});
+  assert.ok(html.includes('📅 Left out — date not settled'), html);
+  assert.ok(html.includes('kind-notice'), 'neutral band, not a calendar-hygiene colour');
+  assert.ok(html.includes('DEVIANT &lt;b&gt;'), 'title escaped');
+  assert.ok(html.includes('href="https://venue.example/event-details-2/deviant"'), 'the source page link');
+  assert.ok(html.includes('Date the reader returned: <b>2024-12-28</b>'));
+  assert.ok(html.includes('Words it quoted for that date: “OCR_IMAGE_TEXT: &quot;27 Dec... 19:00 – 23:00&quot;”'), html);
+  assert.ok(html.includes('left out of the run because its date could not be settled'));
+  assert.ok(html.includes('swiping this card changes nothing'));
+  assert.ok(!/<button|<form|data-act/.test(html), 'no control on the card');
+});
+
 test('renderReviewCard (verdict-conflict): both verdicts side by side with their days and spellings, the run\'s own row and what the run did, and no buttons', () => {
   const ctx = buildReviewCtx();
   const html = renderReviewCard({ kind: 'verdict-conflict', key: 'verdict-conflict|underwear night contest|dallas eagle', proposal: {
@@ -2284,6 +2300,49 @@ test('renderReviewCard (verdict-conflict): both verdicts side by side with their
   assert.ok(html.includes('the same title at this place') && html.includes('(dropped — manual store: not_bear (verdict stamped 2026-09-21))'));
   assert.ok(html.includes('src="https://x/underwear.jpg"'));
   assert.ok(!html.includes('<button'), 'the swipe is the verdict — no buttons');
+});
+
+test('review routes: a "left out, date not settled" notice in the run is a card on the deck; the swipe stores seen through /review/decide, touches no verdict store, leaves nothing for the phone, and its undo brings the card back', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chunky-review-undated-'));
+  fs.mkdirSync(path.join(dir, 'runs'));
+  const run = reviewRunFixture('20300101-051500');
+  run.parserResults = (Array.isArray(run.parserResults) ? run.parserResults : []).concat([{ name: 'Venue Example', events: [], dateUnsettledNotices: [
+    { title: 'DEVIANT', modelDate: '2024-12-28', quote: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', reason: 'date-unsettled: the date read contradicts the words quoted for it', host: 'venue.example', sourcePageUrl: 'https://venue.example/event-details-2/deviant' }
+  ] }]);
+  fs.writeFileSync(path.join(dir, 'runs', '20300101-051500.json'), JSON.stringify(run));
+  const previous = process.env.CHUNKY_SHARED_STORAGE_DIR;
+  process.env.CHUNKY_SHARED_STORAGE_DIR = dir;
+  try {
+    const state = createServerState();
+    const deck = JSON.parse((await request(state, 'GET', '/review/deck.json')).body);
+    assert.equal(deck.counts.undated, 1);
+    const card = deck.cards.find((entry) => entry.kind === 'undated');
+    assert.ok(card, 'the card is on the deck');
+    assert.equal(card.proposal.modelDate, '2024-12-28');
+    assert.ok(!card.fixTarget, 'no event to rescue or fix');
+    const page = (await request(state, 'GET', '/review')).body;
+    assert.ok(page.includes('📅 Left out — date not settled') && page.includes('2024-12-28') && page.includes('27 Dec... 19:00') && page.includes('function isNotice(c)'));
+
+    // What the page posts for either direction (saveOne): approve = seen.
+    const saved = JSON.parse((await request(state, 'POST', '/review/decide', JSON.stringify({ key: card.key, kind: card.kind, verdict: 'approve', runId: deck.runId, snapshot: card.proposal, reason: null }))).body);
+    assert.equal(saved.ok, true);
+    const store = reviewQueue.loadDecisions(reviewQueue.getDecisionsPath(dir));
+    assert.equal(store.decisions.length, 1);
+    assert.equal(store.decisions[0].key, 'undated|deviant|https://venue.example/event-details-2/deviant');
+    assert.equal(store.decisions[0].snapshot.startDate, undefined, 'no dated record in the store');
+    assert.deepEqual(reviewQueue.loadBearVerdicts(reviewQueue.getBearVerdictsPath(dir)), [], 'no bear verdict was written');
+    const after = JSON.parse((await request(state, 'GET', '/review/deck.json')).body);
+    assert.ok(!after.cards.some((entry) => entry.kind === 'undated'));
+    const seen = after.decided.find((entry) => entry.key === card.key);
+    assert.ok(seen && seen.pendingExecute === false && seen.executed === null, 'decided, and nothing waits for the phone');
+
+    const undo = JSON.parse((await request(state, 'POST', '/review/decide', JSON.stringify({ key: card.key, verdict: 'clear' }))).body);
+    assert.equal(undo.removed, true);
+    assert.equal(JSON.parse((await request(state, 'GET', '/review/deck.json')).body).counts.undated, 1);
+  } finally {
+    if (previous === undefined) delete process.env.CHUNKY_SHARED_STORAGE_DIR; else process.env.CHUNKY_SHARED_STORAGE_DIR = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('review routes: a title the store holds both ways is listed by /review/verdict-conflicts.json and counted on the deck; one settle through /review/bear ends it and the undo restores both entries', async () => {
