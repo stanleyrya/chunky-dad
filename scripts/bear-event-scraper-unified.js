@@ -602,6 +602,7 @@ class BearEventScraperOrchestrator {
                                     cities: config.cities,
                                     keptByRun: gone.keptByRun,
                                     matchedByRun: new Set(gone.matched),
+                                    refusedByRun: gone.refused,
                                     carded: new Set(gone.candidates.map((card) => card.key))
                                 });
                                 gone.twins = twins.summary;

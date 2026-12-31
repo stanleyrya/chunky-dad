@@ -3368,6 +3368,15 @@ class SharedCore {
         });
         const carded = options.carded instanceof Set ? options.carded : new Set(Array.isArray(options.carded) ? options.carded : []);
         const matchedByRun = options.matchedByRun instanceof Set ? options.matchedByRun : new Set(Array.isArray(options.matchedByRun) ? options.matchedByRun : []);
+        // Saved records a fresh reading of this run was refused the fold
+        // into and that reading has no other saved copy
+        // (buildGoneFromSourceCandidates → `refused`): never the extra copy
+        // of a pair this run. "No listing matched this copy" is false for
+        // it — a listing reached it and was held away.
+        const refusedByRun = new Map();
+        (Array.isArray(options.refusedByRun) ? options.refusedByRun : []).forEach((entry) => {
+            if (entry && entry.uid) refusedByRun.set(String(entry.uid), entry);
+        });
         const fold = (value) => String(value || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
         const tokensOf = (text) => fold(text).split(' ').filter((token) => token.length >= 2);
         const iso = (value) => {
@@ -3591,6 +3600,12 @@ class SharedCore {
                         }
                         taken.add(extra.uid);
                         if (carded.has(`gone|${city}|${extra.uid}`)) { summary.covered += 1; continue; }
+                        const refusal = refusedByRun.get(extra.uid);
+                        if (refusal) {
+                            summary.foldRefused = (summary.foldRefused || 0) + 1;
+                            console.log(`🛑👯 TWIN WITHHELD: saved "${extra.title}" (${city}, ${extra.day}) pairs with the saved "${kept.title}" (${why.join('; ')}), but this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict), and that reading has no other saved copy — no removal card`);
+                            continue;
+                        }
                         if (byRun) summary.byRun += 1;
                         const whyExtra = byRun
                             ? [byRunWhy, ...extraWhy(extra, kept)]
@@ -22537,6 +22552,25 @@ Rules:
             if (event._existingKey) matched.add(String(event._existingKey));
             (Array.isArray(event._conflicts) ? event._conflicts : []).forEach((conflict) => { if (conflict && typeof conflict === 'object') noteMatched(conflict.identifier); });
         });
+        // HELD AWAY IS NOT "NOT SEEN". A saved record a fresh reading of this
+        // run was refused the fold into (`_refusedFolds`, analyzeEventAction),
+        // when that reading found no saved home of its own (it left as new,
+        // a conflict or withheld — anything but a merge): the site DID list
+        // something a rung called this record, and the only copy of it the
+        // calendar holds is this one. No removal is offered for it this
+        // run, by this builder or by the twin check (`refused` on the
+        // result). A reading that folded into ANOTHER saved record has its
+        // home, and the record it was refused is judged as before.
+        const refusedByRun = new Map();
+        analyzedEvents.forEach((event) => {
+            if (!event || typeof event !== 'object' || !Array.isArray(event._refusedFolds) || event._action === 'merge') return;
+            event._refusedFolds.forEach((entry) => {
+                if (!entry || typeof entry !== 'object') return;
+                const refusedUid = String(entry.uid || '').trim() || SharedCore.savedEventUid(entry.identifier);
+                if (!refusedUid || matched.has(refusedUid) || refusedByRun.has(refusedUid)) return;
+                refusedByRun.set(refusedUid, { uid: refusedUid, by: String(event.title || ''), action: String(event._action || ''), rung: String(entry.rung || ''), contradiction: String(entry.contradiction || '') });
+            });
+        });
 
         const placeKeyOf = (bar, address) => this.normalizeBarNameKey(bar || '') || fold(address || '');
         // ONE DOOR UNDER TWO SPELLINGS IS ONE PLACE. The saved record and
@@ -22841,6 +22875,15 @@ Rules:
                     hold('no-proof', `not seen for ${misses} run(s), but nothing proves the site removed it — its own page does not answer 404/410, and ${why}`, { host: facts.host, source: target.source });
                     return;
                 }
+                // Held away is not "not seen" (refusedByRun, above): the card
+                // that was due is withheld, whatever its reason and proof.
+                const refusal = refusedByRun.get(uid);
+                if (refusal) {
+                    summary.foldRefused = (summary.foldRefused || 0) + 1;
+                    console.log(`🛑🕳️ GONE WITHHELD: saved "${record.title || 'event'}" (${city}, ${day}) was due a "${reason}" removal card, but this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict), and that reading has no other saved copy — held away is not gone; no removal card`);
+                    hold('fold-refused', `this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict)`, { host: facts.host, source: target.source });
+                    return;
+                }
                 summary.candidates += 1;
                 if (reason === 'duplicate') summary.duplicates += 1;
                 candidates.push({
@@ -22888,7 +22931,7 @@ Rules:
         });
         summary.sites = sitesUsed.size;
         candidates.sort((a, b) => b.misses - a.misses || String(a.startDate || '').localeCompare(String(b.startDate || '')));
-        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched] };
+        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()] };
     }
 
     // One key per page: scheme dropped, host lowercased without "www.", the

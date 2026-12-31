@@ -38109,3 +38109,36 @@ test('refused fold: a reading the hard-fact gate holds away from a saved record 
   assert.ok(lines.some((line) => line.startsWith('🛑↔️ FOLD REFUSED: "EAGLE LA MR LEATHER 2027 CONTEST" (new) was held away from 1 saved event(s) — "EAGLE LA MR LEATHER 2027 CONTEST" (stated days)')), JSON.stringify(lines.filter((line) => line.includes('REFUSED'))));
   assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_refusedFolds'), 'stripped before a saved run is analysed afresh');
 });
+
+test('calendar twins: a day span on another clock is paired on the first day it covers, and a copy this run was refused the fold into is never the extra one', () => {
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles' } }, { eventSchema: EventSchema });
+  const { saved } = buildDaySpanContestPair();
+  const now = new Date('2026-12-31T03:00:00.000Z');
+  const contest = { ...saved, identifier: 'CONTEST', uid: 'CONTEST', series: false };
+  const meetAndGreet = {
+    identifier: 'MEET', uid: 'MEET', title: 'EAGLE LA MR LEATHER 2027 MEET AND GREET', startDate: new Date('2027-01-08T00:00:00.000Z'), endDate: new Date('2027-01-09T00:00:00.000Z'),
+    location: '34.0912127, -118.2840632', url: '', isAllDay: true, series: false,
+    notes: 'bar: Eagle LA\naddress: 4219 Santa Monica Blvd, Los Angeles, CA 90029\ntimezone: America/Los_Angeles\nwebsite: https://eaglela.com/events/eagle-la-mr-leather-2027-meet-and-greet/?occurrence=2027-01-08'
+  };
+  const options = { now, matchedByRun: new Set(['MEET']) };
+  // Friday's meet and greet and Saturday's contest are two days: no pair.
+  const apart = captureLog(() => core.buildCalendarTwinCandidates({ la: { source: 'published', events: [contest, meetAndGreet] } }, options));
+  assert.equal(apart.value.summary.pairs, 0, JSON.stringify(apart.value.candidates.map((card) => [card.uid, card.why])));
+  assert.ok(apart.lines.some((line) => line.startsWith('🗓️ DAY SPAN: saved "EAGLE LA MR LEATHER 2027 CONTEST" is whole days on another clock') && line.includes('paired for twins on 2027-01-09')));
+
+  // A real pair — the same contest saved twice on Saturday, one copy
+  // timed and matched by this run — still pairs, and the unmatched copy
+  // is the extra…
+  const timedCopy = { ...contest, identifier: 'TIMED', uid: 'TIMED', startDate: new Date('2027-01-10T04:00:00.000Z'), endDate: new Date('2027-01-10T10:00:00.000Z') };
+  const pairOptions = { now, matchedByRun: new Set(['TIMED']) };
+  const paired = captureLog(() => core.buildCalendarTwinCandidates({ la: { source: 'published', events: [contest, timedCopy] } }, pairOptions));
+  assert.deepEqual(paired.value.candidates.filter((card) => !card.twinMirror).map((card) => `${card.uid}<${card.twinOf.uid}`), ['CONTEST<TIMED']);
+  // …unless this run read the site's row, was refused the fold into that
+  // very copy, and the reading has no other saved home: no removal card.
+  const refusedByRun = [{ uid: 'CONTEST', by: 'EAGLE LA MR LEATHER 2027 CONTEST', action: 'new', rung: 'the stored key', contradiction: 'stated days' }];
+  const withheld = captureLog(() => core.buildCalendarTwinCandidates({ la: { source: 'published', events: [contest, timedCopy] } }, { ...pairOptions, refusedByRun }));
+  assert.deepEqual(withheld.value.candidates, []);
+  assert.equal(withheld.value.summary.foldRefused, 1);
+  assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
+    && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
+});
