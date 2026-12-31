@@ -3368,6 +3368,15 @@ class SharedCore {
         });
         const carded = options.carded instanceof Set ? options.carded : new Set(Array.isArray(options.carded) ? options.carded : []);
         const matchedByRun = options.matchedByRun instanceof Set ? options.matchedByRun : new Set(Array.isArray(options.matchedByRun) ? options.matchedByRun : []);
+        // Saved records a fresh reading of this run was refused the fold
+        // into and that reading has no other saved copy
+        // (buildGoneFromSourceCandidates → `refused`): never the extra copy
+        // of a pair this run. "No listing matched this copy" is false for
+        // it — a listing reached it and was held away.
+        const refusedByRun = new Map();
+        (Array.isArray(options.refusedByRun) ? options.refusedByRun : []).forEach((entry) => {
+            if (entry && entry.uid) refusedByRun.set(String(entry.uid), entry);
+        });
         const fold = (value) => String(value || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
         const tokensOf = (text) => fold(text).split(' ').filter((token) => token.length >= 2);
         const iso = (value) => {
@@ -3397,6 +3406,14 @@ class SharedCore {
             const last = path.split('/').filter(Boolean).pop() || '';
             return Boolean(last) && /^[a-f0-9-]{8,}$/i.test(last) && !/[a-z]{3,}/i.test(last.replace(/[0-9-]/g, '')) ;
         };
+        const displacedDay = (record, timezone) => {
+            // Its own zone: the one its notes state, else the city's.
+            const ownZone = this.getEventZone({ notes: record.notes }) || timezone || '';
+            const span = this.getDisplacedDaySpan({ startDate: record.startDate, endDate: record.endDate, isAllDay: record.isAllDay, timezone: ownZone });
+            if (!span) return '';
+            if (span.startDay >= todayKey) console.log(`🗓️ DAY SPAN: saved "${record.title || 'event'}" is whole days on another clock (${new Date(span.startMs).toISOString()} → ${new Date(span.endMs).toISOString()}) — paired for twins on ${span.startDay}, the first day it covers`);
+            return span.startDay;
+        };
         const shape = (record, city, timezone) => {
             const fields = this.parseNotesIntoFields(String(record.notes || ''));
             const title = String(record.title || '');
@@ -3409,7 +3426,13 @@ class SharedCore {
                 titleFold: fold(title), tokens: tokensOf(title),
                 // An all-day record's start is a date, not an instant: its day
                 // is the date it carries, whatever zone the reader sits in.
-                day: record.isAllDay === true ? this.normalizeEventDate(record.startDate) : this.normalizeEventDateLocal(record.startDate, timezone),
+                // A day span on another clock (getDisplacedDaySpan) is on
+                // the first day IT covers — read in the city's zone its
+                // start is the evening before, and it paired with whatever
+                // was saved that day ("EAGLE LA MR LEATHER 2027 CONTEST",
+                // Saturday, with Friday's "… MEET AND GREET").
+                day: record.isAllDay === true ? this.normalizeEventDate(record.startDate)
+                    : (displacedDay(record, timezone) || this.normalizeEventDateLocal(record.startDate, timezone)),
                 bar, barFold: fold(bar), address, number: streetNumber(address),
                 pin: coords(record), ticketUrl, url,
                 ticketKey: this.normalizeTicketUrlForIdentity(ticketUrl) || this.normalizeTicketUrlForIdentity(url),
@@ -3577,6 +3600,12 @@ class SharedCore {
                         }
                         taken.add(extra.uid);
                         if (carded.has(`gone|${city}|${extra.uid}`)) { summary.covered += 1; continue; }
+                        const refusal = refusedByRun.get(extra.uid);
+                        if (refusal) {
+                            summary.foldRefused = (summary.foldRefused || 0) + 1;
+                            console.log(`🛑👯 TWIN WITHHELD: saved "${extra.title}" (${city}, ${extra.day}) pairs with the saved "${kept.title}" (${why.join('; ')}), but this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict), and that reading has no other saved copy — no removal card`);
+                            continue;
+                        }
                         if (byRun) summary.byRun += 1;
                         const whyExtra = byRun
                             ? [byRunWhy, ...extraWhy(extra, kept)]
@@ -22523,6 +22552,25 @@ Rules:
             if (event._existingKey) matched.add(String(event._existingKey));
             (Array.isArray(event._conflicts) ? event._conflicts : []).forEach((conflict) => { if (conflict && typeof conflict === 'object') noteMatched(conflict.identifier); });
         });
+        // HELD AWAY IS NOT "NOT SEEN". A saved record a fresh reading of this
+        // run was refused the fold into (`_refusedFolds`, analyzeEventAction),
+        // when that reading found no saved home of its own (it left as new,
+        // a conflict or withheld — anything but a merge): the site DID list
+        // something a rung called this record, and the only copy of it the
+        // calendar holds is this one. No removal is offered for it this
+        // run, by this builder or by the twin check (`refused` on the
+        // result). A reading that folded into ANOTHER saved record has its
+        // home, and the record it was refused is judged as before.
+        const refusedByRun = new Map();
+        analyzedEvents.forEach((event) => {
+            if (!event || typeof event !== 'object' || !Array.isArray(event._refusedFolds) || event._action === 'merge') return;
+            event._refusedFolds.forEach((entry) => {
+                if (!entry || typeof entry !== 'object') return;
+                const refusedUid = String(entry.uid || '').trim() || SharedCore.savedEventUid(entry.identifier);
+                if (!refusedUid || matched.has(refusedUid) || refusedByRun.has(refusedUid)) return;
+                refusedByRun.set(refusedUid, { uid: refusedUid, by: String(event.title || ''), action: String(event._action || ''), rung: String(entry.rung || ''), contradiction: String(entry.contradiction || '') });
+            });
+        });
 
         const placeKeyOf = (bar, address) => this.normalizeBarNameKey(bar || '') || fold(address || '');
         // ONE DOOR UNDER TWO SPELLINGS IS ONE PLACE. The saved record and
@@ -22827,6 +22875,15 @@ Rules:
                     hold('no-proof', `not seen for ${misses} run(s), but nothing proves the site removed it — its own page does not answer 404/410, and ${why}`, { host: facts.host, source: target.source });
                     return;
                 }
+                // Held away is not "not seen" (refusedByRun, above): the card
+                // that was due is withheld, whatever its reason and proof.
+                const refusal = refusedByRun.get(uid);
+                if (refusal) {
+                    summary.foldRefused = (summary.foldRefused || 0) + 1;
+                    console.log(`🛑🕳️ GONE WITHHELD: saved "${record.title || 'event'}" (${city}, ${day}) was due a "${reason}" removal card, but this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict), and that reading has no other saved copy — held away is not gone; no removal card`);
+                    hold('fold-refused', `this run read "${refusal.by}" and was refused the fold into it (their ${refusal.contradiction} contradict)`, { host: facts.host, source: target.source });
+                    return;
+                }
                 summary.candidates += 1;
                 if (reason === 'duplicate') summary.duplicates += 1;
                 candidates.push({
@@ -22874,7 +22931,7 @@ Rules:
         });
         summary.sites = sitesUsed.size;
         candidates.sort((a, b) => b.misses - a.misses || String(a.startDate || '').localeCompare(String(b.startDate || '')));
-        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched] };
+        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()] };
     }
 
     // One key per page: scheme dropped, host lowercased without "www.", the
@@ -24936,10 +24993,18 @@ Rules:
             : { ...calendarObject, timezone: scraperObject.timezone, city: calendarObject.city || scraperObject.city };
         if (this.isAllDayShapedRecord(scraperObject) || this.isAllDayShapedRecord(calendarView)) return null;
         if (SharedCore.isWholeDayEvent(scraperObject) || SharedCore.isWholeDayEvent(calendarView)) return null;
+        const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
+        // A saved day span on another clock (getDisplacedDaySpan) states
+        // days and no time at all: the stated clock that starts inside it
+        // is the event's, and both ends of the saved span go with it.
+        const savedDaySpan = this.getDisplacedDaySpan(calendarView);
+        if (savedDaySpan) {
+            if (scrapedStartMs < savedDaySpan.startMs || scrapedStartMs > savedDaySpan.endMs) return null;
+            return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; the saved record is whole days on another clock (${savedDaySpan.startDay}${savedDaySpan.endDay !== savedDaySpan.startDay ? ` to ${savedDaySpan.endDay}` : ''}) and states no time`;
+        }
         const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
         const calendarLocal = this.getMergeLocalStartParts(calendarView);
         if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
-        const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
         return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
     }
 
@@ -27019,6 +27084,45 @@ Rules:
         }
         const timezone = this.getEventZone(record);
         return Boolean(timezone) && this.isAllDaySpan(record.startDate, record.endDate, timezone);
+    }
+
+    // A DAY SPAN ON ANOTHER CLOCK. A record whose start and end are whole
+    // days apart, to the second — midnight through 23:59:59 — but NOT at
+    // its own zone's midnight: the days of an all-day event as some other
+    // clock wrote them (the device's), on a record that is not marked
+    // all-day. An old write left two such records on the Los Angeles
+    // calendar: "EAGLE LA MR LEATHER 2027 CONTEST", a Saturday 8 PM to
+    // 2 AM party, saved as 2027-01-09T05:00:00Z → 2027-01-11T04:59:59Z
+    // (two days, midnight to midnight in New York). Read in its own zone
+    // that record "starts" at 9 PM the evening BEFORE — a day nobody ever
+    // stated. It states days and no clock time: the days are the ones the
+    // span covers on the clock whose midnight it starts at (the fixed
+    // offset that puts the start on 00:00 — at most twelve hours either
+    // side of UTC).
+    // Returns { startMs, endMs, startDay, endDay }, or null for anything
+    // else: a timed record, a record in the all-day shape of its own zone
+    // (isAllDayShapedRecord — that one is read by the all-day rules), a
+    // stored all-day record (its view is already in its own zone), a
+    // record with no resolvable zone.
+    getDisplacedDaySpan(record) {
+        if (!record || typeof record !== 'object' || record.isAllDay === true || record._timezoneUnresolved) return null;
+        const startMs = SharedCore.toEpochMillis(record.startDate);
+        const endMs = SharedCore.toEpochMillis(record.endDate);
+        if (startMs === null || endMs === null || endMs <= startMs) return null;
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const QUARTER_MS = 15 * 60 * 1000;
+        // Midnight on some clock (every zone sits on a quarter hour), and
+        // whole days long less the closing second (a stored 23:59:00 counts,
+        // as in allDayDaysInZone).
+        if (startMs % QUARTER_MS !== 0) return null;
+        const span = endMs - startMs;
+        if ((span + 1000) % DAY_MS !== 0 && (span + 60 * 1000) % DAY_MS !== 0) return null;
+        const timezone = this.getEventZone(record);
+        if (!timezone || this.isAllDaySpan(record.startDate, record.endDate, timezone)) return null;
+        const intoDay = ((startMs % DAY_MS) + DAY_MS) % DAY_MS;
+        const offsetMs = intoDay <= DAY_MS / 2 ? -intoDay : DAY_MS - intoDay;
+        const dayOf = (ms) => new Date(ms + offsetMs).toISOString().slice(0, 10);
+        return { startMs, endMs, startDay: dayOf(startMs), endDay: dayOf(endMs) };
     }
 
     // Does the record's start carry a clock time of its own — anything but
@@ -30335,6 +30439,7 @@ Rules:
             '_savedRunSourceIndex',
             '_calendarLinkHistory',
             '_slotYield',
+            '_refusedFolds',
             '_slotTakeover',
             '_slotWins',
             'overrideUid',
@@ -33146,6 +33251,12 @@ Rules:
                 sourceEvent: Boolean(analysis.sourceEvent),
                 hasOverrideIdentity: Boolean(analysis.overrideIdentity)
             };
+            // Folds this analysis was refused (analyzeEventAction): kept on
+            // the event, so the card shows the saved record it was held
+            // away from and the removal builders leave that record alone.
+            if (Array.isArray(analysis.refusedFolds) && analysis.refusedFolds.length > 0) {
+                analyzedEvent._refusedFolds = analysis.refusedFolds.map((entry) => ({ ...entry }));
+            }
             analyzedEvent._action = analysis.action;
             
             // Handle merge action by creating complete final event object
@@ -33306,6 +33417,12 @@ Rules:
                 sourceEvent: Boolean(analysis.sourceEvent),
                 hasOverrideIdentity: Boolean(analysis.overrideIdentity)
             };
+            // Folds this analysis was refused (analyzeEventAction): kept on
+            // the event, so the card shows the saved record it was held
+            // away from and the removal builders leave that record alone.
+            if (Array.isArray(analysis.refusedFolds) && analysis.refusedFolds.length > 0) {
+                analyzedEvent._refusedFolds = analysis.refusedFolds.map((entry) => ({ ...entry }));
+            }
 
             // The occurrence-expanded family stamp (parse-time _seriesInfo)
             // survives the same wholesale replacement: createFinalEventObject
@@ -33882,6 +33999,14 @@ Rules:
             // serialization). Computed AFTER the final merged object exists so
             // the lines describe exactly what will be written.
             analyzedEvent._evidenceLines = this.buildEventEvidenceLines(analyzedEvent, { cityKey: analyzedEvent.city });
+            // PRESENT BOTH SIDES OF A REFUSED FOLD. First on the card, so the
+            // owner reads the saved record this reading was held away from
+            // before anything else about it.
+            if (Array.isArray(analyzedEvent._refusedFolds) && analyzedEvent._refusedFolds.length > 0) {
+                const refusedLines = analyzedEvent._refusedFolds.slice(0, 2).map((entry) => `⚠️ not folded into the saved "${entry.title || 'event'}" (${entry.startDate || '?'} → ${entry.endDate || '?'}) — matched by ${entry.rung}, but their ${entry.contradiction} contradict; ${analyzedEvent._action === 'merge' ? 'it folded into another saved event' : 'it stands beside that one'}`);
+                analyzedEvent._evidenceLines.unshift(...refusedLines);
+                console.log(`🛑↔️ FOLD REFUSED: "${analyzedEvent.title || 'Unknown'}" (${analyzedEvent._action}) was held away from ${analyzedEvent._refusedFolds.length} saved event(s) — ${analyzedEvent._refusedFolds.map((entry) => `"${entry.title}" (${entry.contradiction})`).join(', ')}; both sides are on the card and no removal is offered for the saved one(s) this run`);
+            }
             {
                 const placeLine = analyzedEvent._evidenceLines.find(line => line.startsWith('⚠️ address "') && line.includes(' is a place the curated "'));
                 if (placeLine) console.log(`📍 TOWN ≠ CURATED BAR: "${analyzedEvent.title || 'Unknown'}" — ${placeLine.replace(/^⚠️ /, '')}; flagged on the card, nothing changed`);
@@ -34501,7 +34626,63 @@ Rules:
     }
     
     // Analyze a single event against existing events
+    // A REFUSED FOLD IS A FACT OF THE RUN, NOT ONLY A LOG LINE. When a rung
+    // says "same event" about a saved record and the hard-fact gate refuses
+    // it, the fresh reading goes on down the ladder and usually leaves as
+    // NEW — a second copy beside the saved record it was held away from —
+    // while the saved record counts as "not seen this run". Run
+    // 20261230-220920: "EAGLE LA MR LEATHER 2027 CONTEST" was refused its
+    // own saved copy ("stated days contradict"), left as new, and the twin
+    // check then offered the saved copy for REMOVAL as the one "no listing
+    // matched". Every refusal of this analysis is therefore returned on
+    // the result (`refusedFolds`: the saved record, the rung, the
+    // contradiction), unless the reading folded into that very record by
+    // another rung after all. prepareEventsForCalendar stamps it on the
+    // event (`_refusedFolds`) and puts both sides on the card; the removal
+    // builders withhold any card for a saved record named in one.
     analyzeEventAction(event, existingEventsData, mergeMode = 'upsert') {
+        const outerSink = this._refusedFoldSink;
+        const refused = [];
+        this._refusedFoldSink = refused;
+        let result;
+        try {
+            result = this.analyzeEventActionRungs(event, existingEventsData, mergeMode);
+        } finally {
+            this._refusedFoldSink = outerSink;
+        }
+        if (refused.length > 0 && result && typeof result === 'object') {
+            const targetId = result.action === 'merge' && result.existingEvent ? String(result.existingEvent.identifier || '') : '';
+            const standing = refused.filter((entry) => entry.identifier !== targetId);
+            if (standing.length > 0) result.refusedFolds = standing;
+        }
+        return result;
+    }
+
+    // One refused fold of the analysis in progress (see analyzeEventAction).
+    // Outside an analysis — the batch dedup, the page-row matchers — there
+    // is no sink and nothing is recorded: those refuse a fold between two
+    // readings of this run, never against a saved record.
+    noteRefusedFold(existing, rung, contradiction) {
+        const sink = this._refusedFoldSink;
+        if (!Array.isArray(sink) || !existing || typeof existing !== 'object') return;
+        const identifier = String(existing.identifier || '').trim();
+        if (!identifier || sink.some((entry) => entry.identifier === identifier)) return;
+        const iso = (value) => {
+            const ms = SharedCore.toEpochMillis(value);
+            return ms === null ? null : new Date(ms).toISOString();
+        };
+        sink.push({
+            identifier,
+            uid: SharedCore.savedEventUid(identifier),
+            title: String(existing.title || existing.name || ''),
+            startDate: iso(existing.startDate),
+            endDate: iso(existing.endDate),
+            rung: String(rung || ''),
+            contradiction: String(contradiction || '')
+        });
+    }
+
+    analyzeEventActionRungs(event, existingEventsData, mergeMode = 'upsert') {
         const finalize = (result) => this.finalizeAnalysisResult(event, result);
         const hasIdentifier = Boolean(event && (event.identifier || event.id));
         const incomingOverrideUid = this.normalizeOverrideUid(event && event.overrideUid);
@@ -34640,6 +34821,7 @@ Rules:
             const keyContradiction = this.getIdentityContradiction(event, keyMatch.event);
             if (keyContradiction) {
                 console.log(`🛑 IDENTITY: "${event.title || 'event'}" would match "${keyMatch.event.title || keyMatch.event.name || 'event'}" by the stored key "${keyMatch.matchedKey}", but their ${keyContradiction} contradict — two events, not folded`);
+                this.noteRefusedFold(keyMatch.event, `the stored key "${keyMatch.matchedKey}"`, keyContradiction);
                 keyMatch = null;
             }
         }
@@ -34682,6 +34864,7 @@ Rules:
             const contradiction = this.getIdentityContradiction(event, existing);
             if (!contradiction) return false;
             console.log(`🛑 IDENTITY: "${event.title || 'event'}" would match "${existing.title || existing.name || 'event'}" by ${rung}, but their ${contradiction} contradict — two events, not folded`);
+            this.noteRefusedFold(existing, rung, contradiction);
             return true;
         };
         const exactMatch = existingEventsData.find(existing =>
@@ -35645,6 +35828,7 @@ Rules:
         const contradiction = this.getIdentityContradiction(newEvent, existingEvent, { ...options, softBarNames });
         if (!contradiction) return signal;
         console.log(`🛑 IDENTITY: "${newEvent.title || newEvent.name || 'event'}" would match "${existingEvent.title || existingEvent.name || 'event'}" by ${signal}, but their ${contradiction} contradict — two events, not folded`);
+        this.noteRefusedFold(existingEvent, signal, contradiction);
         return null;
     }
 
@@ -36874,6 +37058,33 @@ Rules:
             }
             return parts.localDay;
         };
+        // A day span on another clock (getDisplacedDaySpan) states days,
+        // not a night: its own-zone "start" is an artefact of the clock
+        // that wrote it. A reading that starts inside the span is on a day
+        // the span covers and contradicts nothing; one outside it does.
+        // Two such spans contradict when they share no instant. Only the
+        // days are settled here — place, event pages and destinations
+        // still veto, and a rung still has to say "same event" first.
+        const spanA = this.getDisplacedDaySpan(eventA);
+        const spanB = this.getDisplacedDaySpan(eventB);
+        if (spanA || spanB) {
+            if (spanA && spanB) return spanA.endMs < spanB.startMs || spanB.endMs < spanA.startMs;
+            const span = spanA || spanB;
+            const spanned = spanA ? eventA : eventB;
+            const other = spanA ? eventB : eventA;
+            const otherMs = SharedCore.toEpochMillis(other.startDate);
+            if (otherMs === null) return false;
+            const inside = otherMs >= span.startMs && otherMs <= span.endMs;
+            if (inside) {
+                if (!this._daySpanLogged) this._daySpanLogged = new Set();
+                const logKey = `${span.startMs}|${span.endMs}|${otherMs}|${spanned.title || spanned.name || ''}`;
+                if (!this._daySpanLogged.has(logKey)) {
+                    this._daySpanLogged.add(logKey);
+                    console.log(`🗓️ DAY SPAN: "${spanned.title || spanned.name || 'event'}" is saved as whole days on another clock (${new Date(span.startMs).toISOString()} → ${new Date(span.endMs).toISOString()}: ${span.startDay}${span.endDay !== span.startDay ? ` to ${span.endDay}` : ''}, no time stated) — "${other.title || other.name || 'event'}" starts inside it (${new Date(otherMs).toISOString()}); the days do not contradict`);
+                }
+            }
+            return !inside;
+        }
         const nightA = nightOf(eventA);
         const nightB = nightOf(eventB);
         return Boolean(nightA && nightB) && nightA !== nightB;
@@ -38119,6 +38330,7 @@ Rules:
         const contradiction = this.getIdentityContradiction(newEvent, existingEvent);
         if (contradiction) {
             console.log(`🛑 IDENTITY: "${newEvent.title || newEvent.name || 'event'}" would match "${existingEvent.title || existingEvent.name || 'event'}" by place+day+title-subset, but their ${contradiction} contradict — two events, not folded`);
+            this.noteRefusedFold(existingEvent, 'place+day+title-subset', contradiction);
             return null;
         }
         return 'place+day+title-subset';
@@ -38210,6 +38422,7 @@ Rules:
         const contradiction = this.getIdentityContradiction(newEvent, existingEvent, { ignoreStatedDays: true });
         if (contradiction) {
             console.log(`🛑 IDENTITY: "${newEvent.title || newEvent.name || 'event'}" (${inside.day}) lies inside the saved "${existingEvent.title || existingEvent.name || 'event'}" (${inside.startDay} to ${inside.endDay}) under the same name, but their ${contradiction} contradict — two events, not folded`);
+            this.noteRefusedFold(existingEvent, 'a saved multi-day event of the same name', contradiction);
             return null;
         }
         return `${inside.day} inside the saved ${inside.startDay} to ${inside.endDay}`;

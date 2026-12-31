@@ -21333,6 +21333,77 @@ test('date wording: the page check reads the month in the page\'s own language',
   assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "viernes 13 diciembre" but 2026-12-13, the date "2026-12-13" ends up as, is not that weekday/.test(line)));
 });
 
+test('date wording: the page check reads days that share one month word', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-08-01T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    // Before the month.
+    assert.equal(parser.hasDateEvidence(ctx('FESTIVAL SUGAR BEAR 2027 7 au 11 avril AVRIL 2027 MONTREAL'), '2027-04-07'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Bears Sitges Week 2026 Del 3 al 13 de SEPTIEMBRE'), '2026-09-03'), true);
+    assert.equal(parser.hasDateEvidence(ctx('MADBEAR 3–10 DICIEMBRE 2026 - packs & tickets'), '2026-12-03'), true);
+    assert.equal(parser.hasDateEvidence(ctx('open Wednesday 9 - Saturday 12 September from 01:00 until 06:00'), '2026-09-09'), true);
+    assert.equal(parser.hasDateEvidence(ctx('FRI 25 SAT 26 SUN 27 SEPT 2026'), '2026-09-26'), true, 'each day carries its weekday');
+    // After the month.
+    assert.equal(parser.hasDateEvidence(ctx('STUD STAGE FOLSOM STREET FAIR JULY 12TH & 13TH 6PM - 8PM'), '2027-07-13'), true);
+    assert.equal(parser.hasDateEvidence(ctx('took place from July 2 – 5, 2026, and we have the inside'), '2026-07-05'), true);
+    assert.equal(parser.hasDateEvidence(ctx('returns November 27th through the 30th'), '2026-11-30'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Anniversary Shows on Tuesday, Sept. 15, 22 & 29'), '2026-09-29'), true);
+    assert.equal(parser.hasDateEvidence(ctx('NOVEMBER WEDNESDAY 25 10 PM-3AM'), '2026-11-25'), true, 'the weekday stands between the month and its day');
+    // Only a printed day counts, and only a day.
+    assert.equal(parser.hasDateEvidence(ctx('8 – 12 avril 2027'), '2027-04-10'), false, 'a day between the ends is not printed');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, OCT 24, 9 – LATE'), '2026-10-09'), false, 'the numbers fall: one day and an hour');
+    assert.equal(parser.hasDateEvidence(ctx('happy hour in July 2 – 5pm'), '2026-07-05'), false, 'a clock');
+    assert.equal(parser.hasDateEvidence(ctx('March 3 – 12 Main Street'), '2027-03-12'), true, 'as loose as "march 12" already is');
+    assert.equal(parser.hasDateEvidence(ctx('NOVEMBER THURSDAY 25'), '2026-11-25'), false, '25 Nov 2026 is a Wednesday');
+    assert.equal(parser.hasDateEvidence(ctx('Thursday 12 – Sunday 14 June'), '2027-06-12'), false, '12 June is a Friday in 2026 and a Saturday in 2027');
+    assert.equal(parser.hasDateEvidence(ctx('July 2 – 5, 2025'), '2026-07-05'), false, 'the year printed after the range is another year');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2027-04-07" is on the page as "7 au 11 avril" \(day in a list or range sharing one month word\)/.test(line)), 'the rule logs when it fires');
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "november thursday 25" but 2026-11-25, the date "2026-11-25" ends up as, is not that weekday/.test(line)), 'the refusal logs too');
+  assert.deepEqual(parser.readDaysSharingMonthWord('8 - 12 avril', 7, 12).map(entry => entry.day), [8, 12]);
+  assert.deepEqual(parser.readDaysSharingMonthWord('saturday oct 24 10pm-3am', 9, 12), [], 'one day is no list');
+});
+
+test('date wording: the page check reads a numeric date only where the page settles its order', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-08-01T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    // The date settles itself: year first, or a day past 12.
+    assert.equal(parser.hasDateEvidence(ctx('BUENA EPISODE 20 2026.10.22 (THU) AT ZOUK TOKYO'), '2026-10-22'), true);
+    assert.equal(parser.hasDateEvidence(ctx('WOLFTONES PRESENTS WITCH PLEASE 10.24.26'), '2026-10-24'), true);
+    assert.equal(parser.hasDateEvidence(ctx('ALLEY BEARS UNTIL 12.13.2026.'), '2026-12-13'), true);
+    assert.equal(parser.hasDateEvidence(ctx('WITCH PLEASE 10.24.25'), '2026-10-24'), false, 'another year');
+    // Two small numbers: the page's other dates show the order, or nothing does.
+    assert.equal(parser.hasDateEvidence(ctx('WILD THING 10.11.26 9PM-4AM'), '2026-10-11'), false, 'nothing says the 10 is the month');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026 … Clausura 27/11/2026'), '2026-11-03'), true, '27/11 shows the page writes the day first');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026 … Clausura 11/27/2026 … 27/11/2026'), '2026-11-03'), false, 'the page writes both orders');
+    assert.equal(parser.hasDateEvidence(ctx('Carnaval 03/11/2026'), '2026-11-03'), false, 'one date settles nothing');
+    // No year: only beside its weekday, and only when the weekday fits.
+    assert.equal(parser.hasDateEvidence(ctx('NO COVER SATURDAY 9.12 BIG.GAY.DANCEMUSIC'), '2026-09-12'), true);
+    assert.equal(parser.hasDateEvidence(ctx('POOL PARTY EDITION SAT 14.11 SOLAR STAGE'), '2026-11-14'), true);
+    assert.equal(parser.hasDateEvidence(ctx('HEX-STRUKT 02.10 FRIDAY'), '2026-10-02'), true, 'the weekday may follow');
+    assert.equal(parser.hasDateEvidence(ctx('NO COVER FRIDAY 9.12'), '2026-09-12'), false, '12 Sept 2026 is a Saturday');
+    assert.equal(parser.hasDateEvidence(ctx('SLASH FICTION! 12.5 AKBAR'), '2026-12-05'), false, 'two numbers with no weekday');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 9.30PM'), '2028-09-30'), false, 'a clock');
+    // A numeric reading never speaks against a worded date.
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY 24th OCTOBER, DOORS FRIDAY 10.24'), '2026-10-24'), true);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-10-24" is on the page as "10\.24\.26" \(numeric date, month first\)/.test(line)), 'the rule logs when it fires');
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-11-03" is on the page as "03\/11\/2026" \(numeric date, day first\)/.test(line)));
+});
+
 test('date wording: a word names a weekday only when it can name one day', () => {
   const parser = new AiWebParser({ normalizeUrl: u => u });
   assert.equal(parser.weekdayNamedByWord('sunday'), 0);
@@ -27862,4 +27933,224 @@ test('a single-event page withholds the poster readings of cards that link other
     item('disco', 'shared~mv2.png', 'Disco')
   ])}</body></html>`, pageUrl);
   assert.equal(shared.size, 0);
+});
+
+// ── WHICH COPY OF ONE PICTURE IS KEPT ───────────────────────────────────
+// Shapes from the saved pages (2026-12-31): an image server lists one upload
+// bare and at seven widths; every copy carries the same words, so the text
+// fold has to choose one. It used to choose by the length of the address.
+test('poster copies: the picture itself is kept over its "?format=1000w" copy, whatever the page order', () => {
+  const asset = 'https://images.example-cdn.com/content/v1/5e20e2d6/1790714349033-ABCD/dragons+den.jpg';
+  const copies = ['100w', '300w', '500w', '750w', '1000w', '1500w', '2500w'].map(size => `${asset}?format=${size}`);
+  const reading = url => ({ url, text: 'DRAGONS DEN\nSATURDAY', imageClassification: 'event-flyer' });
+  for (const order of [[asset, ...copies], [...copies, asset], [...copies.slice().reverse(), asset]]) {
+    const parser = createParser();
+    const kept = parser.consolidateDuplicateOcrResults(order.map(reading));
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].url, asset, 'the address that asks for no size is the picture itself');
+  }
+});
+
+test('poster copies: with no bare address in the group, the largest stated width is kept, never the longest address', () => {
+  const parser = createParser();
+  const asset = 'https://images.example-cdn.com/content/v1/5e20e2d6/38603e5f/10-8-26+market.jpg';
+  const reading = url => ({ url, text: 'MARKET DAZE', imageClassification: 'event-flyer' });
+  // "100w" came first on the page and tied "500w" on length: it was kept.
+  const kept = parser.consolidateDuplicateOcrResults([`${asset}?format=100w`, `${asset}?format=500w`, `${asset}?format=300w`].map(reading));
+  assert.equal(kept[0].url, `${asset}?format=500w`);
+  assert.deepEqual(kept[0].imageShapeVariants.slice().sort(), [`${asset}?format=100w`, `${asset}?format=300w`].sort(), 'the copies set aside stay reachable');
+});
+
+test('poster copies: what was measured when the picture was read outranks what its address claims', () => {
+  const parser = createParser();
+  // A server asked for 2500w of a 1,134-pixel upload serves 1,134 pixels.
+  const overClaim = 'https://images.example-cdn.com/content/v1/6631a0e7/603fc322/poster.jpg?format=2500w';
+  const honest = 'https://images.example-cdn.com/content/v1/6631a0e7/fed0122d/poster.jpg?format=1500w';
+  parser.recordMeasuredImageDimensions(overClaim, { width: 1134, height: 1512 });
+  parser.recordMeasuredImageDimensions(honest, { width: 1500, height: 2000 });
+  const kept = parser.consolidateDuplicateOcrResults([overClaim, honest].map(url => ({ url, text: 'BEAR BRUNCH', imageClassification: 'event-flyer' })));
+  assert.equal(kept[0].url, honest);
+
+  // Two different pictures with one watermark: the 270-pixel thumbnail has
+  // the longer address and states nothing; the measurement decides.
+  const other = createParser();
+  const thumbnail = 'https://bar.example/wp-content/uploads/cache/2026/07/DSC_8097-scaled/97089605.webp';
+  const photo = 'https://bar.example/wp-content/uploads/2026/05/bar-2022.avif';
+  other.recordMeasuredImageDimensions(thumbnail, { width: 270, height: 230 });
+  other.recordMeasuredImageDimensions(photo, { width: 1522, height: 724 });
+  const gallery = other.consolidateDuplicateOcrResults([thumbnail, photo].map(url => ({ url, text: 'BAR EXAMPLE', imageClassification: 'photo' })));
+  assert.equal(gallery[0].url, photo);
+});
+
+test('poster copies: no size anywhere keeps the reading with the most text, then the one the page lists first', () => {
+  const parser = createParser();
+  const short = 'https://cdn.example.com/media/a-very-long-file-name-for-the-same-poster.jpg';
+  const long = 'https://cdn.example.com/media/p.jpg';
+  // One asset key (size params stripped) is what the URL fold groups on.
+  const kept = parser.deduplicateOcrResultsByUrl([
+    { url: `${short}?v=2`, text: 'FUR' },
+    { url: `${short}?v=2&scale=1`, text: 'FUR BALL\nSATURDAY 10PM' }
+  ]);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].text, 'FUR BALL\nSATURDAY 10PM');
+
+  const tie = parser.consolidateDuplicateOcrResults([long, short].map(url => ({ url, text: 'SAME WORDS', imageClassification: 'event-flyer' })));
+  assert.equal(tie[0].url, long, 'the longer address no longer wins a tie');
+});
+
+test('poster copies: readStatedImageSize reads the sizes addresses state and nothing else', () => {
+  const parser = createParser();
+  const side = url => Math.round(Math.sqrt(parser.readStatedImageSize(url)));
+  assert.equal(side('https://a.example/p.jpg?format=750w'), 750);
+  assert.equal(side('https://a.example/p.jpg?w=100'), 100);
+  assert.equal(side('https://a.example/p.jpg?width=640&quality=80'), 640);
+  assert.equal(parser.readStatedImageSize('https://i0.example/site/wp-content/uploads/p.webp?fit=1080%2C857&ssl=1'), 1080 * 857);
+  assert.equal(parser.readStatedImageSize('https://i0.example/site/wp-content/uploads/p.webp?resize=768%2C1008'), 768 * 1008);
+  assert.equal(parser.readStatedImageSize('https://static.example/media/158bbe~mv2.jpg/v1/fit/w_2500,h_1330,al_c/158bbe~mv2.jpg'), 2500 * 1330);
+  assert.equal(side('https://assets.example/cdn-cgi/image/format=auto,w=768,fit=crop/YBg/poster.png'), 768);
+  assert.equal(parser.readStatedImageSize('https://a.example/media/1920x1080/p.jpg'), 1920 * 1080);
+  assert.equal(parser.readStatedImageSize('https://a.example/wp-content/uploads/p-300x200.jpg'), 300 * 200);
+  assert.equal(side('https://a.example/wp-content/uploads/p-100w.jpg'), 100);
+  assert.equal(parser.readStatedImageSize('https://a.example/p-1024x768.jpg?w=300'), 300 * 300, 'the query asks for the copy; the path only names the upload');
+  // Not sizes: a cache hash under "h", a year in a path, a date in a name.
+  assert.equal(parser.readStatedImageSize('https://a.example/assets/img/slide-15.webp?h=60757f07c0e839982b3d573af8a7c63a'), 0);
+  assert.equal(parser.readStatedImageSize('https://a.example/wp-content/uploads/2026/07/DSC_7942-scaled.webp'), 0);
+  assert.equal(parser.readStatedImageSize('https://a.example/content/v1/5e20/BADSANTA_Info_1080x1080.jpg'), 0);
+  assert.equal(parser.readStatedImageSize(''), 0);
+});
+
+// ── THE LINE UNDER A CARD'S DATE IS THAT CARD'S ─────────────────────────
+// Run 2026-12-26: a bear week's schedule page prints the club under each
+// party's date. The flat text reader keeps one copy of a repeated line, so
+// the closing party's window read "Sunday, January 31 • 10 PM – 4 AM" and
+// then the description — no venue.
+test('flat text windows: a line the page prints under more than one card\'s date is read with each of them', () => {
+  const parser = createParser();
+  const party = (lead, title, date, venue, text) => `<div><div><p>${lead}</p><strong>${title}</strong><br><strong>${date}</strong><br>`
+    + `<strong>${venue}</strong><br>${text}<br>Leave it all on the dance floor.<br>Included with Tag<br><a href="https://week.example/tags/">Get Your Dog Tag</a></div></div>`;
+  const html = `<html><body><h1>Planned events</h1>${[
+    party('PEACE, LOVE AND DISCO BEARS!', 'BEAR WEEK 2027 — FLOWER POWER DISCO', 'Monday, January 25 • 10 PM – 4 AM', 'Harbour Lights Nightclub',
+      'We are turning back time for a night of glitter, flares and disco classics with the whole week on one dance floor.'),
+    party('PAINT THE NIGHT RED', 'BEAR WEEK 2027 — RED BALL', 'Tuesday, January 26 • 10 PM – 4 AM', 'The Rooftop',
+      'Step into a world of crimson lights and pulsating beats as the week turns up the heat for one of its hottest nights.'),
+    party('ONE LAST WORKOUT. NO REST DAYS.', 'BEAR WEEK 2027 — SWEAT: THE LOCKER ROOM', 'Sunday, January 31 • 10 PM – 4 AM', 'Harbour Lights Nightclub',
+      'You have survived eight days. Think you have one more workout in you? The official closing party of the week.')
+  ].join('\n')}</body></html>`;
+  let flat;
+  withCapturedLogs(() => { flat = parser.buildFlatTextMultiEventSegments(html, { recordStats: false }); });
+  const windowOf = (title) => flat.find(window => window.lines.some(line => line.includes(title)));
+  const closing = windowOf('SWEAT: THE LOCKER ROOM');
+  assert.ok(closing, `a window for the closing party: ${JSON.stringify(flat.map(w => w.lines))}`);
+  const dateAt = closing.lines.indexOf('Sunday, January 31 • 10 PM – 4 AM');
+  assert.equal(closing.lines[dateAt + 1], 'Harbour Lights Nightclub', `the club under the closing party's date: ${JSON.stringify(closing.lines)}`);
+  assert.deepEqual(closing.linesReturnedUnderDate, [{ line: 'Harbour Lights Nightclub', dateLine: 'Sunday, January 31 • 10 PM – 4 AM' }]);
+  assert.ok(closing.html.includes('Harbour Lights Nightclub'), 'the text the prompt is built from holds it');
+  // The first party keeps the one copy it always had; a party elsewhere is untouched.
+  assert.equal(windowOf('FLOWER POWER DISCO').lines.filter(line => line === 'Harbour Lights Nightclub').length, 1);
+  assert.ok(!windowOf('RED BALL').lines.includes('Harbour Lights Nightclub'));
+  assert.equal(windowOf('RED BALL').linesReturnedUnderDate, undefined);
+  // Said once, when the window is read.
+  const logs = captureLogs(() => parser.buildMultiEventSegmentHtmlData({ html, url: 'https://week.example/planned-events/' }, closing, 2, 3));
+  assert.equal(logs.filter(line => line.startsWith('🧷 OWN LINE: "Harbour Lights Nightclub"')).length, 1, logs.join('\n'));
+  // A repeated line that is not under a card's date stays read once.
+  assert.equal(flat.filter(window => window.lines.includes('Included with Tag')).length, 1);
+});
+
+test('flat text windows: which repeated lines count as printed under a card\'s date', () => {
+  const parser = createParser();
+  const lines = ['Disco', 'Monday, January 25 • 10 PM – 4 AM', 'Harbour Lights Nightclub', 'Text one.', 'Sweat', 'Sunday, January 31 • 10 PM – 4 AM', 'Text two.', 'Sep', 'Market', 'Buy tickets'];
+  const under = (repeats, body = lines, html = '') => parser.collectRepeatedLinesUnderCardDates(body, repeats, html);
+  assert.deepEqual([...under([{ after: 5, line: 'Harbour Lights Nightclub' }])], [['sunday, january 31 • 10 pm – 4 am', 'Harbour Lights Nightclub']]);
+  // Under a line that is not a date line.
+  assert.equal(under([{ after: 4, line: 'Harbour Lights Nightclub' }]).size, 0);
+  // A month tab is not a card's date.
+  assert.equal(under([{ after: 7, line: 'Harbour Lights Nightclub' }]).size, 0);
+  // The kept copy is not under a date line: a repeat, not a slot.
+  assert.equal(under([{ after: 5, line: 'Text one.' }]).size, 0);
+  // A ticket button, a second date, a clock.
+  const withButton = ['A', 'Friday, March 5 • 9 PM', 'Buy tickets', 'B', 'Saturday, March 6 • 9 PM', 'Text.'];
+  assert.equal(under([{ after: 4, line: 'Buy tickets' }], withButton).size, 0);
+  const withClock = ['A', 'Friday, March 5', 'Doors 9 PM', 'B', 'Saturday, March 6', 'Text.'];
+  assert.equal(under([{ after: 4, line: 'Doors 9 PM' }], withClock).size, 0);
+  // The label of a link on the page is a button every card carries.
+  assert.equal(under([{ after: 5, line: 'Harbour Lights Nightclub' }], lines, '<p><a href="/venue">Harbour  Lights <b>Nightclub</b></a></p>').size, 0);
+  // Only the first line under the date is asked.
+  assert.equal(under([{ after: 5, line: 'Something else' }, { after: 5, line: 'Harbour Lights Nightclub' }]).size, 0);
+
+  const map = under([{ after: 5, line: 'Harbour Lights Nightclub' }]);
+  const own = ['Sweat', 'Sunday, January 31 • 10 PM – 4 AM', 'Text two.'];
+  assert.deepEqual(parser.restoreLineUnderCardDate(own, map), ['Sweat', 'Sunday, January 31 • 10 PM – 4 AM', 'Harbour Lights Nightclub', 'Text two.']);
+  // A date that closes a window opens the next card.
+  const tail = ['Disco', 'Text one.', 'Sunday, January 31 • 10 PM – 4 AM'];
+  assert.equal(parser.restoreLineUnderCardDate(tail, map), tail);
+  // A window that already holds the line.
+  const held = ['Harbour Lights Nightclub', 'Sunday, January 31 • 10 PM – 4 AM', 'Text two.'];
+  assert.equal(parser.restoreLineUnderCardDate(held, map), held);
+});
+
+// ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S TEXT ─────────────────────────
+// Run 2026-12-26: a fetish night's page states no date and ends in the
+// venue's upcoming nights, each a card linking its own page. The night was
+// dated by the first card's "26 Dec 2026, 23:00" — another party's.
+test('single-event page: the text of cards that link other pages of the site stays out of the prompt', () => {
+  const parser = createParser();
+  const pageUrl = 'https://venue.example/event-details-2/deviant';
+  const item = (slug, title, when, blurb) => `<li class="FwdPeD"><div><img src="https://static.cdn.example/media/${slug}~mv2.png" alt=""></div>`
+    + `<div>${when.split(',')[0]}</div><div><a href="https://venue.example/event-details/${slug}">${title} / The Venue Bar</a></div>`
+    + `<div>${when}</div><div>The Venue Bar, 15 Bloom St</div><div>${blurb}</div></li>`;
+  const page = (items, title = 'DEVIANT') => `<html><head><title>${title} | The Venue</title><meta property="og:title" content="${title}"></head><body>`
+    + `<h1>${title}</h1><img src="https://static.cdn.example/media/hero_own~mv2.png"><h2>ABOUT THE EVENT</h2>`
+    + '<p>A dark night made just for the rubber and leather lovers in the scene.</p><h2>DRESSCODE</h2><p>Rubber and Leather Only</p>'
+    + `<h2>UPCOMING EVENTS</h2><ul>${items.join('')}</ul><p>We Are Deviants, Are You?</p></body></html>`;
+  const neighbours = [
+    item('boxing-day-2026', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00', 'Keep the festive celebrations swinging this Boxing Day.'),
+    item('new-years-eve', 'New Years Eve', '31 Dec 2026, 21:30 – 01 Jan 2027, 06:30', 'The biggest New Years Eve party returns.'),
+    item('locker-room', 'Locker Room', '09 Jan 2027, 23:00 – 10 Jan 2027, 05:00', 'Sweat it out. Strip down.')
+  ];
+  const html = page(neighbours);
+  let pruned;
+  const logs = captureLogs(() => { pruned = parser.withholdOtherPageCardText({ html, url: pageUrl, fetchedAt: 'x' }); });
+  const text = parser.extractBodyParts(pruned.html).join('\n');
+  assert.ok(!/26 Dec 2026|BOXING DAY|New Years Eve|Locker Room|09 Jan/.test(text), `no neighbour's words: ${text}`);
+  for (const own of ['DEVIANT', 'ABOUT THE EVENT', 'A dark night made just for the rubber and leather lovers in the scene.', 'UPCOMING EVENTS', 'We Are Deviants, Are You?']) {
+    assert.ok(text.includes(own), `the page's own line stays: ${own}`);
+  }
+  assert.ok(pruned.html.includes('hero_own~mv2.png') && pruned.html.includes('og:title'), 'head and hero untouched');
+  assert.equal(pruned.fetchedAt, 'x');
+  assert.equal(pruned.url, pageUrl);
+  assert.equal(logs.filter(line => line.startsWith("🧾🔗 OTHER PAGE'S CARD: the text of 3 card(s)")).length, 1, logs.join('\n'));
+  assert.ok(logs[0].includes('https://venue.example/event-details/boxing-day-2026'));
+
+  const same = (variant, why, extra = {}) => {
+    const data = { html: variant, url: pageUrl, ...extra };
+    let result;
+    const said = captureLogs(() => { result = parser.withholdOtherPageCardText(data); });
+    assert.equal(result, data, why);
+    assert.equal(said.length, 0, why);
+  };
+  // The whole-page fallback of a listing: there the cards are the events.
+  same(html, 'whole-page fallback', { _wholePageFallback: true });
+  // One card is not a row of cards.
+  same(page(neighbours.slice(0, 1)), 'a single card');
+  // The page's own nights: the cards lead under this page.
+  same(page([
+    `<li class="FwdPeD"><img src="https://static.cdn.example/media/a~mv2.png"><a href="${pageUrl}/2026-12-26">26 Dec 2026, 23:00</a></li>`,
+    `<li class="FwdPeD"><img src="https://static.cdn.example/media/b~mv2.png"><a href="${pageUrl}/2027-01-30">30 Jan 2027, 23:00</a></li>`
+  ]), "the page's own nights");
+
+  // A card that names this page's event is the page's own and stays,
+  // words and all; its neighbours still go.
+  const own = item('deviant-2027-02-06', 'Deviant', '06 Feb 2027, 23:00 – 07 Feb 2027, 05:00', 'Rubber and leather only.');
+  let mixed;
+  const mixedLogs = captureLogs(() => { mixed = parser.withholdOtherPageCardText({ html: page([neighbours[0], own, neighbours[2]]), url: pageUrl }); });
+  const mixedText = parser.extractBodyParts(mixed.html).join('\n');
+  assert.ok(mixedText.includes('06 Feb 2027, 23:00 – 07 Feb 2027, 05:00') && mixedText.includes('Deviant / The Venue Bar'), mixedText);
+  assert.ok(!/26 Dec 2026|09 Jan 2027/.test(mixedText), mixedText);
+  assert.ok(mixedLogs[0].includes('the text of 2 card(s)'), mixedLogs.join('\n'));
+  // A festival page listing its own parties by name keeps every row.
+  const festival = (slug, title, when) => item(slug, `Bear Week 2027: ${title}`, when, 'Included with the pass.');
+  same(page([
+    festival('bw-pool', 'Pool Party', '24 Jan 2027, 12:00 – 18:00'),
+    festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
+  ], 'Bear Week 2027'), "a festival's own programme rows");
 });

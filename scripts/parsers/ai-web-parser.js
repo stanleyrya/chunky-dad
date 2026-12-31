@@ -2202,8 +2202,9 @@ class AiWebParser {
         this.logPageSiteRoleOnce(htmlData);
         // Another page's card on this page is not this page's poster.
         const ownOcrResults = this.withholdOtherPageCardReadings(htmlData, ocrResults);
+        // Nor is its text this page's text.
         const segmentHtmlData = {
-            ...htmlData,
+            ...this.withholdOtherPageCardText(htmlData),
             ocrResults: ownOcrResults
         };
         // For single-page events, combine OCR flags with any existing structured data flags
@@ -2256,7 +2257,45 @@ class AiWebParser {
     collectOtherPageCardImages(html, sourceUrl = '') {
         const found = new Map();
         const source = String(html || '');
+        const cards = this.collectOtherPageCards(source, sourceUrl);
+        if (cards.length === 0) return found;
+        const linksByImage = new Map();
+        for (const card of cards) {
+            for (const key of card.imageKeys) {
+                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
+                linksByImage.get(key).set(card.linkKey, card.link);
+            }
+        }
+        const shownOutside = new Set();
+        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
+            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
+            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
+            const key = this.getDestinationImageKey(record.url);
+            if (key) shownOutside.add(key);
+        }
+        for (const [key, links] of linksByImage.entries()) {
+            if (links.size !== 1 || shownOutside.has(key)) continue;
+            found.set(key, [...links.values()][0]);
+        }
+        return found;
+    }
+
+    // The cards themselves (see collectOtherPageCardImages for what a card
+    // is): [{ start, end, signature, linkKey, link, imageKeys }], in page
+    // order. Memoized for the page being read.
+    collectOtherPageCards(html, sourceUrl = '') {
+        const found = [];
+        const source = String(html || '');
         if (!source || !sourceUrl) return found;
+        const noted = this._otherPageCards;
+        if (noted && noted.html === source && noted.sourceUrl === sourceUrl) return noted.cards;
+        const cards = this.computeOtherPageCards(source, sourceUrl);
+        this._otherPageCards = { html: source, sourceUrl, cards };
+        return cards;
+    }
+
+    computeOtherPageCards(source, sourceUrl) {
+        const found = [];
         const pageKey = this.getUrlDedupeKey(sourceUrl);
         const pageDomain = this.getRegistrableDomainFromUrl(sourceUrl);
         if (!pageKey || !pageDomain) return found;
@@ -2307,29 +2346,10 @@ class AiWebParser {
             if (!groups.has(card.signature)) groups.set(card.signature, []);
             groups.get(card.signature).push(card);
         }
-        const cards = [...groups.values()]
+        return [...groups.values()]
             .filter(group => new Set(group.map(card => card.linkKey)).size >= 2)
-            .flat();
-        if (cards.length === 0) return found;
-        const linksByImage = new Map();
-        for (const card of cards) {
-            for (const key of card.imageKeys) {
-                if (!linksByImage.has(key)) linksByImage.set(key, new Map());
-                linksByImage.get(key).set(card.linkKey, card.link);
-            }
-        }
-        const shownOutside = new Set();
-        for (const record of this.extractOrderedImageRecordsFromHtml(source, sourceUrl)) {
-            if (!record || !Number.isFinite(record.start) || record.start < 0) continue;
-            if (cards.some(card => record.start >= card.start && record.start < card.end)) continue;
-            const key = this.getDestinationImageKey(record.url);
-            if (key) shownOutside.add(key);
-        }
-        for (const [key, links] of linksByImage.entries()) {
-            if (links.size !== 1 || shownOutside.has(key)) continue;
-            found.set(key, [...links.values()][0]);
-        }
-        return found;
+            .flat()
+            .sort((a, b) => a.start - b.start);
     }
 
     // The poster readings a single-event page may hand its prompt: all of
@@ -2364,6 +2384,50 @@ class AiWebParser {
     // 20260910-215043): the page links its Ticketmaster listing, our fetch of
     // Ticketmaster is bot-walled, the model cited nothing, and the homepage
     // was parked as the ticket link. The link is for humans; the wall is ours.
+    // ── ANOTHER PAGE'S CARD IS NOT THIS PAGE'S TEXT ──────────────────────
+    // The same cards (collectOtherPageCards), read for their words. Run
+    // 2026-12-26: a fetish night's page states no date of its own and ends
+    // in the venue's eight upcoming nights, each a card linking its own
+    // page; the night was dated by the first of them ("26 Dec 2026,
+    // 23:00", another party's). Each of those pages is read in its own
+    // right, so nothing is lost by not reading its card here.
+    //
+    // A card that names what THIS page is about (the page's title or main
+    // heading, whole, inside one of the card's lines) is the page's own —
+    // a brand page showing its next night among the venue's, a festival
+    // page listing its own parties by name — and stays, words and all.
+    // The cards are cut from the copy of the page the single-event prompt
+    // and its evidence gate read; the page itself is not changed. Fails
+    // open: no such cards, nothing cut.
+    withholdOtherPageCardText(htmlData) {
+        if (!htmlData || htmlData._wholePageFallback === true) return htmlData;
+        const sourceUrl = typeof htmlData.url === 'string' ? htmlData.url : '';
+        const html = typeof htmlData.html === 'string' ? htmlData.html : '';
+        const cards = this.collectOtherPageCards(html, sourceUrl);
+        if (cards.length === 0) return htmlData;
+        const fold = (value) => ` ${this.foldDiacritics(String(value || '')).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+        const subjects = [...this.collectPageSubjectKeys(html)].map(fold).filter(subject => subject.trim().length >= 3);
+        const withheld = [];
+        for (const card of cards) {
+            const lines = this.extractBodyParts(html.slice(card.start, card.end));
+            if (lines.length === 0) continue;
+            const folded = lines.map(fold);
+            if (subjects.some(subject => folded.some(line => line.includes(subject)))) continue;
+            if (withheld.length > 0 && card.start < withheld[withheld.length - 1].end) continue;
+            withheld.push({ start: card.start, end: card.end, link: card.link, firstLine: lines[0] });
+        }
+        if (withheld.length === 0) return htmlData;
+        let pruned = '';
+        let cursor = 0;
+        for (const card of withheld) {
+            pruned += `${html.slice(cursor, card.start)} `;
+            cursor = card.end;
+        }
+        pruned += html.slice(cursor);
+        console.log(`🧾🔗 OTHER PAGE'S CARD: the text of ${withheld.length} card(s) withheld from the prompt of ${sourceUrl} — each links another page of the site and does not name this page's event (${withheld.slice(0, 3).map(card => `"${this.trimToMaxLength(card.firstLine, 60)}" → ${card.link}`).join('; ')}${withheld.length > 3 ? '; …' : ''})`);
+        return { ...htmlData, html: pruned };
+    }
+
     adoptPageTicketLink(event, htmlData) {
         if (!event || typeof event !== 'object') return;
         // A bare domain root ("https://bearracuda.com") is a site, not a
@@ -5957,6 +6021,9 @@ class AiWebParser {
     buildMultiEventSegmentHtmlData(htmlData, segment, index, totalSegments, ocrResults = [], pageDateContext = null) {
         const sourceUrl = htmlData && typeof htmlData.url === 'string' ? htmlData.url : '';
         const segmentHtml = segment && typeof segment.html === 'string' ? segment.html : '';
+        for (const returned of (segment && Array.isArray(segment.linesReturnedUnderDate) ? segment.linesReturnedUnderDate : [])) {
+            console.log(`🧷 OWN LINE: "${returned.line}" is read with "${returned.dateLine}" — the page prints it under more than one card's date, and the text reader had kept only the first copy`);
+        }
         // THIS page's chrome, again: the windows are built one at a time with
         // a whole extraction pass between them, and the link/title rules
         // below are scoped to the noted page (memoized — re-noting the same
@@ -6968,9 +7035,11 @@ class AiWebParser {
     // use) is not overwritten.
     buildFlatTextMultiEventSegments(html, options = {}) {
         const recordStats = !(options && options.recordStats === false);
-        const scannedParts = this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit)
+        const repeatedLines = [];
+        const scannedParts = this.extractBodyParts(html, this.extractionLimits.multiEventScanLineLimit, { repeatedLines })
             .map(line => this.normalizeWhitespace(line))
             .filter(Boolean);
+        const linesUnderCardDates = this.collectRepeatedLinesUnderCardDates(scannedParts, repeatedLines, html);
         let bodyParts = this.trimLeadingMultiEventNoise(scannedParts);
         if (bodyParts.length === 0) return [];
         const headingKeys = this.collectHeadingLineKeys(html);
@@ -7130,9 +7199,10 @@ class AiWebParser {
                 console.log(`🤖 AI Web: Segment cap reached (${segmentBudget}) — later content on this page was not segmented and will not produce events`);
                 break;
             }
-            const normalizedLines = Array.isArray(lines)
+            const pageLines = Array.isArray(lines)
                 ? (nextSectionDayHeadings.has(lines) ? lines.slice(0, -1) : lines).map(line => this.normalizeWhitespace(line)).filter(Boolean)
                 : [];
+            const normalizedLines = this.restoreLineUnderCardDate(pageLines, linesUnderCardDates);
             // Compact-only segments (every line is a self-contained dated event) require
             // only 1 line; regular segments require minSegmentLines.
             const isCompactOnly = normalizedLines.length > 0 &&
@@ -7148,10 +7218,25 @@ class AiWebParser {
             const dedupeKey = segmentText.toLowerCase();
             if (seen.has(dedupeKey)) continue;
             seen.add(dedupeKey);
+            // The window's markup is found by its lines in page order, each
+            // read once; a line given back is not one of those.
+            // (When the markup cannot be found the lines stand in for it,
+            // the returned one among them.)
+            const locatorLines = normalizedLines === pageLines
+                ? trimmedLines
+                : this.trimSegmentLinesToChars(pageLines, this.extractionLimits.multiEventMaxSegmentChars);
+            const locatedHtml = this.extractRawHtmlForMultiEventSegment(html, locatorLines);
             const segment = {
                 lines: trimmedLines,
-                html: this.extractRawHtmlForMultiEventSegment(html, trimmedLines)
+                html: locatorLines !== trimmedLines && locatedHtml === locatorLines.join('\n') ? trimmedLines.join('\n') : locatedHtml
             };
+            // Said when the window is read (the audit builds windows it
+            // then discards): buildMultiEventSegmentHtmlData.
+            if (normalizedLines !== pageLines) {
+                segment.linesReturnedUnderDate = trimmedLines
+                    .map((line, index) => ({ line, dateLine: trimmedLines[index - 1] }))
+                    .filter(entry => entry.dateLine && linesUnderCardDates.get(entry.dateLine.toLowerCase()) === entry.line && !pageLines.includes(entry.line));
+            }
             if (headingTitledWindows.has(lines)) segment.titledByHeading = true;
             uniqueSegments.push(segment);
         }
@@ -7161,6 +7246,92 @@ class AiWebParser {
     // The text of every heading element (h1–h6) of the page, folded the
     // way the body lines are — so "is this line a heading?" can be asked
     // of a line the text splitter holds.
+    // ── THE LINE UNDER A CARD'S DATE IS THAT CARD'S ──────────────────────
+    // The flat text reader works on the page's lines with every repeat
+    // left out, so that a footer or a button printed on every card is read
+    // once. A bear week whose parties share one club prints the club under
+    // each party's date: the first party kept the line and the closing
+    // party's window went to the model with no venue at all ("Sunday,
+    // January 31 • 10 PM – 4 AM" and then the description), run 2026-12-26.
+    //
+    // The page says where the line belongs, twice over:
+    //   • it was printed directly under a date line that names nothing
+    //     else (a day of a month, with or without a clock; a month tab
+    //     "Sep" is not one) — the dropped copy;
+    //   • the copy that was kept sits directly under such a date line too:
+    //     on this page, that is the slot under a card's date.
+    // The line itself states no date and no clock, is title-short, and is
+    // not the label of a link anywhere on the page ("details", "Buy
+    // tickets", a category tab: a button every card carries is read once,
+    // as before). Only the first line under the date is asked.
+    // Returns Map(date line, lower-cased → the line printed under it).
+    collectRepeatedLinesUnderCardDates(bodyLines, repeatedLines, html = '') {
+        const found = new Map();
+        const lines = Array.isArray(bodyLines) ? bodyLines : [];
+        if (!Array.isArray(repeatedLines) || repeatedLines.length === 0 || lines.length < 2) return found;
+        const isBareDateLine = (value) => this.hasMultiEventDateSignal(value)
+            && !this.lineNamesSomethingBesideItsDate(value)
+            && this.statedDayKeys(value).length > 0;
+        const indexByKey = new Map();
+        lines.forEach((line, index) => {
+            const key = String(line || '').toLowerCase();
+            if (!indexByKey.has(key)) indexByKey.set(key, index);
+        });
+        let linkLabels = null;
+        const isLinkLabel = (line) => {
+            if (linkLabels === null) {
+                linkLabels = new Set();
+                const anchorPattern = /<(a|button)\b[^>]*>([\s\S]{0,600}?)<\/\1\s*>/gi;
+                let anchor;
+                while ((anchor = anchorPattern.exec(String(html || ''))) !== null) {
+                    const label = this.normalizeWhitespace(this.decodeBasicEntities(anchor[2].replace(/<[^>]+>/g, ' '))).toLowerCase();
+                    if (label) linkLabels.add(label);
+                }
+            }
+            return linkLabels.has(line.toLowerCase());
+        };
+        const asked = new Set();
+        for (const entry of repeatedLines) {
+            if (!entry || asked.has(entry.after)) continue;
+            asked.add(entry.after);
+            const dateLine = lines[entry.after];
+            const line = this.normalizeWhitespace(entry.line);
+            if (!dateLine || !line || !isBareDateLine(dateLine)) continue;
+            if (line.length > this.extractionLimits.multiEventTitleMaxChars || !/\p{L}{2,}/u.test(line)) continue;
+            if (this.hasMultiEventDateSignal(line) || this.statesListingClockTime(line) || this.isMultiEventCallToActionLine(line)) continue;
+            const keptAt = indexByKey.get(line.toLowerCase());
+            if (!Number.isInteger(keptAt) || keptAt < 1 || !isBareDateLine(lines[keptAt - 1])) continue;
+            if (isLinkLabel(line)) continue;
+            found.set(dateLine.toLowerCase(), line);
+        }
+        return found;
+    }
+
+    // Gives a window the line the page printed under its date (see
+    // collectRepeatedLinesUnderCardDates). Returns the SAME array when
+    // nothing is given back.
+    restoreLineUnderCardDate(windowLines, linesUnderCardDates) {
+        const lines = Array.isArray(windowLines) ? windowLines : [];
+        if (!(linesUnderCardDates instanceof Map) || linesUnderCardDates.size === 0 || lines.length === 0) return windowLines;
+        let restored = null;
+        lines.forEach((line, index) => {
+            const own = linesUnderCardDates.get(String(line || '').toLowerCase());
+            // A date that closes a window opens the next card: what the
+            // page prints under it is not this window's.
+            if (!own || index === lines.length - 1) return;
+            const lowered = own.toLowerCase();
+            if (lines.some(entry => String(entry || '').toLowerCase() === lowered)) return;
+            if (!restored) restored = [];
+            restored.push({ index, own, dateLine: line });
+        });
+        if (!restored) return windowLines;
+        const result = lines.slice();
+        for (const entry of restored.reverse()) {
+            result.splice(entry.index + 1, 0, entry.own);
+        }
+        return result;
+    }
+
     collectHeadingLineKeys(html) {
         const keys = new Set();
         const source = String(html || '');
@@ -22732,18 +22903,172 @@ class AiWebParser {
         return url.length;
     }
 
-    // Order OCR results inside ONE dedup/consolidation group so index 0 is
-    // the best representative. A "-WxH" resized filename variant never
-    // outranks a base rendition: the URL size score reads "300x300" as a
-    // large ADVERTISED size while the full-size base (which advertises
-    // nothing) scores only the URL-length noise floor — sorted on score
-    // alone, the thumbnail would be crowned "largest". Within the same
-    // rendition kind the existing size-score order is unchanged.
+    // ── WHICH COPY OF ONE PICTURE IS KEPT ────────────────────────────────
+    // A fold keeps one of several finished readings. "Largest" used to be a
+    // score that fell back to the LENGTH OF THE URL whenever it recognised no
+    // size in it — and it recognised no srcset descriptor ("?format=100w"),
+    // no "fit=1080,857" and no "w_296,h_370" segment, while it did read
+    // "?h=60757f07…" (a cache hash) as 60,757 pixels. So "…/flyer.jpg?
+    // format=1000w" beat "…/flyer.jpg", the picture itself, for being twelve
+    // characters longer, and a 270-pixel gallery thumbnail beat a 1,522-pixel
+    // one for a longer file name. Of 368 folded groups in the saved pages
+    // (2026-12-31), 178 kept a copy that measured smaller than another in
+    // its group, 22 of them 300 pixels or less.
+    // The order now, each rung only when the one before does not decide:
+    //   1. both were measured when they were read: the larger
+    //   2. one asset, and only one of the two addresses states a size: the
+    //      one that states none is the picture itself, the other its copy
+    //   3. both addresses state a size: the larger
+    //   4. the reading with more text
+    //   5. the one the page lists first
+    // No host and no site is named; the address's own shape is the rule.
+
+    // Pixel area an image address states for the copy it serves, 0 when it
+    // states none. Query values win over path shapes (the query asks for the
+    // rendition; the path may only name the upload). One dimension alone is
+    // squared, so copies of one picture still order by it.
+    readStatedImageSize(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        if (!text) return 0;
+        const hashIndex = text.indexOf('#');
+        const withoutHash = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+        const queryIndex = withoutHash.indexOf('?');
+        const query = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : '';
+        const base = queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash;
+        const area = (width, height) => {
+            const w = Number(width) || 0;
+            const h = Number(height) || 0;
+            if (w > 0 && h > 0) return w * h;
+            const one = w || h;
+            return one > 0 ? one * one : 0;
+        };
+        const decode = (value) => {
+            try { return decodeURIComponent(String(value).replace(/\+/g, ' ')); } catch (_) { return String(value); }
+        };
+
+        let width = 0;
+        let height = 0;
+        for (const pair of query.split('&')) {
+            if (!pair) continue;
+            const separatorIndex = pair.indexOf('=');
+            if (separatorIndex < 0) continue;
+            const key = decode(pair.slice(0, separatorIndex)).trim().toLowerCase();
+            const value = decode(pair.slice(separatorIndex + 1)).trim();
+            // "fit=1080,857", "resize=300,200": both sides at once.
+            const both = /^(?:fit|resize)$/.test(key) ? /^(\d{2,5})\s*,\s*(\d{2,5})$/.exec(value) : null;
+            if (both) { width = Number(both[1]); height = Number(both[2]); continue; }
+            // A srcset descriptor as the value, under any key: "format=750w".
+            const descriptor = /^(\d{2,5})([wh])$/i.exec(value);
+            if (descriptor) {
+                if (descriptor[2].toLowerCase() === 'w') width = Number(descriptor[1]);
+                else height = Number(descriptor[1]);
+                continue;
+            }
+            // Digits only: "?h=60757f07c0e8…" is a hash, not a height.
+            if (!/^\d{1,5}$/.test(value)) continue;
+            if (/^(?:w|width|wpx)$/.test(key)) width = Number(value);
+            else if (/^(?:h|height|hpx)$/.test(key)) height = Number(value);
+        }
+        if (width || height) return area(width, height);
+
+        const pathStart = base.search(/[^:/]\//);
+        const segments = (pathStart >= 0 ? base.slice(pathStart + 1) : '').split('/').filter(Boolean);
+        // A transform segment of comma-joined tokens ("w_296,h_370,al_c",
+        // "width=300,fit=cover"); the last one in the path is the copy served.
+        for (let index = segments.length - 1; index >= 0; index--) {
+            let segmentWidth = 0;
+            let segmentHeight = 0;
+            for (const token of segments[index].split(',')) {
+                const match = /^(w|h|width|height)[_=](\d{1,5})$/i.exec(token);
+                if (!match) continue;
+                if (match[1].toLowerCase().charAt(0) === 'w') segmentWidth = Number(match[2]);
+                else segmentHeight = Number(match[2]);
+            }
+            if (segmentWidth || segmentHeight) return area(segmentWidth, segmentHeight);
+        }
+        // A whole segment that is a size: "/1920x1080/", "/fit=300x200/".
+        for (let index = segments.length - 1; index >= 0; index--) {
+            const match = /^(?:[a-z-]+=)?(\d{2,5})x(\d{2,5})$/i.exec(segments[index]);
+            if (match) return area(match[1], match[2]);
+        }
+        // The file name's own tail: "flyer-300x200.jpg", "flyer-100w.jpg".
+        const suffix = base.match(this.resizedImageFilenameSuffixPattern);
+        if (suffix) return area(suffix[1], suffix[2]);
+        const widthSuffix = /-(\d{2,5})w\.[a-z0-9]{2,5}$/i.exec(base);
+        if (widthSuffix) return area(widthSuffix[1], 0);
+        return 0;
+    }
+
+    // The asset an image address names, with every size request taken off:
+    // two addresses with one key are copies of one picture.
+    getOcrCopyAssetKey(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        if (!text) return '';
+        const rendition = this.readWidthDescriptorRendition(text);
+        return this.stripSizeParams(rendition ? rendition.original : text) || '';
+    }
+
+    // { order, reason }: order < 0 when `a` is the copy to keep, > 0 when `b`
+    // is, 0 when nothing tells them apart (the caller keeps page order).
+    compareOcrCopies(a, b) {
+        const urlA = a && typeof a.url === 'string' ? a.url : '';
+        const urlB = b && typeof b.url === 'string' ? b.url : '';
+        // Measured first: it is what the reader was actually given. An image
+        // server asked for "2500w" of a 1,134-pixel upload serves 1,134.
+        const measuredArea = (url) => {
+            const measured = this.getMeasuredImageDimensions(url);
+            return measured ? measured.width * measured.height : 0;
+        };
+        const measuredA = measuredArea(urlA);
+        const measuredB = measuredArea(urlB);
+        if (measuredA && measuredB && measuredA !== measuredB) {
+            return { order: measuredB - measuredA, reason: 'it measured the largest when it was read' };
+        }
+        const statedA = this.readStatedImageSize(urlA);
+        const statedB = this.readStatedImageSize(urlB);
+        if (Boolean(statedA) !== Boolean(statedB)) {
+            const assetA = this.getOcrCopyAssetKey(urlA);
+            if (assetA && assetA === this.getOcrCopyAssetKey(urlB)) {
+                return { order: statedA ? 1 : -1, reason: 'its address asks for no size, so it is the picture itself and the others are its resized copies' };
+            }
+        }
+        if (statedA && statedB && statedA !== statedB) {
+            return { order: statedB - statedA, reason: 'its address states the largest size' };
+        }
+        const textA = a && typeof a.text === 'string' ? a.text.trim().length : 0;
+        const textB = b && typeof b.text === 'string' ? b.text.trim().length : 0;
+        if (textA !== textB) {
+            return { order: textB - textA, reason: 'no size sets the copies apart and its reading has the most text' };
+        }
+        return { order: 0, reason: '' };
+    }
+
     compareOcrResultsForRepresentative(a, b) {
-        const aResized = this.getResizedImageOriginalUrl(a && a.url) ? 1 : 0;
-        const bResized = this.getResizedImageOriginalUrl(b && b.url) ? 1 : 0;
-        if (aResized !== bResized) return aResized - bResized;
-        return this.getImageSizeFromUrl(b && b.url) - this.getImageSizeFromUrl(a && a.url);
+        return this.compareOcrCopies(a, b).order;
+    }
+
+    // Puts the copy to keep at index 0 of `group` (in place) and says why.
+    // The winner is found by one pass in page order, so a tie keeps the copy
+    // the page lists first and no sort order can crown a different one.
+    orderOcrCopiesForRepresentative(group) {
+        if (!Array.isArray(group) || group.length <= 1) return group;
+        let winner = group[0];
+        let reason = '';
+        for (let index = 1; index < group.length; index++) {
+            const verdict = this.compareOcrCopies(winner, group[index]);
+            if (verdict.order > 0) {
+                winner = group[index];
+                reason = verdict.reason;
+            } else if (verdict.order < 0 && !reason) {
+                reason = verdict.reason;
+            }
+        }
+        const rest = group.filter(member => member !== winner);
+        rest.sort((a, b) => this.compareOcrCopies(a, b).order);
+        group.length = 0;
+        group.push(winner, ...rest);
+        console.log(`🖼️📏 LARGEST COPY: kept ${winner && winner.url} of ${group.length} — ${reason || 'nothing sets the copies apart, so the one the page lists first stays'}`);
+        return group;
     }
 
     /**
@@ -22856,7 +23181,7 @@ class AiWebParser {
                 deduped.push(group[0]);
             } else {
                 // Sort by size score (descending) and pick the largest
-                group.sort((a, b) => this.compareOcrResultsForRepresentative(a, b));
+                this.orderOcrCopiesForRepresentative(group);
                 // A Wix asset served as a portrait `fill` AND a landscape `fill`
                 // strips to ONE key here, so the group can hold two different
                 // SHAPES, not just two sizes. Keep the losers reachable for the
@@ -22985,7 +23310,7 @@ class AiWebParser {
                 consolidated.push(group[0]);
             } else {
                 // Sort by size score (descending) and pick the largest
-                group.sort((a, b) => this.compareOcrResultsForRepresentative(a, b));
+                this.orderOcrCopiesForRepresentative(group);
                 // Identical OCR text means identical ARTWORK — which is exactly
                 // how a portrait flyer and its landscape banner twin look to
                 // this grouping. The twin survives on the winner instead of
@@ -28005,32 +28330,69 @@ TEXT:
         const yearAfter = /^\.?,?\s*(?:de\s+|del\s+)?((?:19|20)\d{2})(?![0-9])/;
         let contradicted = null;
         let found = null;
+        // One printed wording, judged: `start`/`end` bound it in the text.
+        // The weekday is the word right before it and the year the one
+        // right after, unless the reader that found it names its own
+        // (`weekdayWord`, `statedYear`: a day inside a list has its own
+        // weekday or none, a numeric date carries its year inside).
+        const judge = (candidate) => {
+            const { family, printed, start, end } = candidate;
+            let weekdayWord = candidate.weekdayWord;
+            if (weekdayWord === undefined) {
+                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
+                weekdayWord = before ? before[1] : null;
+            }
+            const statedWeekday = weekdayWord ? this.weekdayNamedByWord(weekdayWord) : null;
+            let statedYear = candidate.statedYear;
+            if (statedYear === undefined) {
+                const yearMatch = haystack.slice(end, end + 12).match(yearAfter);
+                statedYear = yearMatch ? Number(yearMatch[1]) : null;
+            }
+            const keepsYear = yearHeld || (hasYear && statedYear === year);
+            const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
+            const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
+            const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
+            if (wrongWeekday || wrongYear) {
+                // A numeric date is too weak a reading to speak against
+                // the page's worded dates: it corroborates or says nothing.
+                if (candidate.neverContradicts) return;
+                if (!contradicted) {
+                    contradicted = {
+                        family,
+                        printed: `${statedWeekday !== null && candidate.weekdayWord === undefined ? `${weekdayWord} ` : ''}${printed}${statedYear !== null && candidate.statedYear === undefined ? ` ${statedYear}` : ''}`,
+                        finalYear: finalDate.getFullYear(),
+                        why: wrongWeekday ? 'is not that weekday' : 'is not that year'
+                    };
+                }
+                return;
+            }
+            if (candidate.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) return;
+            if (candidate.needsWeekday && statedWeekday === null) return;
+            if (!found) found = { family, printed };
+        };
         for (const pattern of patterns) {
             for (const match of haystack.matchAll(pattern.regex)) {
                 const printed = match[1];
                 const start = match.index + match[0].length - printed.length;
-                const before = haystack.slice(Math.max(0, start - 24), start).match(/([a-z]+)[^a-z0-9]*$/);
-                const statedWeekday = before ? this.weekdayNamedByWord(before[1]) : null;
-                const yearMatch = haystack.slice(start + printed.length, start + printed.length + 12).match(yearAfter);
-                const statedYear = yearMatch ? Number(yearMatch[1]) : null;
-                const keepsYear = yearHeld || (hasYear && statedYear === year);
-                const finalDate = asGiven ? (keepsYear ? asGiven : repaired) : null;
-                const wrongWeekday = statedWeekday !== null && finalDate && finalDate.getDay() !== statedWeekday;
-                const wrongYear = statedYear !== null && finalDate && finalDate.getFullYear() !== statedYear;
-                if (wrongWeekday || wrongYear) {
-                    if (!contradicted) {
-                        contradicted = {
-                            family: pattern.family,
-                            printed: `${statedWeekday !== null ? `${before[1]} ` : ''}${printed}${statedYear !== null ? ` ${statedYear}` : ''}`,
-                            finalYear: finalDate.getFullYear(),
-                            why: wrongWeekday ? 'is not that weekday' : 'is not that year'
-                        };
-                    }
-                    continue;
-                }
-                if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
-                if (!found) found = { family: pattern.family, printed };
+                judge({ family: pattern.family, printed, start, end: start + printed.length, needsDateShape: pattern.needsDateShape });
             }
+        }
+        // Several days sharing one month word: "8 - 12 avril", "del 3 al 13
+        // de septiembre", "July 12th & 13th", "Fri 3 to Sun 5 October".
+        // Only a day the page prints counts (readDaysSharingMonthWord).
+        const sharedMonthNames = english.concat(foreignFull);
+        const sharedMonthRegex = new RegExp(`(?:^|[^a-z])(${alternation(sharedMonthNames)})(?![a-z])`, 'g');
+        for (const match of haystack.matchAll(sharedMonthRegex)) {
+            const monthStart = match.index + match[0].length - match[1].length;
+            for (const listed of this.readDaysSharingMonthWord(haystack, monthStart, monthStart + match[1].length)) {
+                if (listed.day !== day) continue;
+                judge({ family: 'day in a list or range sharing one month word', printed: listed.printed, start: listed.start, end: listed.end, weekdayWord: listed.weekdayWord });
+            }
+        }
+        // The date in numbers, where the page itself settles which number
+        // is the day (readNumericDatesFor).
+        for (const numeric of this.readNumericDatesFor(haystack, dateParts)) {
+            judge(Object.assign({ neverContradicts: true }, numeric));
         }
         if (contradicted) {
             const logged = this._dateWordingContradictionsLogged || (this._dateWordingContradictionsLogged = new Set());
@@ -28040,6 +28402,183 @@ TEXT:
                 console.log(`📅🚫 DATE WORDING: the page prints "${contradicted.printed}" but ${contradicted.finalYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}, the date "${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}" ends up as, ${contradicted.why} — another year's date, not corroborated`);
             }
             return null;
+        }
+        return found;
+    }
+
+    // The days a page prints against ONE month word, when it prints more
+    // than one: a range or list before the month ("8 - 12 avril", "del 3
+    // al 13 de septiembre", "12/13 july", "wednesday 9 - saturday 12
+    // september", "fri 25 sat 26 sun 27 sept") or after it ("july 12th &
+    // 13th", "nov 23–29", "march 1st - 3rd", "november 27th through the
+    // 30th"), and a lone day with its weekday between it and the month
+    // ("november wednesday 25"). Measured over the 16,578 cached date
+    // answers: 1,285 still failed the page check after the single-day
+    // wordings, and these shapes were the largest printed family left.
+    // Only the days the page PRINTS are returned — never a day between
+    // the ends of a range (no cached answer needed one, so none is
+    // guessed). The numbers must rise ("oct 24, 9 - late" lists one day),
+    // none is a clock, a price or part of a longer number, and a word
+    // inside the run must be a weekday. Bare spaces join days only when
+    // each carries its weekday.
+    // `text` as in findPrintedDateWording. Returns [{ day, printed,
+    // start, end, weekdayWord }]: `weekdayWord` is the weekday printed
+    // with that day (null = none), or undefined for the first day of a
+    // run, whose weekday is whatever word precedes `start`.
+    readDaysSharingMonthWord(text, monthStart, monthEnd) {
+        const haystack = String(text || '');
+        const token = /^(?:(?:the|le|el)\s+)?(?:([a-z]{2,12})\.?,?\s+)?(\d{1,2})(?:st|nd|rd|th|er|e|º)?(?![0-9a-z]|[:.]\d|\s*(?:[ap]\.?m\b|h\b|uhr\b))\.?/;
+        const joiner = /^\s*(?:[-–—&+/,]|(?:to|and|through|thru|until|til|au|al|a|bis|und|et|y|e|i|tot|en)(?![a-z0-9]))\s*/;
+        const reachesMonth = /^\s*(?:(?:de|del|of|di)\s+)?$/;
+        // Reads a run of rising day numbers from `from`. With
+        // `mustReachLimit` the run counts only if it ends against `limit`
+        // (the month word); otherwise it ends where the days end.
+        const readRun = (from, limit, mustReachLimit) => {
+            const days = [];
+            let pos = from;
+            while (pos < limit) {
+                const read = token.exec(haystack.slice(pos, Math.min(limit, pos + 40)));
+                if (!read) break;
+                const word = read[1] || null;
+                const named = word ? this.weekdayNamedByWord(word) : null;
+                if (word && named === null) break;
+                const number = Number(read[2]);
+                if (!(number >= 1 && number <= 31)) break;
+                if (days.length > 0 && number <= days[days.length - 1].day) break;
+                pos += read[0].length;
+                days.push({ day: number, weekdayWord: word, end: pos });
+                const rest = haystack.slice(pos, limit);
+                if (mustReachLimit && reachesMonth.test(rest)) return days;
+                const joined = joiner.exec(rest);
+                if (joined && joined[0].trim()) {
+                    pos += joined[0].length;
+                    continue;
+                }
+                const gap = /^\s+/.exec(rest);
+                const next = gap ? token.exec(rest.slice(gap[0].length, gap[0].length + 40)) : null;
+                if (!(next && next[1] && this.weekdayNamedByWord(next[1]) !== null)) break;
+                pos += gap[0].length;
+            }
+            return mustReachLimit ? [] : days;
+        };
+        const listed = [];
+        // After the month: the run starts right behind the month word.
+        const lead = /^\.?,?\s*/.exec(haystack.slice(monthEnd, monthEnd + 6));
+        const afterDays = readRun(monthEnd + lead[0].length, Math.min(haystack.length, monthEnd + 120), false);
+        if (afterDays.length > 1 || (afterDays.length === 1 && afterDays[0].weekdayWord)) {
+            const end = afterDays[afterDays.length - 1].end;
+            afterDays.forEach((entry, index) => listed.push({
+                day: entry.day,
+                printed: haystack.slice(monthStart, end),
+                start: monthStart,
+                end,
+                weekdayWord: index === 0 && !entry.weekdayWord ? undefined : entry.weekdayWord
+            }));
+        }
+        // Before the month: the run must end against the month word. The
+        // leftmost start that reads through to it wins.
+        const windowStart = Math.max(0, monthStart - 120);
+        const before = haystack.slice(windowStart, monthStart);
+        if (/\d(?:st|nd|rd|th|er|e|º)?\.?\s*(?:(?:de|del|of|di)\s+)?$/.test(before)) {
+            for (const candidate of before.matchAll(/(?:^|[^0-9a-z:.,$€£/-])(\d{1,2})/g)) {
+                const from = windowStart + candidate.index + candidate[0].length - candidate[1].length;
+                const beforeDays = readRun(from, monthStart, true);
+                if (beforeDays.length < 2) continue;
+                beforeDays.forEach((entry, index) => listed.push({
+                    day: entry.day,
+                    printed: haystack.slice(from, monthEnd),
+                    start: from,
+                    end: monthEnd,
+                    weekdayWord: index === 0 ? undefined : entry.weekdayWord
+                }));
+                break;
+            }
+        }
+        return listed;
+    }
+
+    // The value's month and day printed in numbers: "10.24.26",
+    // "04/10/2017", "2026.10.22 (thu)", "saturday 9.12". Two small numbers
+    // do not say which is the day, so a printed date counts only where the
+    // PAGE settles the order — never by guessing a country's habit:
+    //   • the year comes first ("2026.10.22"): month then day, everywhere;
+    //   • the day is past 12, or day and month are the same number;
+    //   • another date on the page in the same format (same separator,
+    //     with a year) has a number past 12 in one slot, and none has one
+    //     in the other slot — the page's own dates show its order;
+    //   • otherwise a weekday printed beside it must be the weekday of
+    //     the date as read (`needsWeekday`; findPrintedDateWording tests
+    //     the fit). A date with no year ("9.12", "14.11") is two numbers
+    //     that could as well be a clock or a price, so it always needs
+    //     its weekday.
+    // The slash and dash forms the substring variants already read
+    // (month/day, year-month-day) are left to them.
+    // `text` as in findPrintedDateWording. Returns [{ family, printed,
+    // start, end, weekdayWord, statedYear?, needsWeekday }].
+    readNumericDatesFor(text, dateParts) {
+        const haystack = String(text || '');
+        const month = Number(dateParts && dateParts.month);
+        const day = Number(dateParts && dateParts.day);
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return [];
+        const weekdayBeside = (start, end) => {
+            const before = haystack.slice(Math.max(0, start - 16), start).match(/([a-z]+)[^a-z0-9]{0,4}$/);
+            if (before && this.weekdayNamedByWord(before[1]) !== null) return before[1];
+            const after = haystack.slice(end, end + 16).match(/^[^a-z0-9]{0,4}([a-z]+)/);
+            if (after && this.weekdayNamedByWord(after[1]) !== null) return after[1];
+            return null;
+        };
+        const isYear = (digits) => /^(?:19|20)\d{2}$/.test(digits);
+        const found = [];
+        // Three numbers. First pass: what order do this page's own dates show?
+        const triples = [];
+        const votes = {};
+        for (const match of haystack.matchAll(/(?:^|[^0-9a-z:.,$€£/-])((\d{1,4})([./-])(\d{1,2})\3(\d{1,4}))(?![0-9]|[./:-]\d)/g)) {
+            const start = match.index + match[0].length - match[1].length;
+            const triple = { printed: match[1], start, end: start + match[1].length, first: match[2], separator: match[3], second: Number(match[4]), third: match[5] };
+            triple.yearFirst = isYear(triple.first) && triple.third.length <= 2;
+            if (!triple.yearFirst && !(triple.first.length <= 2 && (triple.third.length === 2 || isYear(triple.third)))) continue;
+            triples.push(triple);
+            if (triple.yearFirst) continue;
+            const tally = votes[triple.separator] || (votes[triple.separator] = { dayFirst: 0, monthFirst: 0 });
+            const first = Number(triple.first);
+            if (first > 12 && first <= 31 && triple.second >= 1 && triple.second <= 12) tally.dayFirst += 1;
+            if (triple.second > 12 && triple.second <= 31 && first >= 1 && first <= 12) tally.monthFirst += 1;
+        }
+        for (const triple of triples) {
+            const weekdayWord = weekdayBeside(triple.start, triple.end);
+            if (triple.yearFirst) {
+                if (triple.separator !== '-' && triple.second === month && Number(triple.third) === day) {
+                    found.push({ family: 'numeric date, year first', printed: triple.printed, start: triple.start, end: triple.end, weekdayWord, statedYear: Number(triple.first), needsWeekday: false });
+                }
+                continue;
+            }
+            const first = Number(triple.first);
+            const dayFirst = first === day && triple.second === month;
+            const monthFirst = first === month && triple.second === day;
+            if (!dayFirst && !monthFirst) continue;
+            const tally = votes[triple.separator];
+            const settled = day === month || day > 12
+                || (dayFirst ? tally.dayFirst > 0 && tally.monthFirst === 0 : tally.monthFirst > 0 && tally.dayFirst === 0);
+            found.push({
+                family: dayFirst && monthFirst ? 'numeric date' : (dayFirst ? 'numeric date, day first' : 'numeric date, month first'),
+                printed: triple.printed,
+                start: triple.start,
+                end: triple.end,
+                weekdayWord,
+                statedYear: triple.third.length === 2 ? 2000 + Number(triple.third) : Number(triple.third),
+                needsWeekday: !settled
+            });
+        }
+        // Two numbers: a date only beside its weekday.
+        for (const match of haystack.matchAll(/(?:^|[^0-9a-z:.,$€£/-])((\d{1,2})[./](\d{1,2}))(?![0-9]|\.?\s?[./:-]\s?\d|\s*(?:[ap]\.?m\b|h\b|uhr\b))/g)) {
+            const first = Number(match[2]);
+            const second = Number(match[3]);
+            const dayFirst = first === day && second === month;
+            const monthFirst = first === month && second === day;
+            if (!dayFirst && !monthFirst) continue;
+            const start = match.index + match[0].length - match[1].length;
+            const end = start + match[1].length;
+            found.push({ family: dayFirst ? 'numeric date, day first' : 'numeric date, month first', printed: match[1], start, end, weekdayWord: weekdayBeside(start, end), needsWeekday: true });
         }
         return found;
     }
@@ -39007,7 +39546,14 @@ TEXT:
     // logged — a cap that drops page text without saying so is exactly how
     // www.3dollarbillbk.com/rsvp lost 96 lines (and sickening.events/events
     // 590) with nothing in the run log to show for it.
-    extractBodyParts(html, limit = null) {
+    //
+    // `options.repeatedLines` (an array) is filled with the page lines the
+    // dedup below leaves out, each with the index of the kept line it was
+    // printed under: { after, line }. Nothing else changes — the caller
+    // decides whether a line the page printed twice belongs to two cards
+    // (see restoreLineUnderCardDate).
+    extractBodyParts(html, limit = null, options = {}) {
+        const repeatedLines = options && Array.isArray(options.repeatedLines) ? options.repeatedLines : null;
         const requestedLimit = Number(limit);
         const cap = Number.isFinite(requestedLimit) && requestedLimit > 0
             ? Math.floor(requestedLimit)
@@ -39072,7 +39618,12 @@ TEXT:
                 if (line.length < 3) continue;
                 if (this.noiseLineRegex.test(line)) continue;
                 if (this.looksLikeCssContent(line)) continue;
-                if (seen.has(lower)) continue;
+                if (seen.has(lower)) {
+                    if (repeatedLines && chunk.corpus === 'page' && results.length > 0 && results.length < cap) {
+                        repeatedLines.push({ after: results.length - 1, line });
+                    }
+                    continue;
+                }
                 seen.add(lower);
                 if (results.length >= cap) {
                     droppedCount++;
