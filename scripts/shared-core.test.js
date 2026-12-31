@@ -38215,3 +38215,53 @@ test('address merge: a map-lent street yields to a stated numbered line on eithe
   assert.equal(run(stated, { address: 'Torggata 16', addressSource: 'page' }), null, 'two stated lines');
   assert.equal(run(lent, { address: 'Torggata 16', addressSource: 'inferred' }), null);
 });
+
+// Deck audit 2026-12-31, "New Years Eve" (nyc): one feed row said
+// "Bareburger", "366 W 46th St" (listed as "Bareburger Hell's Kitchen"); a
+// second aggregator's bare "Bareburger" had been filled with the listed
+// 2233 Broadway and its pin, and won as "only incoming has a verified pin".
+test('parser merge: a stated street that is the door of a listed sibling branch beats an address filled from the bare name — name, address and pin follow the door', async () => {
+  const bars = { nyc: [
+    { name: 'Bareburger Hell\'s Kitchen', city: 'nyc', address: '366 W 46th St, New York, NY 10036', coordinates: '40.7605691, -73.9903480' },
+    { name: 'Bareburger', city: 'nyc', address: '2233 Broadway, New York, New York', coordinates: '40.7844043, -73.9799172' },
+    { name: '3 Dollar Bill', city: 'nyc', address: '260 Meserole St, Brooklyn, NY 11206', coordinates: '40.7084144, -73.9380583' },
+    { name: 'The Yard at 9 Bob Note', city: 'nyc', address: '270 Meserole St, Brooklyn, NY 11206', coordinates: '40.7085, -73.9378' }
+  ] };
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york'] } }, { eventSchema: EventSchema, bars });
+  core.bars = bars;
+  const base = { city: 'nyc', bar: 'Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), source: 'ai-web' };
+  const stated = { ...base, title: 'New Years Eve at Bareburger HK', address: '366 W 46th St, New York, NY 10036, USA', addressSource: 'page', location: '40.7606624, -73.9903131', pinSource: 'page' };
+  const filled = { ...base, title: 'Bears 4 Bareburger', address: '2233 Broadway, New York, New York', addressSource: 'curated', location: '40.7844043, -73.9799172', pinSource: 'curated', barSource: 'curated', _curatedVenueFields: { address: 'Bareburger', location: 'Bareburger' } };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let forward;
+  let backward;
+  let unrelated;
+  try {
+    forward = await core.mergeParsedEvents({ ...stated }, { ...filled }, {});
+    backward = await core.mergeParsedEvents({ ...filled }, { ...stated }, {});
+    // Two listed bars with unrelated names: a contradiction, not a branch —
+    // this rule is silent and the ladder decides as before.
+    unrelated = core.resolveSiblingDoorAddressConflict('270 Meserole Street, Brooklyn, NY, 11206', '260 Meserole St, Brooklyn, NY 11206', {
+      cityKey: 'nyc',
+      records: {
+        a: { bar: '3 Dollar Bill', address: '270 Meserole Street, Brooklyn, NY, 11206', addressSource: 'page' },
+        b: { bar: '3 Dollar Bill', address: '260 Meserole St, Brooklyn, NY 11206', addressSource: 'curated' }
+      }
+    });
+  } finally { console.log = original; }
+  for (const merged of [forward, backward]) {
+    assert.equal(merged.bar, 'Bareburger Hell\'s Kitchen');
+    assert.equal(merged.address, '366 W 46th St, New York, NY 10036');
+    assert.equal(merged.addressSource, 'curated');
+    assert.equal(merged.location, '40.7605691, -73.9903480');
+    assert.equal(merged.pinSource, 'curated');
+    assert.equal(merged.barSource, 'curated');
+  }
+  assert.equal(logs.filter(line => line.includes('🚪 ONE NAME, TWO DOORS')).length, 2);
+  assert.equal(unrelated, null);
+  // Both stated, or the stated street at no listed door: silent.
+  assert.equal(core.resolveSiblingDoorAddressConflict(stated.address, filled.address, { cityKey: 'nyc', records: { a: stated, b: { ...filled, addressSource: 'page' } } }), null);
+  assert.equal(core.resolveSiblingDoorAddressConflict('1 Nowhere St, New York', filled.address, { cityKey: 'nyc', records: { a: { ...stated, address: '1 Nowhere St, New York' }, b: filled } }), null);
+});

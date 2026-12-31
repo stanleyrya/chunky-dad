@@ -8696,6 +8696,50 @@ class SharedCore {
         return null;
     }
 
+    // See the address ladder in resolveConflictDeterministically. Returns
+    // { winner, reason, doorBar } or null. Every condition must hold:
+    //   - one side's address is its record's own statement (not stamped
+    //     curated), a numbered street, and the door of exactly ONE listed
+    //     bar Y of the event's city;
+    //   - the other side's address is stamped curated and is the listed
+    //     address of the bar X its record's name matches, X ≠ Y;
+    //   - X and Y share a name stem (one name key inside the other) and
+    //     the stating record names X or Y.
+    resolveSiblingDoorAddressConflict(valueA, valueB, context) {
+        const records = context && context.records && typeof context.records === 'object' ? context.records : null;
+        const cityBars = this.getCuratedCityBars(context && context.cityKey);
+        if (!records || !Array.isArray(cityBars)) return null;
+        const text = value => (typeof value === 'string' ? value.trim() : '');
+        const decide = (statedRecord, statedValue, filledRecord, filledValue) => {
+            if (!statedRecord || !filledRecord) return null;
+            if (text(statedRecord.address) !== text(statedValue) || text(filledRecord.address) !== text(filledValue)) return null;
+            if (text(statedRecord.addressSource) === 'curated' || text(filledRecord.addressSource) !== 'curated') return null;
+            if (!this.parseAddressForComparison(statedValue)) return null;
+            const named = this.findCuratedBarByName(cityBars, text(filledRecord.bar));
+            if (!named || !text(named.address) || !this.areSameStreetLine(filledValue, named.address)) return null;
+            const atDoor = this.findCuratedBarsAtDoor(cityBars, statedValue, '');
+            if (atDoor.length !== 1 || atDoor[0] === named) return null;
+            const doorBar = atDoor[0];
+            const namedKey = this.normalizeBarNameKey(named.name);
+            const doorKey = this.normalizeBarNameKey(doorBar.name);
+            if (!namedKey || !doorKey || !(doorKey.includes(namedKey) || namedKey.includes(doorKey))) return null;
+            const statedBar = this.findCuratedBarByName(cityBars, text(statedRecord.bar));
+            if (statedBar !== named && statedBar !== doorBar) return null;
+            return { doorBar, named };
+        };
+        const forA = decide(records.a, valueA, records.b, valueB);
+        const forB = forA ? null : decide(records.b, valueB, records.a, valueA);
+        const hit = forA || forB;
+        if (!hit) return null;
+        const stated = forA ? valueA : valueB;
+        console.log(`🚪 ONE NAME, TWO DOORS: "${(context && context.eventTitle) || 'event'}" — "${text(stated)}" is the door of listed bar "${hit.doorBar.name}"; the other address was filled from the list for the bare name "${hit.named.name}": the stated door stands`);
+        return {
+            winner: forA ? 'a' : 'b',
+            reason: `the street a record states is the door of listed bar "${hit.doorBar.name}" — "${hit.named.name}" was a name match only`,
+            doorBar: hit.doorBar
+        };
+    }
+
     // Does `pageRecord` (a record read on the page a row points at) state the
     // street of `row`'s venue while the row's own line is only the map's?
     // The row's address is map-lent (addressSource geo-poi), both name a bar
@@ -11002,6 +11046,22 @@ Rules:
                     if (onceB !== String(valueB) && onceA === String(valueA) && foldTwin(onceB) === foldTwin(valueA)) {
                         return { winner: 'a', reason: 'the same address with a line said twice on the other side — said once' };
                     }
+                }
+                // ONE NAME, TWO DOORS. A listed bar's name is also the stem
+                // of another listed bar of the same city (a second branch),
+                // one record states the numbered street of that other
+                // branch, and the other record's address was only filled
+                // from the list because its bare name matched the first.
+                // The stated street is a hard fact and the listed door it
+                // names is positive proof; the name match is neither (deck
+                // audit 2026-12-31: a feed row "Bareburger", "366 W 46th
+                // St" — listed as "Bareburger Hell's Kitchen" — lost to a
+                // second aggregator's bare "Bareburger", filled with the
+                // listed 2233 Broadway and its pin, as "only incoming has a
+                // verified pin").
+                {
+                    const door = this.resolveSiblingDoorAddressConflict(valueA, valueB, context);
+                    if (door) return door;
                 }
                 // A MAP LINE IS NOT THE PAGE'S STREET. One candidate is a
                 // street the map lent its record (addressSource geo-poi: the
@@ -24190,6 +24250,7 @@ Rules:
         // numbered streets (see TWO STREETS below).
         let placeContradiction = null;
         let statedStreetRecord = null;
+        let statedDoorBar = null;
         // Conflicts where the priority arrays are non-decisive — deferred to AI.
         // Each carries the deterministic fallback so a failed arbitration reproduces
         // today's behavior exactly.
@@ -24232,6 +24293,7 @@ Rules:
             // The pin of a stated street follows the street (see the block
             // after arbitration).
             if (fieldName === 'address' && resolved.placeRecord) statedStreetRecord = resolved.placeRecord;
+            if (fieldName === 'address' && resolved.doorBar) statedDoorBar = resolved.doorBar;
             console.log(`🔒 MERGE: "${mergeEventTitle}" field=${fieldName} resolved deterministically — ${resolved.reason}`);
             mergeDecisions.push({
                 field: fieldName,
@@ -24903,6 +24965,27 @@ Rules:
         // a final bar neither side stamped carries no barSource (fail open).
         delete mergedEvent.barSource;
         this.setProvenanceSource(mergedEvent, 'bar', 'barSource', newEvent, existingEvent);
+
+        // The stated door named a listed bar (ONE NAME, TWO DOORS): the
+        // whole place is that bar's listed entry — name, address and pin
+        // together, never the stem's name over the branch's street.
+        if (statedDoorBar) {
+            mergedEvent.bar = statedDoorBar.name;
+            mergedEvent.barSource = 'curated';
+            mergedEvent.address = statedDoorBar.address;
+            mergedEvent.addressSource = 'curated';
+            if (this.isCoordinatePair(statedDoorBar.coordinates)) {
+                mergedEvent.location = statedDoorBar.coordinates.trim();
+                mergedEvent.pinSource = 'curated';
+            }
+            if (typeof statedDoorBar.googleMaps === 'string' && statedDoorBar.googleMaps.trim()) mergedEvent.gmaps = statedDoorBar.googleMaps.trim();
+            else delete mergedEvent.gmaps;
+            const fields = { ...(mergedEvent._curatedVenueFields && typeof mergedEvent._curatedVenueFields === 'object' ? mergedEvent._curatedVenueFields : {}) };
+            for (const field of ['address', 'location', 'gmaps']) {
+                if (fields[field] !== undefined) fields[field] = statedDoorBar.name;
+            }
+            mergedEvent._curatedVenueFields = fields;
+        }
 
         // _citySource is city provenance and needs the SAME treatment, which it
         // never got: the `{ ...newEvent }` base spread copies newEvent's stamp,
