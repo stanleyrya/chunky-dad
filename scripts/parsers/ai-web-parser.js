@@ -164,6 +164,27 @@ const START_MARKER_END_FIELDS = new Set(['enddate', 'endtime']);
 // rather than a verbatim copy.
 const RRULE_SCHEDULE_REASON = 'rrule-schedule-evidence';
 
+// HTML's named character references beyond the handful decodeBasicEntities
+// spells out: punctuation, symbols and the Latin-1 letters, from the HTML
+// standard's table. Never &amp;, &lt; or &gt; — those stay with the callers
+// that decide when markup characters may appear.
+const HTML_NAMED_ENTITIES = {
+    middot: '·', bull: '•', copy: '©', reg: '®', trade: '™', deg: '°', sect: '§', para: '¶',
+    laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›', sbquo: '‚', bdquo: '„', prime: '′', Prime: '″',
+    times: '×', divide: '÷', plusmn: '±', frac12: '½', frac14: '¼', frac34: '¾', sup2: '²', sup3: '³',
+    euro: '€', pound: '£', cent: '¢', yen: '¥', curren: '¤', iexcl: '¡', iquest: '¿', dagger: '†', Dagger: '‡',
+    larr: '←', rarr: '→', uarr: '↑', darr: '↓', hearts: '♥', star: '☆', starf: '★', check: '✓',
+    ensp: ' ', emsp: ' ', thinsp: ' ', shy: '', zwj: '', zwnj: '',
+    Agrave: 'À', Aacute: 'Á', Acirc: 'Â', Atilde: 'Ã', Auml: 'Ä', Aring: 'Å', AElig: 'Æ', Ccedil: 'Ç',
+    Egrave: 'È', Eacute: 'É', Ecirc: 'Ê', Euml: 'Ë', Igrave: 'Ì', Iacute: 'Í', Icirc: 'Î', Iuml: 'Ï',
+    Ntilde: 'Ñ', Ograve: 'Ò', Oacute: 'Ó', Ocirc: 'Ô', Otilde: 'Õ', Ouml: 'Ö', Oslash: 'Ø',
+    Ugrave: 'Ù', Uacute: 'Ú', Ucirc: 'Û', Uuml: 'Ü', Yacute: 'Ý', szlig: 'ß',
+    agrave: 'à', aacute: 'á', acirc: 'â', atilde: 'ã', auml: 'ä', aring: 'å', aelig: 'æ', ccedil: 'ç',
+    egrave: 'è', eacute: 'é', ecirc: 'ê', euml: 'ë', igrave: 'ì', iacute: 'í', icirc: 'î', iuml: 'ï',
+    ntilde: 'ñ', ograve: 'ò', oacute: 'ó', ocirc: 'ô', otilde: 'õ', ouml: 'ö', oslash: 'ø',
+    ugrave: 'ù', uacute: 'ú', ucirc: 'û', uuml: 'ü', yacute: 'ý', yuml: 'ÿ', oelig: 'œ', OElig: 'Œ'
+};
+
 // Weekday named in schedule evidence, per BYDAY code — abbreviations and
 // plurals included ("FRI", "Fridays"), linguistic-generic (no per-site
 // vocabulary).
@@ -39871,6 +39892,12 @@ TEXT:
             .replace(/&ndash;/gi, '–')
             .replace(/&mdash;/gi, '—')
             .replace(/&hellip;/gi, '…')
+            // The rest of HTML's named punctuation, symbols and Latin-1
+            // letters (HTML_NAMED_ENTITIES): "The SoFo Tap &middot;
+            // Andersonville" and "Fridays &bull; 9PM" reached descriptions
+            // as typed (deck audit 2026-12-31). Case matters for letters
+            // (&Eacute; / &eacute;), so the name is looked up as written.
+            .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (entity, name) => (Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, name) ? HTML_NAMED_ENTITIES[name] : entity))
             .replace(/&#(\d{1,7});/g, (entity, dec) => this.decodeNumericEntity(Number(dec), entity))
             .replace(/&#x([0-9a-f]{1,6});/gi, (entity, hex) => this.decodeNumericEntity(parseInt(hex, 16), entity));
     }

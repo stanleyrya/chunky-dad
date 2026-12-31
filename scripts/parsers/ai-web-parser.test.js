@@ -9037,6 +9037,14 @@ test('normalizeAiEvent combines an extracted startTime with the derived occurren
   assert.equal(event._recurringNoStartTime, undefined, 'a stated start time keeps the ICS export');
 });
 
+test('entities: named punctuation, symbols and Latin-1 letters are decoded; markup characters and unknown names are left as they are', () => {
+  const parser = createParser();
+  assert.equal(parser.decodeEntitiesFully('The SoFo Tap &middot; Andersonville'), 'The SoFo Tap · Andersonville');
+  assert.equal(parser.decodeEntitiesFully('Fridays &bull; 9PM &ndash; 2AM at Caf&eacute; &amp;copy; &Eacute;'), 'Fridays • 9PM – 2AM at Café © É');
+  assert.equal(parser.decodeBasicEntities('R&amp;B &unknownx; &lt;b&gt;'), 'R&amp;B &unknownx; <b>');
+  assert.equal(parser.decodeEntitiesFully('AT&T; Q&A;'), 'AT&T; Q&A;', 'a bare ampersand before a word that is no entity name stays');
+});
+
 test('ticket page: a rule read off a page that titles itself "<name> Tickets" is dropped; the dated night stays', () => {
   // Deck audit 2026-12-31: atlantaeagle.com/event/first-friday-express-lane/
   // lands on "First Friday Tickets – Atlanta Eagle", a skip-the-line ticket
