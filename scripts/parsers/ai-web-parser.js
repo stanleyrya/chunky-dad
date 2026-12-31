@@ -1306,6 +1306,9 @@ class AiWebParser {
             // events, but a statement about that day — handed back the same
             // way so SharedCore can hold it against saved nights there.
             this.closureNoticeDrops = [];
+            // Records left out because their date could not be settled
+            // (noteDateUnsettled): handed back so the owner sees them.
+            this.dateUnsettledDrops = [];
             // The object the CALLER holds. A page is parsed through COPIES of
             // it (a linearized JSON payload, an html-augmented twin, the
             // per-segment spreads), so a page-level determination resolved on
@@ -1887,6 +1890,7 @@ class AiWebParser {
                 return {
                     events: structuredSessionEvents,
                     closureNoticeDrops: this.closureNoticeDrops,
+                    dateUnsettledDrops: this.dateUnsettledDrops,
                     additionalLinks: additionalLinks,
                     doorProblems: this.doorProblems,
                     discoveredSegments: null,
@@ -2137,6 +2141,7 @@ class AiWebParser {
                 undatedRowDrops: this.undatedRowDrops,
                 doorProblems: this.doorProblems,
                 closureNoticeDrops: this.closureNoticeDrops,
+                dateUnsettledDrops: this.dateUnsettledDrops,
                 additionalLinks,
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -2153,6 +2158,7 @@ class AiWebParser {
                 events: [],
                 undatedRowDrops: Array.isArray(this.undatedRowDrops) ? this.undatedRowDrops : [],
                 doorProblems: Array.isArray(this.doorProblems) ? this.doorProblems : [],
+                dateUnsettledDrops: Array.isArray(this.dateUnsettledDrops) ? this.dateUnsettledDrops : [],
                 additionalLinks: this.extractAdditionalUrls(html, sourceUrl, parserConfig),
                 discoveredSegments,
                 ocrResults: ocrResults,
@@ -3582,7 +3588,8 @@ class AiWebParser {
                 const quotedDayDrop = this.describeQuotedDayStartDrop(aiEvent, validationResult);
                 if (quotedDayDrop) {
                     const lostTitle = this.firstNonEmpty(validationResult.event && validationResult.event.title, aiEvent.title, '') || 'untitled';
-                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written, no card)`);
+                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written; shown to the owner as a date-not-settled card)`);
+                    this.noteDateUnsettled(lostTitle, quotedDayDrop, this.describeQuotedDayStartQuote(aiEvent, validationResult), promptHtmlData && promptHtmlData.url);
                 }
                 console.warn('🤖 AI Web: AI output missing required title/startDate after normalization');
                 return null;
@@ -25171,6 +25178,13 @@ class AiWebParser {
                 };
                 return;
             }
+            if (key === '__droppedFieldQuotes' && value && typeof value === 'object') {
+                merged.__droppedFieldQuotes = {
+                    ...value,
+                    ...(merged.__droppedFieldQuotes && typeof merged.__droppedFieldQuotes === 'object' ? merged.__droppedFieldQuotes : {})
+                };
+                return;
+            }
             if (!this.isUsableAiFieldValue(value)) return;
             const normalizedName = this.normalizePromptFieldName(key);
             if (this.hasResolvedFieldValue(merged, normalizedName)) return;
@@ -25800,6 +25814,16 @@ class AiWebParser {
                 }
                 if (!(entry.field in validatedPartial.__droppedFieldReasons)) {
                     validatedPartial.__droppedFieldReasons[entry.field] = typeof entry.reason === 'string' ? entry.reason : '';
+                }
+                // …and the quote the drop was judged on, where the gate
+                // recorded one (the quoted-day gate does): same rule.
+                if (typeof entry.evidence === 'string' && entry.evidence) {
+                    if (!validatedPartial.__droppedFieldQuotes || typeof validatedPartial.__droppedFieldQuotes !== 'object') {
+                        validatedPartial.__droppedFieldQuotes = {};
+                    }
+                    if (!(entry.field in validatedPartial.__droppedFieldQuotes)) {
+                        validatedPartial.__droppedFieldQuotes[entry.field] = entry.evidence;
+                    }
                 }
             });
             // Evidence-pointer rescue memo (internal, additive, LOG-ONLY):
@@ -28323,6 +28347,40 @@ TEXT:
         return entry ? String(entry.value || 'date') : '';
     }
 
+    // The words the model quoted for that dropped start ('' when the gate
+    // recorded none).
+    describeQuotedDayStartQuote(aiEvent, validationResult = null) {
+        const reasons = aiEvent && aiEvent.__droppedFieldReasons && typeof aiEvent.__droppedFieldReasons === 'object' ? aiEvent.__droppedFieldReasons : {};
+        const quotes = aiEvent && aiEvent.__droppedFieldQuotes && typeof aiEvent.__droppedFieldQuotes === 'object' ? aiEvent.__droppedFieldQuotes : {};
+        if (reasons.startdate === 'other-day-cited-evidence' && typeof quotes.startdate === 'string' && quotes.startdate) return quotes.startdate;
+        const dropped = validationResult && validationResult.report && Array.isArray(validationResult.report.dropped) ? validationResult.report.dropped : [];
+        const entry = dropped.find(item => item && item.field === 'startdate' && item.reason === 'other-day-cited-evidence');
+        return entry && typeof entry.evidence === 'string' ? entry.evidence : '';
+    }
+
+    // A record left out because its date could not be settled, kept for the
+    // caller (parseEvents returns the list as `dateUnsettledDrops`): flag,
+    // don't drop. It is NOT an event — it carries no `event` object, so no
+    // rescue, dedup, ledger or write path can pick it up; SharedCore sets it
+    // on the parser result (dateUnsettledNotices) and the review deck shows
+    // it as a card that only informs.
+    noteDateUnsettled(title, modelDate, quote, pageUrl) {
+        if (!Array.isArray(this.dateUnsettledDrops)) this.dateUnsettledDrops = [];
+        const page = typeof pageUrl === 'string' ? pageUrl : '';
+        const hostMatch = page.match(/^https?:\/\/([^/?#]+)/i);
+        const entry = {
+            title: this.trimToMaxLength(String(title || 'untitled'), 160),
+            modelDate: this.trimToMaxLength(String(modelDate || ''), 40),
+            quote: this.trimToMaxLength(String(quote || ''), 240),
+            reason: 'date-unsettled: the date read contradicts the words quoted for it',
+            host: hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, '') : '',
+            sourcePageUrl: page
+        };
+        // One page read twice (a retry, a cached twin) names the record once.
+        const same = (other) => other && other.title === entry.title && other.modelDate === entry.modelDate && other.sourcePageUrl === entry.sourcePageUrl;
+        if (!this.dateUnsettledDrops.some(same)) this.dateUnsettledDrops.push(entry);
+    }
+
     // The day the quote DOES state, when it can be read one way only. The
     // gate above drops a start date whose own quote names another day; with
     // no other pass to date it the event then died on the required-start
@@ -29064,6 +29122,9 @@ TEXT:
             }
             else if (otherDayEvidence) {
                 droppedEntry.reason = 'other-day-cited-evidence';
+                // The words the model quoted: the owner's card for a record
+                // this drop leaves undated shows them (noteDateUnsettled).
+                droppedEntry.evidence = this.trimToMaxLength(String(modelEvidence), 240);
                 console.log(`📅🚫 QUOTED DAY: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") states ${otherDayEvidence}, another day; a date found elsewhere on the page is a neighbour's`);
             }
             else if (scheduleEvidence && !scheduleEvidence.valid) {

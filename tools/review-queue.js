@@ -2123,7 +2123,7 @@ function buildDeck(runPayload, store, options = {}) {
     const runId = (payload.summary && payload.summary.runId) || options.runId || null;
     const cards = [];
     const decided = [];
-    const counts = { pending: 0, decided: 0, approved: 0, rejected: 0, waiting: 0, new: 0, merge: 0, override: 0, series: 0, 'series-change': 0, bar: 0, gone: 0, manual: 0, dropped: 0, droppedDecided: 0, pastSkipped: 0, 'verdict-conflict': 0, verdictConflictsInStore: 0, maybe: 0, worth: 0, lowRisk: 0, shapeFlagged: 0, machineSettled: 0 };
+    const counts = { pending: 0, decided: 0, approved: 0, rejected: 0, waiting: 0, new: 0, merge: 0, override: 0, series: 0, 'series-change': 0, bar: 0, gone: 0, manual: 0, dropped: 0, droppedDecided: 0, pastSkipped: 0, 'verdict-conflict': 0, verdictConflictsInStore: 0, undated: 0, undatedSeen: 0, maybe: 0, worth: 0, lowRisk: 0, shapeFlagged: 0, machineSettled: 0 };
 
     // A row the phone re-analyzed and wrote carries _ownerReviewApproved and
     // its fresh action; the run file's executions[] dates it. Executions
@@ -2712,6 +2712,57 @@ function buildDeck(runPayload, store, options = {}) {
             cards.push(card);
             counts.pending++;
             counts['verdict-conflict']++;
+        }
+    }
+
+    // LEFT OUT, DATE NOT SETTLED (parserResults[].dateUnsettledNotices, from
+    // AiWebParser.noteDateUnsettled): the reader's start date contradicted
+    // the words it quoted for it and nothing else on the page dated the
+    // record, so the run left it out. Flag, don't drop: one card per title
+    // on a page, carrying the page, the date read and the words quoted. The
+    // card INFORMS. Its proposal has no start date, no place and no event
+    // record; its key is not an event key, so no stored decision about an
+    // event covers it and the decision a swipe leaves under it (stored
+    // "approve" = seen, either direction) matches nothing the phone writes,
+    // removes or rescues. Seen cards stay seen while the same title is
+    // left out of the same page.
+    const undatedByKey = new Map();
+    (Array.isArray(payload.parserResults) ? payload.parserResults : []).forEach((result) => {
+        const notices = result && Array.isArray(result.dateUnsettledNotices) ? result.dateUnsettledNotices : [];
+        notices.forEach((notice) => {
+            if (!notice || typeof notice !== 'object') return;
+            const title = String(notice.title || '').trim();
+            const page = String(notice.sourcePageUrl || '').trim();
+            if (!title || !page) return;
+            const fold = (value) => String(value || '').toLowerCase().replace(/[|\s]+/g, ' ').trim();
+            const key = `undated|${fold(title)}|${fold(page.replace(/[#?].*$/, '').replace(/\/+$/, ''))}`;
+            if (undatedByKey.has(key)) { undatedByKey.get(key).proposal.occurrences += 1; return; }
+            const proposal = {
+                kind: 'undated',
+                key,
+                title,
+                url: page,
+                host: String(notice.host || ''),
+                source: String((result && result.name) || ''),
+                modelDate: String(notice.modelDate || ''),
+                quote: String(notice.quote || ''),
+                dropReason: String(notice.reason || ''),
+                occurrences: 1,
+                changes: {}
+            };
+            undatedByKey.set(key, { id: `u${undatedByKey.size}`, kind: 'undated', key, sourceIndex: -1, proposal, display: {} });
+        });
+    });
+    for (const card of undatedByKey.values()) {
+        const seen = decisions.find((entry) => entry && entry.key === card.key && (entry.verdict === 'approve' || entry.verdict === 'reject')) || null;
+        if (seen) {
+            decided.push({ ...card, decision: seen, executed: null, pendingExecute: false });
+            counts.decided++;
+            counts.undatedSeen++;
+        } else {
+            cards.push(card);
+            counts.pending++;
+            counts.undated++;
         }
     }
 

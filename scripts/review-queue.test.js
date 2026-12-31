@@ -155,6 +155,50 @@ test('buildDeck: a big-drift merge is always a card and carries its facts for th
   assert.equal(after.decided[0].pendingExecute, true, 'waiting for "Execute on phone"');
 });
 
+test('buildDeck: a record left out because its date could not be settled is an information card; a swipe marks it seen and reaches nothing else', () => {
+  const notice = { title: 'DEVIANT', modelDate: '2024-12-28', quote: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', reason: 'date-unsettled: the date read contradicts the words quoted for it', host: 'venue.example', sourcePageUrl: 'https://venue.example/event-details-2/deviant' };
+  const payload = runPayload({
+    analyzedEvents: [],
+    bearDroppedEvents: [],
+    parserResults: [{ name: 'Venue Example', events: [], dateUnsettledNotices: [notice, { ...notice }, { title: '', sourcePageUrl: 'https://venue.example/x' }] }]
+  });
+  const deck = deckOf(payload, rq.emptyDecisionStore());
+  const cards = deck.cards.filter((card) => card.kind === 'undated');
+  assert.equal(cards.length, 1, 'one card per title on a page; a notice with no title is none');
+  const card = cards[0];
+  assert.equal(card.key, 'undated|deviant|https://venue.example/event-details-2/deviant');
+  assert.equal(card.proposal.title, 'DEVIANT');
+  assert.equal(card.proposal.url, 'https://venue.example/event-details-2/deviant');
+  assert.equal(card.proposal.modelDate, '2024-12-28');
+  assert.ok(card.proposal.quote.includes('27 Dec'));
+  assert.equal(card.proposal.source, 'Venue Example');
+  assert.equal(card.proposal.occurrences, 2);
+  // Nothing an executor, a rescue or a bear verdict could act on.
+  assert.equal(card.proposal.startDate, undefined);
+  assert.equal(card.fixTarget, undefined);
+  assert.equal(card.display.bearIdentity, undefined);
+  assert.equal(deck.counts.undated, 1);
+  assert.equal(deck.counts.dropped, 0, 'never in the not-bear pile');
+  assert.ok(!deck.cards.some((entry) => entry.kind === 'dropped'));
+
+  // Either swipe stores "seen" under the card's own key through the
+  // ordinary decision route (an unknown kind is stored as the default).
+  const decision = rq.buildDecision({ key: card.key, kind: card.kind, verdict: 'approve', snapshot: card.proposal });
+  const store = rq.upsertDecision(rq.emptyDecisionStore(), decision);
+  const after = deckOf(payload, store);
+  assert.equal(after.cards.filter((entry) => entry.kind === 'undated').length, 0);
+  const seen = after.decided.find((entry) => entry.key === card.key);
+  assert.ok(seen, 'listed as decided');
+  assert.equal(seen.pendingExecute, false, 'nothing waits for the phone');
+  assert.equal(seen.executed, null);
+  assert.equal(after.counts.undatedSeen, 1);
+  assert.equal(after.counts.approved, 0, 'not counted as an approval');
+  // The stored decision covers no event of any run: not by key, series or party.
+  const SharedCore = require('./shared-core.js').SharedCore || require('./shared-core.js');
+  const eventProposal = { kind: 'new', key: 'event|deviant|venue example|2026-12-27', title: 'DEVIANT', startDate: '2026-12-27T19:00:00.000Z' };
+  assert.equal(SharedCore.ownerDecisionCovers(decision, eventProposal), false);
+});
+
 test('buildDeck: a stored decision moves the card to decided; a merge proposing a different value comes back', () => {
   const first = deckOf(runPayload({ analyzedEvents: [newEvent(), mergeEvent()] }));
   let store = rq.emptyDecisionStore();

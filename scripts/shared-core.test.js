@@ -30271,6 +30271,46 @@ test('undated-row drops reported by the parser reach bearDroppedEvents (results 
   assert.equal(akbar.quality.bear.top_reason, 'undated: no date or cadence on the page');
 });
 
+// A record the parser left out because its date could not be settled is
+// information for the owner, never a dropped event: it travels on its own
+// key of the parser result and stays out of the drop list (no bear verdict,
+// rescue or ledger tally can reach it).
+test('date-unsettled notices reported by the parser reach parserResult.dateUnsettledNotices and never bearDroppedEvents', async () => {
+  const core = createCore();
+  const display = createDisplayAdapterStub();
+  const infoLines = [];
+  const originalLogInfo = display.logInfo;
+  display.logInfo = async (line) => { infoLines.push(String(line)); return originalLogInfo ? originalLogInfo.call(display, line) : undefined; };
+  const httpAdapter = {
+    fetchData: async (url) => ({ html: '<html><body>venue page</body></html>', url, statusCode: 200, headers: {} }),
+    postJson: async () => ({ ok: true, status: 200, text: JSON.stringify({ response: JSON.stringify({ verdict: 'bear', reason: 'bear night' }) }) })
+  };
+  const notice = { title: 'DEVIANT', modelDate: '2024-12-28', quote: 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', reason: 'date-unsettled: the date read contradicts the words quoted for it', host: 'venue.example', sourcePageUrl: '' };
+  let served = false;
+  const parsers = {
+    'ai-web': {
+      parseEvents: () => {
+        if (served) return { events: [], additionalLinks: [] };
+        served = true;
+        return { events: [], additionalLinks: [], dateUnsettledDrops: [notice] };
+      }
+    }
+  };
+  const parserConfig = {
+    name: 'Venue Example',
+    urls: ['https://venue.example/event-details-2/deviant'],
+    ai: { provider: 'ollama', endpoint: 'http://ai.example/api/generate', model: 'test-model', classifyPages: false, arbitrateMerges: false, bearCheck: { mode: 'enforce' } }
+  };
+  const result = await core.processParser(parserConfig, {}, httpAdapter, display, parsers, new Set());
+  assert.equal(result.events.length, 0);
+  assert.equal((result.bearDroppedEvents || []).length, 0, 'not a dropped event');
+  assert.equal((result.dateUnsettledNotices || []).length, 1);
+  assert.equal(result.dateUnsettledNotices[0].title, 'DEVIANT');
+  assert.equal(result.dateUnsettledNotices[0].sourcePageUrl, 'https://venue.example/event-details-2/deviant', 'the page it came from is filled in');
+  assert.equal(result.dateUnsettledNotices[0].event, undefined);
+  assert.ok(infoLines.some(line => line.includes('📅🚫 DATE NOT SETTLED') && line.includes('"DEVIANT"')), infoLines.join('\n'));
+});
+
 // ---------------------------------------------------------------------------
 // A calendar door's single row IS the listing (woofsatlanta.com, run
 // 20261017-054812: the EventON month replay answered with one card, the

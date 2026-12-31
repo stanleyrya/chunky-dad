@@ -27305,6 +27305,22 @@ test('a record left undated by the quoted-day gate is named in the log, never lo
   }
   assert.equal(event, null, 'no dated record');
   assert.ok(logs.some(line => line.includes('📅🚫 QUOTED DAY: "DEVIANT" on https://venue.example/event-details-2/deviant has no start date left')), logs.filter(line => line.includes('QUOTED DAY')).join('\n'));
+  // Flag, don't drop: the record is kept for the caller as a notice (the
+  // review deck's information card), with the date read and the words
+  // quoted. It is not an event: nothing a rescue or a write could pick up.
+  assert.equal(parser.dateUnsettledDrops.length, 1, JSON.stringify(parser.dateUnsettledDrops));
+  const notice = parser.dateUnsettledDrops[0];
+  assert.equal(notice.title, 'DEVIANT');
+  assert.equal(notice.modelDate, '2024-12-28');
+  assert.ok(notice.quote.includes('27 Dec... 19:00'), notice.quote);
+  assert.equal(notice.sourcePageUrl, 'https://venue.example/event-details-2/deviant');
+  assert.equal(notice.host, 'venue.example');
+  assert.match(notice.reason, /^date-unsettled:/);
+  assert.equal(notice.event, undefined, 'no event object travels with it');
+  assert.equal(notice.startDate, undefined);
+  // The same page read again names the record once.
+  parser.noteDateUnsettled('DEVIANT', '2024-12-28', quote, 'https://venue.example/event-details-2/deviant');
+  assert.equal(parser.dateUnsettledDrops.length, 1);
 });
 
 // Round three: a festival's ticket page lists the weekend pass beside its
