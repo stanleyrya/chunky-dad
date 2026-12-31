@@ -2660,6 +2660,7 @@ class AiWebParser {
                     };
                     this.applyCardStatedDateOverFlyerDate(event, segment.lines, pageDateContext);
                     this.applyCardDateLineClockOverPoster(event, segment.lines);
+                    this.stampCardDateLineClock(event, segment.lines);
                     // A card whose own lines state no date was dated by
                     // something else in its window — a poster. See
                     // dropMentionsOfSiblingEvents.
@@ -31537,6 +31538,38 @@ TEXT:
         const pad = (value) => String(value).padStart(2, '0');
         const show = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
         console.log(`🕒 CARD CLOCK: "${event.title || 'Unknown'}" — the card's own date line "${card.line}" states ${show(card.startMinutes)}; the record read ${recordClock[0]}, a clock the card's lines never print (its poster's) — the card's clock ships${endNote}`);
+        return true;
+    }
+
+    // WHERE THE CLOCK WAS STATED. A record read by the model carries no
+    // word on whether its clock is the page's or a guess, so the calendar
+    // merge sent every "page says noon, calendar says 11" to the arbiter,
+    // which kept the saved hour as "more plausible" (run 20261231, a
+    // festival programme: noon and 9 PM on the cards, 11 AM and 8 PM kept;
+    // a "Noon – 6 PM" pool party kept its saved 5 AM end). When the card's
+    // own date line names the record's day and states the very clock the
+    // record carries, that line rides along (underscore field, never
+    // serialized) and the merge reads it (SharedCore.sourceStatedClockStands).
+    // Same fail-closed reading as applyCardDateLineClockOverPoster.
+    stampCardDateLineClock(event, segmentLines) {
+        if (!event || !event.startDate || !this.core || typeof this.core.toEpochMillis !== 'function') return false;
+        delete event._cardDateLineClock;
+        const card = this.readCardDateLineClock(segmentLines);
+        if (!card) return false;
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes
+            && (((card.endMinutes - card.startMinutes) + 1440) % 1440) > 720) return false;
+        const timezone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        if (!timezone && !event._timezoneUnresolved) return false;
+        const recordClock = /^(\d{2}):(\d{2})$/.exec(this.readStatedClockTime(event, timezone) || '');
+        if (!recordClock || ((Number(recordClock[1]) * 60) + Number(recordClock[2])) !== card.startMinutes) return false;
+        const local = this.getFlyerLocalDateCandidates(event);
+        if (!local || !local[0]) return false;
+        if (!this.collectCardStatedDates([card.line]).some(date => date.month === local[0].month && date.day === local[0].day)) return false;
+        event._cardDateLineClock = {
+            startMinutes: card.startMinutes,
+            endMinutes: Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes ? card.endMinutes : null,
+            line: card.line
+        };
         return true;
     }
 

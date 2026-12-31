@@ -38163,3 +38163,37 @@ test('address: one door, two postcodes — the curated bar\'s own postcode stand
   assert.equal(core.resolveConflictDeterministically('address',
     '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', { cityKey: 'seattle', barNames: ['Elsewhere'] }), null);
 });
+
+// Run 20261231, a festival programme page: its cards print "Tuesday, January
+// 26 • Noon – 7 PM" and "Monday, January 25 • Noon – 6 PM"; the saved nights
+// said 11 AM and an end at 5 the next morning, and the arbiter kept both as
+// "more plausible".
+test('the page\'s own date line states the clock: a model-read record whose clock its card prints replaces the saved one by rule', async () => {
+  const core = w1210Core();
+  const priorities = { endDate: { merge: 'ai' }, startDate: { merge: 'ai' } };
+  const line = 'Tuesday, January 26 • Noon – 7 PM';
+  const saved = (overrides = {}) => buildSavedTysNight({ name: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), ...overrides });
+  const row = (overrides = {}) => buildTysNight({ title: 'SPLASH POOL PARTY', startDate: new Date('2027-01-26T17:00:00.000Z'), endDate: new Date('2027-01-27T00:00:00.000Z'), _extractionSource: 'ai', _fieldPriorities: priorities, _cardDateLineClock: { startMinutes: 720, endMinutes: 1140, line }, ...overrides });
+
+  const { result, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), row(), {}));
+  assert.equal(new Date(result.startDate).toISOString(), '2027-01-26T17:00:00.000Z', 'noon, as the card says');
+  assert.equal(new Date(result.endDate).toISOString(), '2027-01-27T00:00:00.000Z', '7 PM, as the card says');
+  assert.equal(logs.filter((entry) => /🕰️ MERGE: ".*" field=(startDate|endDate) takes the source's stated clock/.test(entry) && entry.includes(`the page's own date line ("${line}")`)).length, 2, logs.join('\n'));
+  assert.ok(!logs.some((entry) => /AI MERGE/.test(entry)), 'nothing was sent to arbitration');
+
+  const calendarSide = { title: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), timezone: 'America/New_York', city: 'nyc' };
+  const stands = (overrides = {}, field = 'startDate') => { const record = row(overrides); return core.sourceStatedClockStands(field, record, calendarSide, record); };
+  assert.match(stands(), /the page's own date line/);
+  assert.equal(stands({ _cardDateLineClock: undefined }), null, 'no card line: a model\'s read is an opinion, as before');
+  assert.equal(stands({ startDate: new Date('2027-01-26T18:00:00.000Z') }), null, 'the record no longer carries the clock the line states');
+  assert.equal(stands({ _parserConfig: W1210_THOTYSSEY }), null, 'an aggregator never changes a saved field');
+  assert.equal(stands({ _timezoneUnresolved: true }), null);
+  assert.equal(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }, 'endDate'), null, 'the line states no end');
+  assert.match(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }), /states this start/);
+  assert.equal(stands({ endDate: new Date('2027-01-27T01:00:00.000Z') }, 'endDate'), null, 'the record\'s end is not the one the line states');
+
+  // The stamp follows the start through a parser merge, and dies when the start came from elsewhere.
+  const quiet = await w1210Quiet(() => core.mergeParsedEvents(row({ _cardDateLineClock: undefined, description: 'a' }), row({ description: 'a' }), {}));
+  assert.deepEqual(quiet.result._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line });
+  assert.equal(core.getCardDateLineStatedClock('startDate', { ...row(), startDate: new Date('2027-01-26T19:00:00.000Z') }), null);
+});

@@ -28205,6 +28205,14 @@ test('a card\'s own date line states the clock; a clock read off its poster does
     const slip = { title: 'HYDRATE', startDate: new Date('2027-01-31T12:00:00.000Z'), _timezoneUnresolved: true };
     assert.equal(parser.applyCardDateLineClockOverPoster(slip, ['HYDRATE', 'Sun Jan 31 • 12AM–7PM • Hotel Delfin']), false);
     assert.equal(slip.startDate.toISOString(), '2027-01-31T12:00:00.000Z');
+    // The line that states the record's clock rides along for the calendar merge; a clock the line does not state leaves no stamp.
+    const stated = { title: 'SPLASH', startDate: new Date('2027-01-26T12:00:00.000Z'), endDate: new Date('2027-01-26T19:00:00.000Z'), _timezoneUnresolved: true };
+    assert.equal(parser.stampCardDateLineClock(stated, ['SPLASH! POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM']), true);
+    assert.deepEqual(stated._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line: 'Tuesday, January 26 • Noon – 7 PM' });
+    const unstated = { title: 'SPLASH', startDate: new Date('2027-01-26T11:00:00.000Z'), _timezoneUnresolved: true, _cardDateLineClock: { startMinutes: 1 } };
+    assert.equal(parser.stampCardDateLineClock(unstated, ['SPLASH! POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM', 'Brunch from 11 AM']), false);
+    assert.equal(unstated._cardDateLineClock, undefined);
+    assert.equal(parser.stampCardDateLineClock({ title: 'x', startDate: new Date('2027-01-27T12:00:00.000Z'), _timezoneUnresolved: true }, ['Tuesday, January 26 • Noon – 7 PM']), false, 'another day');
     // No resolved zone: no local clock to compare.
     const noZone = { title: 'WOOF', startDate: new Date('2027-01-03T01:00:00.000Z') };
     assert.equal(parser.applyCardDateLineClockOverPoster(noZone, cardLines), false);

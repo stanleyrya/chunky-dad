@@ -24937,6 +24937,17 @@ Rules:
             }
         }
 
+        // The card-line clock stamp follows the start it describes: the
+        // base spread carries newEvent's, which says nothing once the
+        // start came from the other record (getCardDateLineStatedClock
+        // believes a stamp only while the record carries its clock).
+        {
+            const stamps = [newEvent._cardDateLineClock, existingEvent._cardDateLineClock].filter(Boolean);
+            const fitting = stamps.find(stamp => this.getCardDateLineStatedClock('startDate', { ...mergedEvent, _cardDateLineClock: stamp }));
+            if (fitting) mergedEvent._cardDateLineClock = fitting;
+            else delete mergedEvent._cardDateLineClock;
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had
@@ -24996,7 +25007,13 @@ Rules:
     sourceStatedClockStands(fieldName, scraperObject, calendarObject, newEvent) {
         if (fieldName !== 'startDate' && fieldName !== 'endDate') return null;
         if (!scraperObject || !calendarObject) return null;
-        if (this.getRecordExtractionRank(scraperObject) !== 2) return null;
+        // …or the page's own words: a model-read record (rank 1) whose
+        // clock is the one its card's date line prints (see
+        // getCardDateLineStatedClock). Every guard below applies to it too.
+        const cardLine = this.getRecordExtractionRank(scraperObject) === 1
+            ? this.getCardDateLineStatedClock(fieldName, scraperObject)
+            : null;
+        if (this.getRecordExtractionRank(scraperObject) !== 2 && !cardLine) return null;
         if (this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent)) return null;
         if (scraperObject._timezoneUnresolved || scraperObject._endDateDefaulted === true || (newEvent && newEvent._endDateDefaulted === true)) return null;
         // The house closing hour is not a stated end (markHouseClosingEnds).
@@ -25019,7 +25036,7 @@ Rules:
         // A saved day span on another clock (getDisplacedDaySpan) states
         // days and no time at all: the stated clock that starts inside it
         // is the event's, and both ends of the saved span go with it.
-        const savedDaySpan = this.getDisplacedDaySpan(calendarView);
+        const savedDaySpan = cardLine ? null : this.getDisplacedDaySpan(calendarView);
         if (savedDaySpan) {
             if (scrapedStartMs < savedDaySpan.startMs || scrapedStartMs > savedDaySpan.endMs) return null;
             return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; the saved record is whole days on another clock (${savedDaySpan.startDay}${savedDaySpan.endDay !== savedDaySpan.startDay ? ` to ${savedDaySpan.endDay}` : ''}) and states no time`;
@@ -25027,7 +25044,35 @@ Rules:
         const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
         const calendarLocal = this.getMergeLocalStartParts(calendarView);
         if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
+        if (cardLine) {
+            return `the page's own date line ("${cardLine}") states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
+        }
         return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
+    }
+
+    // The card line that states this record's clock, or null. The reader
+    // stamps `_cardDateLineClock` when a listing card's own date line names
+    // the record's day and prints its start ("Tuesday, January 26 • Noon –
+    // 7 PM"); the stamp is believed only while the record still carries
+    // that very clock (a merge may have taken the start or the end from
+    // another record since), and for an end only when the line states a
+    // range.
+    getCardDateLineStatedClock(fieldName, record) {
+        const stamp = record && record._cardDateLineClock;
+        if (!stamp || typeof stamp !== 'object' || typeof stamp.line !== 'string' || !stamp.line.trim()) return null;
+        if (!Number.isFinite(stamp.startMinutes)) return null;
+        const startLocal = this.getMergeLocalStartParts(record);
+        if (!startLocal || startLocal.minutesOfDay !== stamp.startMinutes) return null;
+        if (fieldName === 'endDate') {
+            if (!Number.isFinite(stamp.endMinutes)) return null;
+            const zone = record._timezoneUnresolved ? 'UTC' : this.getEventZone(record);
+            const wall = zone ? this.getZonedWallParts(record.endDate, zone) : null;
+            if (!wall || ((wall.hour * 60) + wall.minute) !== stamp.endMinutes) return null;
+            const startMs = this.toEpochMillis(record.startDate);
+            const endMs = this.toEpochMillis(record.endDate);
+            if (startMs === null || endMs === null || endMs <= startMs || (endMs - startMs) > 12 * 60 * 60 * 1000) return null;
+        }
+        return stamp.line.trim();
     }
 
     // Create complete merged event object that represents exactly what will be saved
