@@ -2088,6 +2088,28 @@ test('redirects: an ordinary redirect is walked by hand to the page it names, th
   });
 });
 
+test('redirects: a chain that comes back to an address it already asked stops at the repeat, and is not kept as a fact about the page', async () => {
+  const shared = withSharedRoot();
+  try {
+    await withRedirectingFetch({
+      'https://loop.example/events': { location: 'https://www.loop.example/events' },
+      'https://www.loop.example/events': { location: 'https://loop.example/events' }
+    }, async ({ calls }) => {
+      const adapter = makeAdapter({ pageCache: { enabled: true, ttlDays: 3 }, politeness: { minHostGapMs: 0, robots: 'off' } });
+      let failure = null;
+      try { await adapter.fetchData('https://loop.example/events'); } catch (error) { failure = error; }
+      assert.ok(failure, 'no page is handed over');
+      assert.match(failure.message, /too many redirects from https:\/\/loop\.example\/events — the chain came back to https:\/\/loop\.example\/events after 2 hops/);
+      const walk = calls.filter(call => call.redirect === 'manual').map(call => call.url);
+      assert.deepEqual(walk.slice(0, 2), ['https://loop.example/events', 'https://www.loop.example/events']);
+      assert.ok(walk.length % 2 === 0 && walk.length <= 8, `each attempt stops after two requests, not twenty-one (made ${walk.length})`);
+      assert.equal(adapter.hasFreshCachedPage('https://loop.example/events'), false, 'nothing is cached as that page');
+    });
+  } finally {
+    shared.restore();
+  }
+});
+
 test('redirects: a cached page remembers where it landed; one that landed on a never-requested host is not served as the page it is filed under', async () => {
   const shared = withSharedRoot();
   try {

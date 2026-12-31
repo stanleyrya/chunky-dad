@@ -14154,10 +14154,20 @@ Rules:
     // the three-day cache life, and 57 city pages of one aggregator were
     // learned as dead ends for thirty. Static + pure: the classifier below
     // and the adapters' failure-note check read this one definition.
+    //
+    // A REDIRECT CHAIN THAT NEVER ARRIVED is the same kind of statement: the
+    // exchange ended with no page and no status, and it is about the hops
+    // that minute (a host flipping between its bare and www names while a
+    // certificate or a CDN rule settles), not about the page. redroom.club
+    // looped once on 2026-12-29, the loop was written into the no-retry
+    // cache, and the venue's listing was then not asked for at all for three
+    // days while the site answered 200 by hand. So "too many redirects" is
+    // never a note and is asked again on the next run; a host that keeps
+    // looping is learned by the dead-end store's two-strike rule instead.
     static isTransportFailureMessage(message) {
         const text = typeof message === 'string' ? message : '';
         if (!text) return false;
-        return /\bfetch failed\b|\bECONNREFUSED\b|\bECONNRESET\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bEHOSTUNREACH\b|\bENETUNREACH\b|\bETIMEDOUT\b|\bEPIPE\b|\bUND_ERR_[A-Z_]+\b|socket hang up|other side closed/i.test(text);
+        return /\bfetch failed\b|\btoo many redirects\b|\bECONNREFUSED\b|\bECONNRESET\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bEHOSTUNREACH\b|\bENETUNREACH\b|\bETIMEDOUT\b|\bEPIPE\b|\bUND_ERR_[A-Z_]+\b|socket hang up|other side closed/i.test(text);
     }
 
     // A failure note is a statement about the PAGE: the status the server
