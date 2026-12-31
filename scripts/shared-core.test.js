@@ -38348,3 +38348,126 @@ test('one night, one verdict: a stored not-bear on a listing row follows the row
   assert.equal(both.bothWays, 1);
   assert.equal(ownKept.length, 1);
 });
+
+// Deck audit 2026-12-31, Oslo: an aggregator's rows said only "Oslo"; the
+// venue+city map lookup lent them a road ("Sven Bruns gate, Oslo",
+// addressSource geo-poi) and the promoter's own page — "Ophelia Bar,
+// Holbergs gate 19" — lost the address arbitration to that road. A series
+// row whose page listed only another night of it kept the map's road too.
+test('crawl-out: a street the row\'s own page states replaces a street the map lent; another night at the same venue gives the venue\'s street', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, 0, 0));
+  const own = 'https://club.example/events/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Sven Bruns gate, Springfield', addressSource: 'geo-poi', location: '59.918974, 10.733822', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bears go Bowling', startDate: at(17, 3), endDate: at(19, 3), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Hammersborggata, Springfield', addressSource: 'geo-poi', location: '59.915776, 10.7507', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 5), endDate: at(23, 5), timezone: 'UTC', bar: 'The Cellar', address: 'Nedre gate, Springfield', addressSource: 'geo-poi', website: own, isBearEvent: true }
+    ] },
+    [own]: { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Holbergs gate 19', addressSource: 'page', location: '59.9185, 10.734', pinSource: 'geocoded-exact' },
+      // The page's only bowling night read is a later one.
+      { title: 'Bears go Bowling', startDate: at(17, 31), endDate: at(19, 31), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Torggata 16, 0181 Springfield', addressSource: 'page', location: '59.9149, 10.7502', pinSource: 'geocoded-exact' },
+      // A page record that names the venue and no street lends nothing.
+      { title: 'Bear Cave', startDate: at(21, 40), endDate: at(23, 40), timezone: 'UTC', bar: 'The Cellar' }
+    ] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+
+  const pub = byTitle('Bear Pub');
+  assert.equal(pub.address, 'Holbergs gate 19', logs.filter(line => /MAP LINE|CRAWL-OUT|MERGE/.test(line)).join('\n'));
+  assert.equal(pub.addressSource, 'page', 'the stamp follows the address that won');
+  assert.equal(pub.location, '59.9185, 10.734', 'and so does the pin of the stated street');
+  assert.equal(logs.filter(line => line.includes('🗺️ MAP LINE: "Bear Pub"')).length, 1);
+
+  const bowling = byTitle('Bears go Bowling');
+  assert.equal(SharedCore.toEpochMillis(bowling.startDate), at(17, 3).getTime(), 'the row keeps its night');
+  assert.equal(bowling.address, 'Torggata 16, 0181 Springfield');
+  assert.equal(bowling.addressSource, 'page');
+  assert.equal(bowling.location, '59.9149, 10.7502');
+  assert.equal(logs.filter(line => line.includes('🗺️ VENUE STREET: "Bears go Bowling"')).length, 1);
+
+  const cave = byTitle('Bear Cave');
+  assert.equal(cave.address, 'Nedre gate, Springfield', 'no stated street, the map\'s line stays');
+  assert.equal(cave.addressSource, 'geo-poi');
+});
+
+test('address merge: a map-lent street yields to a stated numbered line on either side; a stated town decides nothing', () => {
+  const core = new SharedCore({ oslo: { timezone: 'Europe/Oslo', patterns: ['oslo'] } }, { eventSchema: EventSchema });
+  const lent = { address: 'Sven Bruns gate, Oslo', addressSource: 'geo-poi' };
+  const stated = { address: 'Holbergs gate 19', addressSource: 'page' };
+  const run = (a, b) => {
+    const original = console.log;
+    console.log = () => {};
+    try { return core.resolveMapLentAddressConflict(a.address, b.address, { eventTitle: 'Bear Pub', records: { a, b } }); } finally { console.log = original; }
+  };
+  assert.equal(run(lent, stated).winner, 'b');
+  assert.equal(run(stated, lent).winner, 'a');
+  // A saved calendar address carries no stamp: it is a stated line.
+  assert.equal(run({ address: 'Holbergs gate 19' }, lent).winner, 'a');
+  assert.equal(run(lent, { address: 'Oslo', addressSource: 'page' }), null, 'a town names no street');
+  assert.equal(run(lent, { address: 'Karl Johans gate 1', addressSource: 'geo-poi' }), null, 'two map lines');
+  assert.equal(run(stated, { address: 'Torggata 16', addressSource: 'page' }), null, 'two stated lines');
+  assert.equal(run(lent, { address: 'Torggata 16', addressSource: 'inferred' }), null);
+});
+
+// Deck audit 2026-12-31, "New Years Eve" (nyc): one feed row said
+// "Bareburger", "366 W 46th St" (listed as "Bareburger Hell's Kitchen"); a
+// second aggregator's bare "Bareburger" had been filled with the listed
+// 2233 Broadway and its pin, and won as "only incoming has a verified pin".
+test('parser merge: a stated street that is the door of a listed sibling branch beats an address filled from the bare name — name, address and pin follow the door', async () => {
+  const bars = { nyc: [
+    { name: 'Bareburger Hell\'s Kitchen', city: 'nyc', address: '366 W 46th St, New York, NY 10036', coordinates: '40.7605691, -73.9903480' },
+    { name: 'Bareburger', city: 'nyc', address: '2233 Broadway, New York, New York', coordinates: '40.7844043, -73.9799172' },
+    { name: '3 Dollar Bill', city: 'nyc', address: '260 Meserole St, Brooklyn, NY 11206', coordinates: '40.7084144, -73.9380583' },
+    { name: 'The Yard at 9 Bob Note', city: 'nyc', address: '270 Meserole St, Brooklyn, NY 11206', coordinates: '40.7085, -73.9378' }
+  ] };
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york'] } }, { eventSchema: EventSchema, bars });
+  core.bars = bars;
+  const base = { city: 'nyc', bar: 'Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), source: 'ai-web' };
+  const stated = { ...base, title: 'New Years Eve at Bareburger HK', address: '366 W 46th St, New York, NY 10036, USA', addressSource: 'page', location: '40.7606624, -73.9903131', pinSource: 'page' };
+  const filled = { ...base, title: 'Bears 4 Bareburger', address: '2233 Broadway, New York, New York', addressSource: 'curated', location: '40.7844043, -73.9799172', pinSource: 'curated', barSource: 'curated', _curatedVenueFields: { address: 'Bareburger', location: 'Bareburger' } };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let forward;
+  let backward;
+  let unrelated;
+  try {
+    forward = await core.mergeParsedEvents({ ...stated }, { ...filled }, {});
+    backward = await core.mergeParsedEvents({ ...filled }, { ...stated }, {});
+    // Two listed bars with unrelated names: a contradiction, not a branch —
+    // this rule is silent and the ladder decides as before.
+    unrelated = core.resolveSiblingDoorAddressConflict('270 Meserole Street, Brooklyn, NY, 11206', '260 Meserole St, Brooklyn, NY 11206', {
+      cityKey: 'nyc',
+      records: {
+        a: { bar: '3 Dollar Bill', address: '270 Meserole Street, Brooklyn, NY, 11206', addressSource: 'page' },
+        b: { bar: '3 Dollar Bill', address: '260 Meserole St, Brooklyn, NY 11206', addressSource: 'curated' }
+      }
+    });
+  } finally { console.log = original; }
+  for (const merged of [forward, backward]) {
+    assert.equal(merged.bar, 'Bareburger Hell\'s Kitchen');
+    assert.equal(merged.address, '366 W 46th St, New York, NY 10036');
+    assert.equal(merged.addressSource, 'curated');
+    assert.equal(merged.location, '40.7605691, -73.9903480');
+    assert.equal(merged.pinSource, 'curated');
+    assert.equal(merged.barSource, 'curated');
+  }
+  assert.equal(logs.filter(line => line.includes('🚪 ONE NAME, TWO DOORS')).length, 2);
+  assert.equal(unrelated, null);
+  // Both stated, or the stated street at no listed door: silent.
+  assert.equal(core.resolveSiblingDoorAddressConflict(stated.address, filled.address, { cityKey: 'nyc', records: { a: stated, b: { ...filled, addressSource: 'page' } } }), null);
+  assert.equal(core.resolveSiblingDoorAddressConflict('1 Nowhere St, New York', filled.address, { cityKey: 'nyc', records: { a: { ...stated, address: '1 Nowhere St, New York' }, b: filled } }), null);
+});

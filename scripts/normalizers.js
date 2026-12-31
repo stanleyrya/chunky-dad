@@ -2979,7 +2979,12 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
     // normalization spirit as shared-core's findCuratedBarByName, kept
     // token-shaped so the generic-suffix rule can demand full-token alignment.
     tokenizePoiBarName(name) {
-        const tokens = String(name || '')
+        // Accents folded first: the letter class below is plain a-z, so
+        // "Club Café" lost its last letter ("club caf") and read as another
+        // name than the page's "Club Cafe" — a "differs from bar" warning on
+        // nine Boston cards (run 20261231) for one accent.
+        const tokens = this.foldDiacritics(String(name || ''))
+            .replace(/ß/g, 'ss')
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, ' ')
             .split(/\s+/)

@@ -14397,6 +14397,45 @@ test('a page that places its cards in prose: exactly one curated bar named outsi
   } finally { console.log = originalLog; }
 });
 
+// Deck audit 2026-12-31: "Every Sunday at Lumberyard from 2p-7p" also filed
+// the page's Friday and Saturday cards ("BEAR PRIDE | BEACHSIDE BEER BUST")
+// at the bar. The sentence speaks of Sundays.
+test('a page that places its cards in prose: a sentence that names the bar for a weekly day places only the cards on that day', () => {
+  const parser = createParser();
+  parser.core = new SharedCore({ seattle: { timezone: 'America/Los_Angeles', patterns: ['seattle'] } }, { eventSchema: EventSchema });
+  parser.core.bars = { seattle: [{ name: 'The Lumber Yard Bar', city: 'seattle' }] };
+  const page = (hero) => ({ url: 'https://social.example/', html: `<html><body><section><h1>The Weekly Bear Social</h1><h2>${hero}</h2></section><article><h2>Weekly Bear Social</h2><h4>15 AUG 2027 @ 2p-7p</h4></article><article><h2>BEAR PRIDE | BEACHSIDE BEER BUST</h2><h4>21 AUG 2027 @ 2p-9p</h4></article></body></html>` });
+  const card = (title, day, extra) => ({ title, description: 'Come join the bears.', startDate: new Date(Date.UTC(2027, 7, day, 14, 0)), endDate: new Date(Date.UTC(2027, 7, day, 19, 0)), _timezoneUnresolved: true, ...extra });
+  const originalLog = console.log; const lines = []; console.log = (line) => lines.push(String(line));
+  try {
+    const sunday = card('Weekly Bear Social', 15);
+    const friday = card('BEAR PRIDE | MEET AND GREET', 20);
+    const saturday = card('BEAR PRIDE | BEACHSIDE BEER BUST', 21);
+    assert.equal(parser.placeEventsAtPageStatedVenue([sunday, friday, saturday], page('Every Sunday at Lumberyard from 2p-7p'), {}), 1);
+    assert.equal(sunday.bar, 'The Lumber Yard Bar');
+    assert.equal(friday.bar, undefined, 'a Friday card is not what "every Sunday" speaks of');
+    assert.equal(saturday.bar, undefined);
+    assert.equal(saturday.city, undefined, 'nothing of the bar is lent to it');
+    assert.equal(lines.filter((line) => line.includes('🏠📅 PAGE VENUE DAY')).length, 1);
+    assert.match(lines.find((line) => line.includes('🏠📅 PAGE VENUE DAY')), /every Sunday only — 2 card\(s\)/);
+    // "Sundays at …" is the same statement; a resolved clock is read in the bar's zone
+    // (Sunday 01:00 UTC is Saturday evening in Seattle).
+    const lateSaturday = { title: 'Late', startDate: new Date(Date.UTC(2027, 7, 22, 1, 0)), timezone: 'America/Los_Angeles' };
+    const again = card('Weekly Bear Social', 22);
+    assert.equal(parser.placeEventsAtPageStatedVenue([again, lateSaturday], page('Sundays at Lumberyard'), {}), 1);
+    assert.equal(lateSaturday.bar, undefined);
+    // No weekly day in the sentence: every card is placed, as before.
+    const anyDay = card('BEAR PRIDE | BEACHSIDE BEER BUST', 21);
+    lines.length = 0;
+    assert.equal(parser.placeEventsAtPageStatedVenue([anyDay], page('All our socials are at Lumberyard'), {}), 1);
+    assert.equal(anyDay.bar, 'The Lumber Yard Bar');
+    assert.equal(lines.filter((line) => line.includes('PAGE VENUE DAY')).length, 0);
+    // A date that happens to fall on a Sunday is not a cadence.
+    const dated = card('BEAR PRIDE | MEET AND GREET', 20);
+    assert.equal(parser.placeEventsAtPageStatedVenue([dated], page('Sunday 15 August at Lumberyard'), {}), 1);
+  } finally { console.log = originalLog; }
+});
+
 test('page flight data: a listing that says "more" is read through the door its own bundle names, to the end; a robots-closed door means first page only', async () => {
   const parser = createParser();
   const row = (n) => ({ id: 'e' + n, slug: 'party-' + n, name: 'Party ' + n, start_date: '2026-11-' + String(10 + n).padStart(2, '0'), start_time: '21:00:00', end_time: '03:00:00', city: { name: 'Sydney' }, place: { name: 'ARQ' }, images: [] });
@@ -28153,4 +28192,25 @@ test('single-event page: the text of cards that link other pages of the site sta
     festival('bw-pool', 'Pool Party', '24 Jan 2027, 12:00 – 18:00'),
     festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
   ], 'Bear Week 2027'), "a festival's own programme rows");
+});
+
+// Deck audit 2026-12-31, "Bear Summer Berlin": an aggregator's venue field
+// said "Multiple venues throughout Berlin" and the card's map link searched
+// for that phrase.
+test('bar plausibility: a count of places ("Multiple venues throughout Berlin") is not a venue; a bar with such a word in its name is', () => {
+  const parser = createParser();
+  const originalLog = console.log; const lines = []; console.log = (line) => lines.push(String(line));
+  try {
+    for (const bar of ['Multiple venues throughout Berlin', 'Various locations', 'several bars in the Castro', 'Different Venues']) {
+      const event = parser.applyBarPlausibilityGate({ title: 'Bear Summer', bar, address: 'Berlin' });
+      assert.equal(event.bar, undefined, bar);
+      assert.equal(event.address, 'Berlin', 'the town the row states stays');
+    }
+    for (const bar of ['Several Sins', 'The Various', 'Club Multiple', 'Venues Bar']) {
+      assert.equal(parser.applyBarPlausibilityGate({ title: 'Bear Night', bar }).bar, bar, bar);
+    }
+    assert.equal(lines.filter((line) => line.includes('several places — a count of venues is not a venue')).length, 4);
+  } finally { console.log = originalLog; }
+  assert.equal(SharedCore.isPlaceholderVenueText('Multiple venues throughout Berlin'), true);
+  assert.equal(SharedCore.isPlaceholderVenueText('Several Sins'), false);
 });

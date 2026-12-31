@@ -36821,7 +36821,18 @@ TEXT:
         if (/(?:^|[^a-z])(?:tba|tbc|tbd)(?:[^a-z]|$)/i.test(text)) return true;
         if (/\bto\s+be\s+(?:announced|confirmed|advised)\b/i.test(text)) return true;
         if (/^(?:venue|location|address|secret\s+(?:venue|location))$/i.test(text)) return true;
+        if (this.isSeveralPlacesVenueName(text)) return true;
         return false;
+    }
+
+    // "Multiple venues throughout Berlin", "Various locations": a count of
+    // places, not a place. A festival row on an aggregator carried the first
+    // as its venue (deck audit 2026-12-31) and the card's map link searched
+    // for it. The value opens with the quantifier and its plural noun — a
+    // bar that merely has such a word in its name ("Several Sins") is not
+    // this shape.
+    isSeveralPlacesVenueName(name) {
+        return /^(?:multiple|various|several|many|different)\s+(?:venues|locations|places|bars|clubs|sites)\b/i.test(String(name || '').trim());
     }
 
     // Coordinate candidates from the Google Maps links a ticketing page embeds
@@ -37320,8 +37331,26 @@ TEXT:
             return 0;
         }
         const timezone = typeof this.core.getCityTimezone === 'function' ? this.core.getCityTimezone(city) : '';
+        // …AND ONLY FOR THE DAYS THE SENTENCE SPEAKS OF. "Every Sunday at
+        // Lumberyard from 2p-7p" places the Sunday cards; it says nothing
+        // about a Friday welcome party or a Saturday "Beachside Beer Bust"
+        // on the same page (deck audit 2026-12-31: both were filed at the
+        // bar, 2 of the page's 55 cards). When every piece of the page's
+        // text that names the bar also states a weekly day ("every
+        // Sunday", "Sundays"), a card on another weekday is left without
+        // a venue — flagged here, never dropped. A sentence that names the
+        // bar and no day places every card, as before.
+        const statedWeekdays = this.getPageProseVenueWeekdays(html, city, bar);
+        const outOfCadence = [];
         let placed = 0;
         for (const event of unplaced) {
+            if (statedWeekdays) {
+                const weekday = this.getPageProseCardWeekday(event, timezone);
+                if (weekday !== null && !statedWeekdays.has(weekday)) {
+                    outOfCadence.push(event);
+                    continue;
+                }
+            }
             event.bar = bar.name;
             event.barSource = 'page-prose';
             event._barFromPageProse = true;
@@ -37337,7 +37366,53 @@ TEXT:
             placed++;
         }
         console.log(`🏠 PAGE VENUE: ${pageUrl} names one curated bar in its own words — "${bar.name}" (${city}); ${placed} card(s) stating no venue placed there`);
+        if (outOfCadence.length > 0) {
+            const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            console.log(`🏠📅 PAGE VENUE DAY: ${pageUrl} names "${bar.name}" for ${[...statedWeekdays].sort().map(day => `every ${dayNames[day]}`).join(' and ')} only — ${outOfCadence.length} card(s) on another weekday keep no venue: ${outOfCadence.slice(0, 6).map(event => `"${event.title || 'event'}"`).join(', ')}`);
+        }
         return placed;
+    }
+
+    // The weekdays (0 = Sunday) the page's prose ties the bar to, or null
+    // when any piece of text naming the bar states no weekly day — then the
+    // sentence is about the page, not about one cadence. A piece is the
+    // text between two tags of the page's own content.
+    getPageProseVenueWeekdays(html, city, bar) {
+        if (!this.core || typeof this.core.findCuratedBarsNamedInText !== 'function') return null;
+        const body = this.splitPageChrome(String(html || '')).body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+        const pieces = body.split(/<[^>]+>/).map(piece => this.normalizeWhitespace(this.decodeBasicEntities(piece))).filter(Boolean);
+        const words = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+        const cadence = new RegExp(`\\bevery\\s+(${words.join('|')})s?\\b|\\b(${words.join('|')})s\\b`, 'gi');
+        const days = new Set();
+        let naming = 0;
+        for (const piece of pieces) {
+            if (!this.core.findCuratedBarsNamedInText(piece).some(hit => hit.city === city && hit.bar.name === bar.name)) continue;
+            naming++;
+            const found = [...piece.matchAll(cadence)].map(match => words.indexOf(String(match[1] || match[2]).toLowerCase()));
+            if (found.length === 0) return null;
+            for (const day of found) days.add(day);
+        }
+        return naming > 0 && days.size > 0 ? days : null;
+    }
+
+    // The weekday of a card's start where the bar is: the wall clock itself
+    // while the zone is still unresolved, the bar's (or the card's own)
+    // zone otherwise. null when there is no readable start.
+    getPageProseCardWeekday(event, barTimezone) {
+        const ms = this.core && this.core.constructor && typeof this.core.constructor.toEpochMillis === 'function'
+            ? this.core.constructor.toEpochMillis(event && event.startDate)
+            : new Date(event && event.startDate).getTime();
+        if (!Number.isFinite(ms)) return null;
+        const date = new Date(ms);
+        if (event._timezoneUnresolved === true) return date.getUTCDay();
+        const zone = (typeof event.timezone === 'string' && event.timezone.trim()) || barTimezone || 'UTC';
+        try {
+            const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'long' }).format(date).toLowerCase();
+            const index = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(name);
+            return index >= 0 ? index : null;
+        } catch (error) {
+            return date.getUTCDay();
+        }
     }
 
     // Stamp each produced event with its page's registrable host (internal
@@ -38678,6 +38753,7 @@ TEXT:
         let reason = '';
         if (this.looksLikeMarkupFragment(bar)) reason = 'markup fragment — not a venue name';
         else if (this.isAddressShapedBarValue(bar)) reason = 'address-shaped';
+        else if (this.isSeveralPlacesVenueName(bar)) reason = 'several places — a count of venues is not a venue';
         else if (this.isPlaceholderVenueName(bar)) reason = 'placeholder — venue not announced';
         else if (this.isDomainShapedBarValue(bar)) reason = 'website domain — not a venue name';
         else reason = this.getCityShapedBarRejection(bar, event, cityConfig);
