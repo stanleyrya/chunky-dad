@@ -21259,6 +21259,28 @@ test('date wording: the page check reads an ordinal before the month', () => {
   assert.equal(logs.filter(line => /DATE WORDING: "2026-09-16"/.test(line)).length, 1);
 });
 
+test('date wording: the page check reads a month cut short with a full stop', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-10-01T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, OCT. 24 10PM-3AM WOLFTONES PRESENTS WITCH PLEASE'), '2026-10-24'), true);
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, JAN. 2'), '2027-01-02'), true);
+    assert.equal(parser.hasDateEvidence(ctx('SEPT. 16-19, 2027'), '2027-09-16'), true);
+    assert.equal(parser.hasDateEvidence(ctx('THURSDAY NOV. 5th 7PM'), '2026-11-05'), true);
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, OCT. 24'), '2026-10-25'), false, 'another day');
+    assert.equal(parser.hasDateEvidence(ctx('SATURDAY, OCT. 245 Main St'), '2026-10-24'), false, 'part of a longer number');
+    assert.equal(parser.hasDateEvidence(ctx('open every night in Dec. 10pm to close'), '2026-12-10'), false, 'a clock, not a day');
+    assert.equal(parser.hasDateEvidence(ctx('FRIDAY, OCT. 24'), '2026-10-24'), false, '24 Oct 2026 is a Saturday, and so is no year the repair would pick');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-10-24" is on the page as "oct\. 24" \(dotted month abbreviation\)/.test(line)), 'the rule logs when it fires');
+});
+
 test('date wording: a word names a weekday only when it can name one day', () => {
   const parser = new AiWebParser({ normalizeUrl: u => u });
   assert.equal(parser.weekdayNamedByWord('sunday'), 0);

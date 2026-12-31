@@ -27756,6 +27756,8 @@ TEXT:
     // the page in one of the wordings below). One family per rule:
     //   • 'ordinal before the month' — "20th September", "Sunday 27th
     //     September", "1st of October", "25th. Oct", "27. Sept", "07Feb2027".
+    //   • 'dotted month abbreviation' — "JAN. 2", "SATURDAY, OCT. 24",
+    //     "Sept. 16-19, 2027", "Nov. 5th".
     // Each match is one calendar day, exactly as specific as "sep 20": the
     // number is bounded on both sides (never a year's or a clock's digits)
     // and the month name ends at a word boundary.
@@ -27786,6 +27788,12 @@ TEXT:
         });
         // The weekdays this value can still have: its own, and the one it
         // gets if the year repair (adjustLikelyEventYear) moves its year.
+        // "jan. 2", "saturday, oct. 24", "sept. 16-19", "nov. 5th": the
+        // month is cut short with a full stop. Not a clock ("dec. 10pm").
+        patterns.push({
+            family: 'dotted month abbreviation',
+            regex: new RegExp(`(?:^|[^a-z])(${alternation(english)}\\.\\s*0?${day}(?:st|nd|rd|th)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+        });
         const valueWeekdays = new Set();
         if (Number.isFinite(year) && year > 0) {
             const asGiven = new Date(year, month - 1, day, 12);
