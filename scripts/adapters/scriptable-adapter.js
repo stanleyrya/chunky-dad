@@ -4671,6 +4671,21 @@ class ScriptableAdapter {
               // Note: Scriptable cannot read or write the native CalendarEvent.url field,
               // so URL data is stored exclusively as "website:" in notes.
               targetEvent.title = event.title;
+              // THE SWITCH BEFORE THE DATES. A saved all-day record whose
+              // event now states a time must stop being all-day BEFORE the
+              // times are assigned: while the switch is on, EventKit keeps
+              // whole days, so the new start and end are held at this
+              // device's day bounds and stay there when the switch goes off
+              // afterwards. EAGLE LA MR LEATHER 2027 CONTEST (9 Jan, Los
+              // Angeles) was saved at 2027-01-09T05:00:00Z — Eastern midnight,
+              // the evening of 8 Jan in its own city — after the 11-13 run
+              // logged "the saved event is all-day; this run found a time".
+              if (targetEvent.isAllDay === true && !SharedCore.isWholeDayEvent(event)) {
+                targetEvent.isAllDay = false;
+                console.log(
+                  `📱 Scriptable: "${event.title}" was saved all-day and now has a time — all-day switched off before its times are written`,
+                );
+              }
               // Same typed-setter hazard as the create path below.
               targetEvent.startDate = this.toCalendarWriteDate(event.startDate);
               // Never CLEAR a stored end: EventKit rejects an endless event
