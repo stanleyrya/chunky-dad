@@ -27701,6 +27701,33 @@ test('poster spelling: a venue read off a poster takes the spelling the page tex
   assert.ok(logs.some(line => /🔤 POSTER SPELLING: "ISLAND BEAR WEEKEND" venue "The Trust Pool Club" → "The Tryst Pool Club"/.test(line)), 'the rule logs when it fires');
 });
 
+// Live run 2026-12-30: the rule above never fired for the card it was written
+// for. A single-event page reaches normalizeAiEvent with the poster readings
+// glued in front of its html (extractSingleEvent), so "The Trust POOL CLUB" was
+// always "on the page". The page's own text is htmlWithoutOcr.
+test('poster spelling: on a single-event page the page text is read without the poster readings in front of it', () => {
+  const parser = createParser();
+  parser.now = FROZEN_NOW;
+  const cityConfig = { nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc', 'fire island'] } };
+  const page = '<html><body><h1>Island Bear Weekend</h1><p>Mega Pool Party at The Tryst Pool Club plus High and Low Tea.</p></body></html>';
+  const poster = 'MEGA\nPool Party\nThe Trust POOL CLUB\nFIRE ISLAND';
+  const htmlData = {
+    url: 'https://promoter.example/weekend',
+    html: `OCR_IMAGE_TEXT: ${poster}\n\n${page}`,
+    htmlWithoutOcr: page,
+    ocrResults: [{ url: 'https://promoter.example/poster.jpg', text: poster }]
+  };
+  const event = parser.normalizeAiEvent({
+    title: 'ISLAND BEAR WEEKEND',
+    bar: 'The Trust POOL CLUB',
+    startDate: '2026-07-17',
+    startTime: '20:00',
+    city: 'nyc'
+  }, {}, htmlData, cityConfig, null);
+  assert.ok(event, 'event should normalize');
+  assert.equal(event.bar, 'The Tryst Pool Club');
+});
+
 test('sign-up place: a venue every line introduces as where to sign up is dropped', () => {
   const parser = createParser();
   const poster = [

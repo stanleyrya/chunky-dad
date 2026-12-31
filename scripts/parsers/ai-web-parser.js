@@ -32353,7 +32353,13 @@ TEXT:
                 ...this.extractBodyParts(htmlData && htmlData.html)
             ]);
             this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
-            this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
+            // The page's OWN words: on this path htmlData.html carries the
+            // poster readings in front of the page (extractSingleEvent), so
+            // the misread name is always "on the page" and the guard below
+            // stayed silent on the live run of 2026-12-30 for the very card
+            // it was written for. htmlWithoutOcr is the site's text alone.
+            const ownPageHtml = htmlData && typeof htmlData.htmlWithoutOcr === 'string' ? htmlData.htmlWithoutOcr : (htmlData && htmlData.html);
+            this.applyPageSpellingToPosterVenue(event, ownPageHtml, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 
