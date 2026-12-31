@@ -7567,8 +7567,13 @@ class SharedCore {
     // stamped _cityConflictWithheld with both and never written
     // (filterEventsForExecution). No fact → nothing changes; a default still
     // fills what nothing else states.
-    // The start is NOT moved: after a merge nobody can say which zone the
-    // clock was read in, so the instant stands and the line says so.
+    // The start is moved only when the record itself says its clock was a
+    // wall clock read in the zone being left (rereadWallClockInZone, the
+    // _wallClockZone stamp of that very instant): then the wall clock is
+    // what the page stated, and it is read again in the new zone. With no
+    // such stamp — an instant the source stated, a start a merge took from
+    // another record — nobody can say which zone the clock was read in, so
+    // the instant stands and the line says so.
     // Returns 'moved', 'conflict' or ''.
     settleCityFromPlaceFacts(event, options = {}) {
         if (!event || typeof event !== 'object') return '';
@@ -7596,7 +7601,13 @@ class SharedCore {
         let zoneNote = '';
         if (newZone && (!ownZone || ownZone === oldZone) && ownZone !== newZone) {
             event.timezone = newZone;
-            zoneNote = ownZone ? `; zone ${ownZone} → ${newZone}, the start is the instant it was read as` : `; zone ${newZone}`;
+            const reread = ownZone ? this.rereadWallClockInZone(event, ownZone, newZone) : null;
+            zoneNote = !ownZone ? `; zone ${newZone}`
+                : reread ? `; zone ${ownZone} → ${newZone}`
+                    : `; zone ${ownZone} → ${newZone}, the start is the instant it was read as`;
+            if (reread) {
+                console.log(`🕰️ WALL CLOCK: "${title}" — its start ${reread.wall} was a wall clock read in ${ownZone}, the zone of the city it was wrongly filed under; read again in ${newZone}: ${reread.from} → ${reread.to}${reread.end ? `, end ${reread.end}` : ''}`);
+            }
         }
         event._cityMovedFrom = filed;
         event.city = city;
@@ -7604,6 +7615,61 @@ class SharedCore {
         const stage = options && options.stage ? ` (${options.stage})` : '';
         console.log(`🧭 CITY: "${title}" was filed under ${filed} ${how}, but ${facts.map(fact => fact.evidence).join(' and ')} — the place decides: filed under ${city}${zoneNote}${stage}`);
         return 'moved';
+    }
+
+    // A WALL CLOCK BELONGS TO THE PLACE, NOT TO THE ZONE IT WAS FIRST READ
+    // IN. "Friday 26th March 2027 at 9:00 PM" at a Manchester venue named
+    // "New York New York" (outsavvy.com, deck audit 2026-12-31): the venue
+    // name filed the page under nyc, its 21:00 was anchored as New York
+    // time, and when the page pin moved the record to manchester the
+    // instant was kept — the card read Saturday 1:00 AM, four hours late
+    // and on the wrong day.
+    // Every reader that anchors a zone-less clock in a zone stamps
+    // _wallClockZone = { zone, start, end } with the instants it produced
+    // (stampWallClockZone). The stamp is used only while it still describes
+    // the record: same zone as the one being left, same start instant. A
+    // start a merge took from another record, or one the source stated as
+    // an instant, carries no matching stamp and is never moved.
+    // The end follows when it is the stamped end; an end from elsewhere
+    // keeps its distance from the start (the duration is what was stated).
+    // Returns { wall, from, to, end } or null.
+    rereadWallClockInZone(event, fromZone, toZone) {
+        if (!event || typeof event !== 'object' || !fromZone || !toZone || fromZone === toZone) return null;
+        if (event._timezoneUnresolved) return null;
+        const stamp = event._wallClockZone;
+        if (!stamp || typeof stamp !== 'object' || stamp.zone !== fromZone) return null;
+        const startMillis = this.toEpochMillis(event.startDate);
+        if (startMillis === null || stamp.start !== startMillis) return null;
+        const reread = (millis) => {
+            const wall = this.getZonedWallParts(millis, fromZone);
+            if (!wall) return null;
+            const asUtc = new Date(Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second));
+            const converted = this.convertWallClockDateToUtc(asUtc, toZone);
+            return converted && !isNaN(converted.getTime()) ? { millis: converted.getTime(), wall: asUtc.toISOString().slice(0, 16) } : null;
+        };
+        const start = reread(startMillis);
+        if (!start || start.millis === startMillis) return null;
+        const keepType = (original, millis) => this.isDateLike(original) ? new Date(millis) : new Date(millis).toISOString();
+        const endMillis = this.toEpochMillis(event.endDate);
+        let newEndMillis = null;
+        if (endMillis !== null) {
+            const end = stamp.end === endMillis ? reread(endMillis) : null;
+            newEndMillis = end ? end.millis : endMillis + (start.millis - startMillis);
+        }
+        const from = new Date(startMillis).toISOString();
+        event.startDate = keepType(event.startDate, start.millis);
+        if (newEndMillis !== null) event.endDate = keepType(event.endDate, newEndMillis);
+        event._wallClockZone = { zone: toZone, start: start.millis, end: newEndMillis };
+        return { wall: start.wall, from, to: new Date(start.millis).toISOString(), end: newEndMillis !== null ? new Date(newEndMillis).toISOString() : '' };
+    }
+
+    // The mark rereadWallClockInZone reads: this record's start (and end)
+    // are a zone-less wall clock that was anchored in `zone`.
+    static stampWallClockZone(event, zone) {
+        if (!event || typeof event !== 'object' || !zone) return;
+        const start = SharedCore.toEpochMillis(event.startDate);
+        if (start === null) return;
+        event._wallClockZone = { zone, start, end: SharedCore.toEpochMillis(event.endDate) };
     }
 
     settleCitiesFromPlaceFacts(events, options = {}) {
@@ -24804,6 +24870,21 @@ Rules:
                 }
             }
         }
+        // The same for _wallClockZone (rereadWallClockInZone): the stamp
+        // describes one start instant, so the merged record carries the
+        // stamp of whichever record its final start is — or none.
+        {
+            const finalStart = SharedCore.toEpochMillis(mergedEvent.startDate);
+            const describesFinalStart = (record) => record && record._wallClockZone && typeof record._wallClockZone === 'object'
+                && record._wallClockZone.start === finalStart;
+            if (finalStart !== null && describesFinalStart(newEvent)) {
+                mergedEvent._wallClockZone = { ...newEvent._wallClockZone };
+            } else if (finalStart !== null && describesFinalStart(existingEvent)) {
+                mergedEvent._wallClockZone = { ...existingEvent._wallClockZone };
+            } else {
+                delete mergedEvent._wallClockZone;
+            }
+        }
 
         if (mergeDecisions.length > 0) {
             // "updated" means the merge changed the outgoing record: only count
@@ -27277,6 +27358,9 @@ Rules:
         event.endDate = reanchor(event.endDate);
         event.timezone = timezone;
         delete event._timezoneUnresolved;
+        // The clock was zone-less and this zone was the city's: say so, for
+        // the day the city turns out to be another one (rereadWallClockInZone).
+        SharedCore.stampWallClockZone(event, timezone);
 
         // Same realm hazard as reanchor above: this formatter printed
         // `Date.prototype.toString()` output ("Fri Aug 14 2026 17:00:00

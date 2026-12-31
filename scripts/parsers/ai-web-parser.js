@@ -17149,6 +17149,13 @@ class AiWebParser {
                     event.endDate = endReanchor.date;
                 }
             }
+            // The start is now this zone's reading of the page's wall
+            // clock, not the instant the page stated: marked, so a later
+            // change of city reads the same clock in the right zone
+            // (SharedCore.rereadWallClockInZone).
+            if (startReanchor) {
+                event._wallClockZone = { zone: event.timezone, start: event.startDate.getTime(), end: event.endDate ? event.endDate.getTime() : null };
+            }
         }
         // Dates without an explicit offset are wall-clock times anchored as UTC;
         // LocationNormalizer re-anchors them once the city/timezone is known.
