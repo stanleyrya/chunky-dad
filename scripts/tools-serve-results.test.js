@@ -3301,6 +3301,8 @@ test('a day inside a sentence is worded in the event\'s own zone: "Sat, Nov 14",
   const { renderReviewPriorRow } = require('../tools/serve-results');
   const prior = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T18:00:00.000Z', night: '2026-12-05', drift: ['title'] }, { timezone: 'America/Chicago', startDate: '2026-12-13T03:00:00.000Z' });
   assert.ok(prior.includes("You approved this party's Sat, Dec 5 night on Sat, Nov 14. This night differs: title."), prior);
+  const late = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T03:00:00.000Z', drift: ['title'] }, { timezone: 'America/Los_Angeles', startDate: '2026-12-13T03:00:00.000Z' });
+  assert.ok(late.includes('You approved this on Sat, Nov 14.'), 'a swipe keeps its stored day, the one the verdict store lines name');
   const ctx = buildReviewCtx();
   const gone = (deepCheck) => renderReviewCard({ kind: 'gone', key: 'g', proposal: { kind: 'gone', reason: 'gone', title: 'T', startDate: '2026-12-31T05:00:00.000Z', timezone: 'America/New_York', city: 'nyc', uid: 'ABCDEFGH1', source: 'S', host: 'h.example', siteEvents: 3, missedRuns: 4, deepCheck } }, ctx);
   assert.ok(gone({ verdict: 'unknown', at: '2026-12-30T10:00:00.000Z' }).includes('🔎 deep check (Wed, Dec 30): could not tell — the site’s own pages did not settle it either way'));
@@ -3317,4 +3319,11 @@ test('an update whose new end is the 3 h default says so in the Ends row, as the
   assert.match(defaulted, /data-field="endDate">.*?<span class="now">5:00 PM <span class="chg-default">3 h default — no end listed<\/span><\/span>/);
   assert.equal(defaulted.split('class="chg-default"').length - 1, 1, 'only the end is a default');
   assert.ok(!card({}).includes('chg-default'), 'a stated end is printed as it is');
+});
+
+test('the compare-nights table says it scrolls sideways: a line of words and an edge that glows while columns are cut off', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('<div class="night-hint">↔ swipe the table sideways for every column</div><div class="night-table"><table>'));
+  assert.match(html, /\.night-table \{ overflow-x:auto;[^}]*no-repeat local,[^}]*no-repeat scroll;/, 'the glow stays, its cover scrolls with the table');
+  assert.ok(html.includes('@media (min-width:700px) { .night-hint { display:none; } }'));
 });
