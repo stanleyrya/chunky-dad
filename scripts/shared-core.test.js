@@ -38197,3 +38197,47 @@ test('the page\'s own date line states the clock: a model-read record whose cloc
   assert.deepEqual(quiet.result._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line });
   assert.equal(core.getCardDateLineStatedClock('startDate', { ...row(), startDate: new Date('2027-01-26T19:00:00.000Z') }), null);
 });
+
+// Run 20261231, "Bear Cave" (Oslo): the aggregator's row ended at 3 am and
+// linked the party's own post, which the link budget never reached; the
+// organizer's listing on the same site, opened through other rows' links,
+// said "10:00 pm - 2:00 am" and its record was dropped as a sibling.
+test('crawl-out: a page that is read also answers a record pointing at another page of the same site; siblings nobody listed stay out', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const listing = 'https://club.example/en/events/';
+  const post = 'https://club.example/en/2026/11/bear-cave-8/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', ticketUrl: listing, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(2, 0, 3), timezone: 'UTC', bar: 'The Cellar', website: post, isBearEvent: true }
+    ] },
+    [listing]: { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', address: '1 Hall St, Springfield' },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(1, 0, 3), timezone: 'UTC', bar: 'The Cellar', address: '2 Cellar St, Springfield' },
+      { title: 'Bear Pub', startDate: at(19, 0, 5), endDate: at(23, 0, 5), timezone: 'UTC', bar: 'The Pub', address: '3 Pub St, Springfield' }
+    ] },
+    [post]: { events: [] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], maxAdditionalUrls: 1, ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const events = results.parserResults[0].events;
+  const ms = (value) => SharedCore.toEpochMillis(value);
+  const cave = events.find(event => event.title === 'Bear Cave');
+  assert.ok(cave, events.map(event => event.title).join(', '));
+  assert.equal(ms(cave.endDate), at(1, 0, 3).getTime(), 'the end the site\'s own listing states');
+  assert.equal(cave.address, '2 Cellar St, Springfield');
+  assert.equal(cave.website, post, 'the record keeps its own link');
+  assert.ok(!events.some(event => event.title === 'Bear Pub'), 'a sibling no record points at is never added');
+  assert.ok(logs.some(line => line.startsWith('🧭🏠 CRAWL-OUT SAME SITE: Bear Listing — 1 record(s)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.includes('🧭 CRAWL-OUT: "Bear Cave" ← ' + listing + ' (another page of the site its link points into)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+});

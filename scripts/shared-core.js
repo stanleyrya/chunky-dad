@@ -21969,6 +21969,8 @@ Rules:
 
         const tally = { past: 0, covered: 0, alreadyRead: 0, leftToOwner: 0, noLink: 0 };
         const links = new Map();
+        // The sites each record's own links point into (see SAME SITE below).
+        const linkHostsByEvent = new Map();
         for (const event of list) {
             if (!event || typeof event !== 'object' || event._chimeraWithheld) continue;
             const startMs = SharedCore.toEpochMillis(event.startDate);
@@ -21992,6 +21994,8 @@ Rules:
                 if (this.findOtherParserOwningUrl(normalized, mainConfig, parserConfig)) { tally.leftToOwner += 1; accounted = true; continue; }
                 if (this.hasProcessedUrl(processedUrls, normalized)) { tally.alreadyRead += 1; accounted = true; continue; }
                 usable += 1;
+                if (!linkHostsByEvent.has(event)) linkHostsByEvent.set(event, new Set());
+                linkHostsByEvent.get(event).add(host);
                 if (!links.has(key)) links.set(key, { url: normalized, parents: [], lacksStreet: false, soonestMs: Infinity });
                 const entry = links.get(key);
                 entry.parents.push(event);
@@ -22014,9 +22018,27 @@ Rules:
 
         const keptCollector = [];
         const enrichOnlyByUrl = {};
+        // SAME SITE. A page that is read may also answer a record that
+        // points at ANOTHER page of the same site: the organizer's listing,
+        // reached through four records' links, states "Bear Cave, January
+        // 23, 10:00 pm - 2:00 am", and the aggregator's record for that
+        // night links the party's own post on that site, which the budget
+        // never reached (run 20261231: 59 of 171 links followed). The page
+        // record was thrown away as "a sibling" and the aggregator's 3 am
+        // end shipped. Such a record joins the page's parents — after the
+        // records that do point at it — and is answered only through the
+        // dedup's own same-event identity (the pointer rungs need a
+        // pointer it does not have); the fold below then treats it like
+        // any other record its own site answered.
+        const sameSiteRows = new Set();
         for (const entry of chosen) {
+            const entryHost = hostOf(entry.url);
+            const sameSite = entryHost
+                ? list.filter(event => !entry.parents.includes(event) && linkHostsByEvent.has(event) && linkHostsByEvent.get(event).has(entryHost))
+                : [];
+            for (const event of sameSite) sameSiteRows.add(event);
             enrichOnlyByUrl[this.getUrlDedupeKey(entry.url)] = {
-                parentEvents: entry.parents,
+                parentEvents: sameSite.length > 0 ? [...entry.parents, ...sameSite] : entry.parents,
                 parentTitle: entry.parents.length === 1 ? (entry.parents[0].title || 'event') : `${entry.parents.length} events`,
                 parentUrl: String(entry.parents[0]._sourcePageUrl || (Array.isArray(parserConfig.urls) ? parserConfig.urls[0] : '') || ''),
                 // An aggregator names the event's page in `website` as often
@@ -22026,6 +22048,9 @@ Rules:
                 standingPageNights: true,
                 keptCollector
             };
+        }
+        if (sameSiteRows.size > 0) {
+            console.log(`🧭🏠 CRAWL-OUT SAME SITE: ${sourceName} — ${sameSiteRows.size} record(s) point at another page of a site being read; the page that is read may answer them too (same-event identity only)`);
         }
         const pageRecords = [];
         const unreadPages = [];
@@ -22203,7 +22228,7 @@ Rules:
                 const now = show(merged[field]);
                 if (was !== now) changes.push(field === 'description' ? 'description' : `${field} ${was} → ${now}`);
             }
-            console.log(`🧭 CRAWL-OUT: "${before.title || 'event'}" ← ${url}: ${changes.length > 0 ? changes.join('; ') : 'confirmed, nothing new'}`);
+            console.log(`🧭 CRAWL-OUT: "${before.title || 'event'}" ← ${url}${sameSiteRows.has(parent) ? ' (another page of the site its link points into)' : ''}: ${changes.length > 0 ? changes.join('; ') : 'confirmed, nothing new'}`);
             current.set(parent, merged);
         }
         const result = list.map(event => current.get(event) || event);
