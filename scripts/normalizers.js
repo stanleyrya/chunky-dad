@@ -3003,6 +3003,40 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
         return poiStripped === barFull || poiFull === barStripped || poiStripped === barStripped;
     }
 
+    // The venue+city rescue rung asks the map for a NAME ("Island House,
+    // Miami") and carries no street line. When the event itself states a
+    // numbered street ("1129 Fleming St.") and the hit's own addressdetails
+    // name a DIFFERENT street ("1428 Collins Avenue"), the hit is a same-named
+    // place, not this venue: run 20261226 pinned a Key West pool party on a
+    // Miami Beach guest house 250 km away, stamped geocoded-exact, and the
+    // POI-name check then "corroborated" the bar with the very name the query
+    // had asked for. On the phone the Apple reverse cross-check catches this;
+    // a Node run has no reverse geocoder, and the answer already says which
+    // street it is on. Returns the hit's street line when it contradicts the
+    // stated one, '' otherwise (no road on the hit, nothing comparable, or the
+    // same street — a different house number on the same street is left to
+    // the existing checks).
+    venueRescueHitContradictsStatedStreet(result, address) {
+        const details = result && typeof result.address === 'object' && result.address ? result.address : {};
+        const clean = value => (typeof value === 'string' || typeof value === 'number') ? String(value).trim() : '';
+        const road = clean(details.road) || clean(details.pedestrian);
+        if (!road) return '';
+        const houseNumber = clean(details.house_number);
+        // A stated line carrying the hit's own postcode agrees with it about
+        // where the place is ("U-Bhf Schlesisches Tor, 10997 Berlin" names a
+        // station and a postcode, no street; the hit on Oppelner Straße, 10997
+        // is that venue).
+        const postcode = clean(details.postcode).toLowerCase();
+        if (postcode && postcode.length >= 4
+            && String(address || '').toLowerCase().split(/[^a-z0-9-]+/).includes(postcode)) return '';
+        // Accents folded on both sides: "Münchener Straße" on the map and
+        // "Munchener Str." on the page are one street.
+        const fold = value => this.foldDiacritics(String(value || '')).replace(/ß/g, 'ss');
+        const comparison = this.comparePinToAddress({ thoroughfare: fold(road), subThoroughfare: houseNumber }, fold(address));
+        if (!comparison || comparison.streetMatched !== false) return '';
+        return houseNumber ? `${houseNumber} ${road}` : road;
+    }
+
     // Street address assembled from a Nominatim result's addressdetails
     // components: house number + road, then locality (city/town/village/
     // municipality), then state when present. Returns '' when the details name
@@ -3711,6 +3745,23 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
                         graded.push({ result, grade });
                     }
                     const isVenueRescueRung = Boolean(venueRescueQuery) && queryText === venueRescueQuery;
+                    // The venue+city rescue asks for a NAME and carries no
+                    // street line, so a same-named place elsewhere in the
+                    // metro answers it. When the event itself states a
+                    // numbered street, the hit's own road must not name a
+                    // different one (venueRescueHitContradictsStatedStreet).
+                    if (isVenueRescueRung && hasAddress && streetSpecific && inputHasHouseNumber) {
+                        for (let g = graded.length - 1; g >= 0; g--) {
+                            const hitStreet = this.venueRescueHitContradictsStatedStreet(graded[g].result, address);
+                            if (!hitStreet) continue;
+                            const hitName = this.extractNominatimPoiName(graded[g].result) || 'unnamed place';
+                            console.warn(`🗺️ SAME NAME, OTHER STREET: "${title}" states "${address}"; the name lookup "${queryText}" answered with "${hitName}" on "${hitStreet}" — a different street, so that pin is not this venue's (refused; the stated address keeps the event)`);
+                            if (!rejectedVerdict) {
+                                rejectedVerdict = { grade: graded[g].grade, crossCheck: 'fail', source: 'nominatim', rung: i + 1 };
+                            }
+                            graded.splice(g, 1);
+                        }
+                    }
                     if (isVenueRescueRung && graded.length > 0) venueRescueNominatimUsable = true;
                     if (graded.length > 0) {
                         // Venue-POI adoption scan (venue-rescue rung only): the

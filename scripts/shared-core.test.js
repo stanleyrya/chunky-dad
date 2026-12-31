@@ -11808,6 +11808,117 @@ test('incident phase 2 (enrich flow): corroborated bar beats uncorroborated in b
   assert.equal(mergedC.bar, 'MASSIVE');
 });
 
+// Run 20261226, "FRIENDS OF GOLDILOCKS (BEAR WKND)": the home page's card
+// (source ai-web, the only source in the priority list) said "POCONOS, PA";
+// the site's calendar widget row (source elfsight) carried the curated
+// street. Priority picked the region without a word.
+test('parser merge: a place name from the priority source does not replace the curated street the other record carries', async () => {
+  const core = new SharedCore({
+    seattle: { timezone: 'America/Los_Angeles', calendar: 'chunky-dad-seattle', patterns: ['seattle'] }
+  }, { eventSchema: EventSchema, bars: { seattle: [SEATTLE_CUFF_BAR] } });
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, addressSource: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const page = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'ai-web', address: 'CAPITOL HILL, WA', addressSource: 'page', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'BEAR WKND', city: 'seattle', bar: 'The Cuff Complex', startDate: start, source: 'elfsight', address: SEATTLE_CUFF_BAR.address, addressSource: 'curated', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.address, SEATTLE_CUFF_BAR.address, 'the street stays');
+    assert.equal(merged.addressSource, 'curated', 'and its stamp follows it');
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📍 PLACE NAME ≠ ADDRESS: "BEAR WKND" field=address') && line.includes('CAPITOL HILL, WA')),
+      `the rule says so: ${JSON.stringify(lines.filter(line => line.includes('MERGE') || line.includes('PLACE')))}`);
+  }
+
+  // Two different numbered streets are a contradiction priority still decides.
+  const otherStreet = { ...page, address: '99 Pike St, Seattle, WA' };
+  const adapter = buildArbitrationAdapter({});
+  const kept = await core.mergeParsedEvents({ ...widget }, otherStreet, { httpAdapter: adapter });
+  assert.equal(kept.address, '99 Pike St, Seattle, WA', 'priority decides between two numbered streets as before');
+
+  // No curated bar to answer: priority stands.
+  const unknownBar = await core.mergeParsedEvents({ ...widget, bar: 'Somewhere', address: '5 Side St, Seattle' }, { ...page, bar: 'Somewhere' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(unknownBar.address, 'CAPITOL HILL, WA', 'with nothing to decide by, priority stands');
+});
+
+test('parser merge: a description that is only the title does not replace the other record\'s own words', async () => {
+  const core = createCore();
+  const priorities = { description: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-05-13T19:00:00.000Z');
+  const words = 'Goldilocks and her friends take over the camp for four days of pool, woods and dance floor.';
+  const page = { title: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', city: 'seattle', startDate: start, source: 'ai-web', description: 'FRIENDS OF GOLDILOCKS (BEAR WKND)', _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const widget = { title: 'Friends of Goldilocks (Bear Wknd)', city: 'seattle', startDate: start, source: 'elfsight', description: words, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  for (const [existing, incoming] of [[page, widget], [widget, page]]) {
+    const adapter = buildArbitrationAdapter({});
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (message) => { lines.push(String(message)); };
+    let merged;
+    try {
+      merged = await core.mergeParsedEvents({ ...existing }, { ...incoming }, { httpAdapter: adapter });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(merged.description, words);
+    assert.equal(adapter.calls.length, 0, 'no AI call');
+    assert.ok(lines.some(line => line.includes('📝 TITLE ≠ DESCRIPTION: ')), 'the rule says so');
+  }
+  // A priority description with words of its own still wins as before.
+  const own = await core.mergeParsedEvents({ ...widget }, { ...page, description: 'Bear weekend at the camp.' }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(own.description, 'Bear weekend at the camp.');
+});
+
+// Run 20261226, "TRUCK STOP": the venue's own page placed the party in its
+// second room (item location and text: "9 Bob Note, 270 Meserole Street");
+// the party's poster, read off the ticket page, printed the main room
+// ("3 Dollar Bill, 260 Meserole Street"). Source priority kept the poster's
+// street and nothing on the card said another one had been stated.
+test('parser merge: two different numbered streets under one-sided priority are kept as priority says, and the card says so', async () => {
+  const core = createCore();
+  const priorities = { address: { priority: ['ai-web'], merge: 'ai' }, bar: { priority: ['ai-web'], merge: 'ai' } };
+  const aiParserConfig = { ai: { provider: 'ollama', endpoint: 'http://ai.example', model: 'm' } };
+  const start = new Date('2027-01-01T21:00:00.000Z');
+  const base = { title: 'TRUCK STOP', city: 'seattle', startDate: start, _fieldPriorities: priorities, _parserConfig: aiParserConfig };
+  const page = { ...base, source: 'squarespace', bar: 'Second Room', address: '270 Meserole Street, Brooklyn, NY, 11206' };
+  const poster = { ...base, source: 'ai-web', bar: 'Main Room', address: '260 Meserole St, Brooklyn, NY 11206' };
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => { warns.push(String(message)); };
+  let merged;
+  let again;
+  try {
+    merged = await core.mergeParsedEvents({ ...page }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+    // A later merge that leaves the address alone carries the note along.
+    again = await core.mergeParsedEvents(merged, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(merged.address, '260 Meserole St, Brooklyn, NY 11206', 'priority still decides');
+  assert.ok(warns.some(line => line.includes('📍 TWO STREETS: "TRUCK STOP"') && line.includes('270 Meserole Street') && line.includes('Second Room')),
+    `the contradiction is logged: ${JSON.stringify(warns)}`);
+  assert.equal(again._placeContradiction.other, '270 Meserole Street, Brooklyn, NY, 11206');
+  const evidence = core.buildEventEvidenceLines(again);
+  assert.ok(evidence.some(line => line.startsWith('⚠️ another reading of this event states "270 Meserole Street, Brooklyn, NY, 11206" (Second Room)')),
+    `the card says so: ${JSON.stringify(evidence)}`);
+
+  // One address in two spellings is no contradiction.
+  const same = await core.mergeParsedEvents({ ...page, address: '260 Meserole Street, Brooklyn, NY, 11206' }, { ...poster }, { httpAdapter: buildArbitrationAdapter({}) });
+  assert.equal(same._placeContradiction, undefined);
+  // An address that later changes drops the note about the old one.
+  assert.deepEqual(core.buildEventEvidenceLines({ ...again, address: '1 Other St' }).filter(line => line.includes('another reading')), []);
+});
+
 test('incident phase 2 (calendar flow): uncorroborated scraped bar never clobbers the calendar bar — stamped or legacy-unstamped', async () => {
   const core = createCore();
 
@@ -12334,6 +12445,23 @@ function createEvidencePanelCore() {
     bars: { seattle: [SEATTLE_CUFF_BAR] }
   });
 }
+
+// Run 20261226, "TARDEO - DADDY XMAS - AQUA EMPORIO 28/12": the aggregator
+// row said venue "AQUA EMPORIO", city "Estepona"; the card took bar, pin and
+// city from the curated Torremolinos bar and kept "Estepona" as its address.
+test('evidence: a bare place name the curated bar\'s address never says is flagged on the card', () => {
+  const core = createEvidencePanelCore();
+  const curatedAddress = SEATTLE_CUFF_BAR.address;
+  const flagged = core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address: 'Tacoma', location: SEATTLE_CUFF_BAR.coordinates });
+  assert.ok(flagged.some(line => line.startsWith('⚠️ address "Tacoma" is a place the curated "The Cuff Complex" address does not name')),
+    `expected the mismatch line, got: ${JSON.stringify(flagged)}`);
+  const quiet = (address) => core.buildEventEvidenceLines({ bar: 'The Cuff Complex', city: 'seattle', address })
+    .filter(line => line.includes('does not name'));
+  assert.deepEqual(quiet('Seattle, WA'), [], 'the calendar city\'s own name is no contradiction');
+  assert.deepEqual(quiet(curatedAddress), [], 'the curated address itself');
+  assert.deepEqual(quiet('99 Other Road, Tacoma'), [], 'a numbered street is left to the merge, never flagged here');
+  assert.deepEqual(core.buildEventEvidenceLines({ bar: 'Unknown Bar', city: 'seattle', address: 'Tacoma' }).filter(line => line.includes('does not name')), [], 'no curated bar, no line');
+});
 
 test('evidence: pin ↔ curated bar distance in meters, ⚠️ beyond 150 m', () => {
   const core = createEvidencePanelCore();
@@ -35000,6 +35128,44 @@ test('crawl-out: aggregators run last, results stay in config order, and a kept 
   assert.equal(results.parserResults[0].events.length, 1, 'the page record is folded in, never added');
 });
 
+// Run 20261226, "Cheers! New Year's Bear Party": the aggregator row stated no
+// address; the map lent it "Oppelner Straße, Berlin" (addressSource geo-poi).
+// Its own page states "Bi Nuu, 10997 Berlin, BE". The town join read the map
+// line as "the town the record named" (no digit) and the page line as "the
+// street" (a postcode is a digit): "Bi Nuu, 10997 Berlin, BE, Oppelner
+// Straße, Berlin".
+test('crawl-out: a line the map lent the record is not the town it named, and a part the page already says is not said twice', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Oppelner Straße, Berlin', addressSource: 'geo-poi', website: own, isBearEvent: true, bearSource: 'keyword' },
+      { title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: 'Springfield, IL', website: second, isBearEvent: true, bearSource: 'keyword' }
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE' }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'The Den', address: '12 Illinois St, IL' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].address, 'Bi Nuu, 10997 Berlin, BE', 'the page\'s own line stands; the map line is not appended');
+  assert.ok(logs.some(line => line.includes('🧭 TOWN, NOT A MAP LINE') && line.includes('Oppelner Straße, Berlin')), 'the rule says so');
+  assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
+});
+
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {
   const core = crawlOutCore();
   const display = createDisplayAdapterStub();
@@ -37503,4 +37669,252 @@ test('nonDocumentContentType names files and leaves pages, feeds and unlabelled 
   assert.equal(type(undefined), '');
   assert.equal(core.nonDocumentContentType(null), '');
   assert.equal(core.nonDocumentContentType({ headers: { 'content-type': 'image/png' } }), 'image/png');
+});
+
+// Run 20261226: two saved events of one festival Friday still carried the
+// festival's pass page as their ticket link (written by earlier runs), and a
+// third party's record wearing the same link was matched to the first of
+// them by the ticket-url rung — a rename, a new venue and a new link
+// proposed onto a boat cruise.
+test('analyzeEventAction: a ticket link two differently named saved events share that day is no identity — the incoming record matches neither by it', () => {
+  const core = new SharedCore({ pv: { timezone: 'America/Mexico_City', patterns: ['puerto vallarta'] } }, { eventSchema: EventSchema });
+  const saved = (identifier, title, start, bar, ticket) => ({
+    identifier, title,
+    startDate: new Date(start), endDate: new Date(new Date(start).getTime() + 45 * 60 * 1000),
+    location: '', url: '', isAllDay: false,
+    notes: [`bar: ${bar}`, `ticketUrl: ${ticket}`, 'website: https://festival.example/'].join('\n')
+  });
+  const cruise = saved('cal:cruise', 'BOOZE CRUISE', '2027-01-29T15:00:00.000Z', 'The Pier by Hotel Delfin', 'http://festival.example/tags/');
+  const foam = saved('cal:foam', 'MAD.BEAR FOAM POOL PARTY', '2027-01-29T18:00:00.000Z', 'Blue Chairs Resort', 'https://festival.example/tags/');
+  const incoming = () => ({
+    title: 'FURBALL @ BEEF DIP 2027', description: 'GEAR & JOCKSTRAP NIGHT',
+    startDate: new Date('2027-01-29T06:00:00.000Z'), endDate: new Date('2027-01-30T05:59:59.000Z'),
+    bar: 'CC Slaughters', address: 'Lázaro Cárdenas 254', city: 'pv', timezone: 'America/Mexico_City',
+    ticketUrl: 'https://festival.example/tags/', website: 'https://promoter.example'
+  });
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  let both;
+  let alone;
+  let copies;
+  try {
+    both = core.analyzeEventAction(incoming(), [cruise, foam]);
+    // One saved event carrying the link: the rung reads as before.
+    alone = core.analyzeEventAction(incoming(), [cruise]);
+    // Two saved copies of ONE event (similar names) sharing their own ticket
+    // page: the link still names one event.
+    copies = core.analyzeEventAction(incoming(), [cruise, { ...cruise, identifier: 'cal:cruise-2', title: 'Booze Cruise!' }]);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(both.action, 'new', 'matched to neither saved event');
+  assert.equal(lines.filter(line => line.includes('🎟️ SHARED TICKET')).length, 1, 'one line when the rule fires');
+  assert.match(lines.find(line => line.includes('🎟️ SHARED TICKET')), /"BOOZE CRUISE" and "MAD\.BEAR FOAM POOL PARTY"/);
+  assert.equal(alone.action, 'merge');
+  assert.equal(alone.reason, 'Same event identity (ticket-url)');
+  assert.equal(copies.action, 'merge');
+  assert.equal(copies.reason, 'Same event identity (ticket-url)');
+  assert.deepEqual([...core.getSharedSavedTicketLinks([cruise, foam]).keys()], ['festival.example/tags']);
+  assert.equal(core.getSharedSavedTicketLinks([cruise]).size, 0);
+});
+
+// Deck audit 2026-12-26, "Bear Belly": an aggregator's row said 6:00 PM –
+// 10:30 PM (the same hours on every row of that party) and its ticket link,
+// the venue's own listing, said 10 PM – 4 AM. The crawl-out opened the page
+// and the ordinary merge kept the row's hours as the listing's own.
+test('crawl-out: the hours the event\'s own page states replace the aggregator row\'s; a page that names only the day changes nothing', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const own = 'https://party.example/bear-belly';
+  const dayOnly = 'https://party.example/day-only';
+  const noEnd = 'https://party.example/no-end';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Belly', startDate: at(18), endDate: at(22, 30), timezone: 'UTC', bar: 'The Den', ticketUrl: own, isBearEvent: true },
+      { title: 'Bear Picnic', startDate: at(13), endDate: at(17), timezone: 'UTC', bar: 'The Park', website: dayOnly, isBearEvent: true },
+      { title: 'Bear Late', startDate: at(19), endDate: at(21), timezone: 'UTC', bar: 'The Loft', website: noEnd, isBearEvent: true }
+    ] },
+    [own]: { events: [{ title: 'Bear Belly • The Bear Bash', startDate: at(22), endDate: at(4, 0, 1), timezone: 'UTC', bar: 'The Den', address: '12 Main St, Springfield' }] },
+    [dayOnly]: { events: [{ title: 'Bear Picnic', startDate: at(0), timezone: 'UTC', bar: 'The Park', address: '1 Park Rd, Springfield' }] },
+    [noEnd]: { events: [{ title: 'Bear Late', startDate: at(23), timezone: 'UTC', bar: 'The Loft', address: '3 Loft Ln, Springfield' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+  const ms = (value) => SharedCore.toEpochMillis(value);
+
+  const belly = byTitle('Bear Belly');
+  assert.equal(ms(belly.startDate), at(22).getTime(), 'the page\'s start');
+  assert.equal(ms(belly.endDate), at(4, 0, 1).getTime(), 'the page\'s end');
+  assert.equal(belly.address, '12 Main St, Springfield');
+  assert.ok(logs.some(line => line.includes('🧭🕘 CRAWL-OUT CLOCK: "Bear Belly"') && line.includes('22:00') && line.includes('18:00')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+
+  const picnic = byTitle('Bear Picnic');
+  assert.equal(ms(picnic.startDate), at(13).getTime(), 'a page that names only the day leaves the row\'s clock');
+  assert.equal(ms(picnic.endDate), at(17).getTime());
+
+  const late = byTitle('Bear Late');
+  assert.equal(ms(late.startDate), at(23).getTime(), 'the page\'s start');
+  assert.notEqual(ms(late.endDate), at(21).getTime(), 'the row\'s end belonged to the row\'s start');
+  assert.equal(logs.filter(line => line.includes('🧭🕘 CRAWL-OUT CLOCK')).length, 2);
+});
+
+// Deck audit 2026-12-26: one New Year's Eve at one bar carded three times.
+// The venue's own calendar gave it at 21:00; one aggregator carried an
+// all-day row pointing at the promoter's site (read this run, one event
+// that day at that bar), another a 22:00 row whose own flyer said 9PM.
+test('aggregator pointers: a copy whose clock is no claim (a day-only row pointing at the site, a row its own flyer corrects) folds into the one first-party record of that night and place', () => {
+  const core = createCore();
+  const PROMOTER = { name: 'Fur Party', urls: ['https://furparty.example'] };
+  const VENUE = { name: 'Rock Bar', siteRole: 'venue', urls: ['https://rockbar.example/'] };
+  const FEED = { name: 'Bear Feed', siteRole: 'aggregator', urls: ['https://bearfeed.example/'] };
+  const TOCK = { name: 'Night Guide', siteRole: 'aggregator', urls: ['https://nightguide.example/'] };
+  const own = () => ({
+    title: 'FUR PARTY Presents NEW YEAR\'S EVE', bar: 'Rock Bar', address: '185 Christopher Street, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-01-01T02:00:00.000Z', endDate: '2027-01-01T08:00:00.000Z', url: 'https://furparty.example/', _parserConfig: PROMOTER
+  });
+  const dayRow = (overrides = {}) => ({
+    title: 'Let the Ball Drop - NYE', bar: 'Rock Bar', address: '185 Christopher St, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2026-12-31T05:00:00.000Z', endDate: '2027-01-01T04:59:59.000Z', website: 'https://furparty.example/upcoming-schedule', cover: '$20', _parserConfig: FEED, ...overrides
+  });
+  const flyerRow = (overrides = {}) => ({
+    title: 'New Years Eve at Rock Bar', bar: 'Rock Bar', address: '185 Christopher St, New York, NY', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-01-01T03:00:00.000Z', endDate: '2027-01-01T09:00:00.000Z', _parserConfig: TOCK,
+    _flyerTimeConflict: { pageTime: '22:00', flyerTime: '21:00', flyerRaw: '9PM' }, ...overrides
+  });
+  const reconcile = (events, siteEvents) => withLogs(() => core.reconcileAggregatorPointers(events, { now: new Date('2026-12-26T10:00:00Z'), parserResults: [
+    { name: 'Fur Party', config: PROMOTER, events: siteEvents },
+    { name: 'Rock Bar', config: VENUE, events: siteEvents.map(event => ({ ...event, _parserConfig: VENUE })) }
+  ] }));
+
+  const first = own();
+  const events = [first, dayRow(), flyerRow()];
+  const { result, logs } = reconcile(events, [first]);
+  assert.equal(events.length, 1, logs.join('\n'));
+  assert.equal(result.foldedSoftClock, 2);
+  assert.equal(events[0].title, 'FUR PARTY Presents NEW YEAR\'S EVE');
+  assert.equal(events[0].startDate, '2027-01-01T02:00:00.000Z', 'the event\'s own clock stands');
+  assert.equal(events[0].endDate, '2027-01-01T08:00:00.000Z');
+  assert.equal(events[0].cover, '$20', 'the copy fills a blank');
+  assert.deepEqual(events[0]._aggregatorCopiesFolded.map(entry => entry.softClock), ['day', 'flyer-clock']);
+  assert.equal(logs.filter(line => line.includes('🧭🕰️ AGGREGATOR SLOT')).length, 2);
+
+  // Two first-party events that day at that place: nobody can say which.
+  const early = { ...own(), title: 'Bear Happy Hour', startDate: '2026-12-31T22:00:00.000Z', endDate: '2027-01-01T01:00:00.000Z', url: 'https://furparty.example/happy-hour' };
+  const two = [own(), early, dayRow()];
+  reconcile(two, [two[0], early]);
+  assert.equal(two.length, 3, 'a day-only copy beside two events that day is left to the pointer rules');
+
+  // A day-only row that points nowhere we read is only a row.
+  const unpointed = [own(), dayRow({ website: 'https://elsewhere.example/nye' })];
+  reconcile(unpointed, [unpointed[0]]);
+  assert.equal(unpointed.length, 2);
+
+  // The flyer's hour is not the first-party event's hour: two events.
+  const other = [own(), flyerRow({ _flyerTimeConflict: { pageTime: '22:00', flyerTime: '23:00', flyerRaw: '11PM' } })];
+  reconcile(other, [other[0]]);
+  assert.equal(other.length, 2);
+
+  // A row with its own clock and no flyer conflict is not touched here.
+  const plain = [own(), flyerRow({ _flyerTimeConflict: undefined })];
+  reconcile(plain, [plain[0]]);
+  assert.equal(plain.length, 2);
+});
+
+// Deck audit 2026-12-26, "Bears In Onesies": the organiser's site and its
+// ticket page dated the party Sunday Dec 20, 2026; an aggregator's feed row
+// with the same ticket link said Dec 20, 2027, and was carded as a new event.
+test('aggregator pointers: a copy carrying the site\'s own ticket page on the same day and hour of another year is that event — the year is the aggregator\'s slip', () => {
+  const core = createCore();
+  const SITE = { name: 'City Bear', urls: ['https://citybear.example'] };
+  const FEED = { name: 'Bear Feed', siteRole: 'aggregator', urls: ['https://bearfeed.example/'] };
+  const ticket = 'https://www.eventbrite.com/e/bears-in-onesies-3-tickets-2004834294343';
+  const own = (overrides = {}) => ({
+    title: 'BEARS IN ONESIES', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2026-12-20T21:00:00.000Z', endDate: '2026-12-21T03:00:00.000Z', url: 'https://citybear.example', ticketUrl: ticket, _parserConfig: SITE, ...overrides
+  });
+  const copy = (overrides = {}) => ({
+    title: 'Bears In Onesies: City Bear Holiday Party', bar: 'Brass Monkey', city: 'nyc', timezone: 'America/New_York', source: 'ai-web',
+    startDate: '2027-12-20T21:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z', website: 'https://citybear.example/', ticketUrl: `${ticket}?aff=oddtdtcreator`, _parserConfig: FEED, ...overrides
+  });
+  const reconcile = (events, siteEvents) => withLogs(() => core.reconcileAggregatorPointers(events, { now: new Date('2026-12-26T10:00:00Z'), parserResults: [{ name: 'City Bear', config: SITE, events: siteEvents }] }));
+
+  const first = own();
+  const events = [first, copy()];
+  const { result, logs } = reconcile(events, [first]);
+  assert.equal(events.length, 1, logs.join('\n'));
+  assert.equal(result.foldedYearSlip, 1);
+  assert.equal(events[0].startDate, '2026-12-20T21:00:00.000Z', 'the site\'s own date stands');
+  assert.equal(events[0]._aggregatorCopiesFolded[0].yearSlip, '2026-12-20');
+  assert.ok(logs.some(line => line.includes('🧭🎟️ AGGREGATOR TICKET PAGE') && line.includes('1 year apart')));
+
+  // Another day of the year, another hour, or a site root as the "ticket link": withheld to the deck as before.
+  for (const overrides of [
+    { startDate: '2027-12-21T21:00:00.000Z', endDate: '2027-12-22T03:00:00.000Z' },
+    { startDate: '2027-12-20T23:00:00.000Z', endDate: '2027-12-21T03:00:00.000Z' },
+    { ticketUrl: 'https://www.eventbrite.com/e/another-party-tickets-1' }
+  ]) {
+    const site = own();
+    const left = [site, copy(overrides)];
+    const out = reconcile(left, [site]);
+    assert.equal(left.length, 2);
+    assert.equal(out.result.withheld, 1);
+    assert.ok(left[1]._aggregatorUnbackedWithheld);
+  }
+
+  // The site sells that ticket page on two days (a pass): no single event to be.
+  const a = own();
+  const b = own({ title: 'BEARS IN ONESIES AFTERS', startDate: '2026-12-21T21:00:00.000Z', endDate: '2026-12-22T03:00:00.000Z' });
+  const pass = [a, b, copy()];
+  reconcile(pass, [a, b]);
+  assert.equal(pass.length, 3);
+});
+
+// ── DATED-FILE rung ─────────────────────────────────────────────────────
+// beefdip.com, run 2026-12-26: twelve parties of the 2027 programme kept the
+// saved 2026 flyers ("2026-01-29 TIDAL WAVE FIX.webp": last year's date, DJs
+// and charity) although the page had replaced each on the same site.
+test('image merge: a file named for a date more than half a year before the night loses to the same site\'s undated or this-night file', () => {
+  const core = createCore();
+  const lastYear = 'https://festival.example/wp-content/uploads/2026/01/2026-01-29%20TIDAL%20WAVE%20FIX.webp';
+  const thisYear = 'https://festival.example/wp-content/uploads/2026/12/tidal%20wave.webp';
+  const night = { startDate: '2027-01-28T18:00:00.000Z' };
+  const context = { records: { a: night, b: night }, eventTitle: 'TIDAL WAVE FUNDRAISER POOL PARTY' };
+  for (const field of ['image', 'imageVertical']) {
+    const kept = core.resolveConflictDeterministically(field, lastYear, thisYear, context);
+    assert.equal(kept && kept.winner, 'b', field);
+    assert.match(kept.reason, /named for 2026-01-29, 365 days before this night/);
+    assert.equal(core.resolveConflictDeterministically(field, thisYear, lastYear, context).winner, 'a', `${field}, either slot`);
+  }
+  // A file named for this very night (a day either side) is this edition's too.
+  const thisNight = 'https://festival.example/wp-content/uploads/2027/01/2027-01-28-Tidal-Wave-791x1024.webp';
+  assert.equal(core.resolveConflictDeterministically('image', lastYear, thisNight, context).winner, 'b');
+});
+
+test('image merge: the dated-file rung decides nothing for two old dated files, another site, a recent date, or an event with no start', () => {
+  const core = createCore();
+  const lastYear = 'https://festival.example/uploads/2026-01-29%20TIDAL%20WAVE%20FIX.webp';
+  const alsoLastYear = 'https://festival.example/uploads/2026-01-30%20Tidal.webp';
+  const thisYear = 'https://festival.example/uploads/tidal%20wave.webp';
+  const night = { startDate: '2027-01-28T18:00:00.000Z' };
+  const context = { records: { a: night, b: night } };
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, alsoLastYear, context), null, 'two earlier editions');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, 'https://aggregator.example/img/tidal.webp', context), null, 'another site');
+  const recent = 'https://festival.example/uploads/2026-12-01%20Tidal%20Teaser.webp';
+  assert.equal(core.resolveDatedImageFileConflict(recent, thisYear, context), null, 'a file dated two months before the night is this edition\'s promo');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, thisYear, { records: { a: {}, b: {} } }), null, 'no start');
+  assert.equal(core.resolveDatedImageFileConflict(lastYear, thisYear, null), null);
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/a/2026-13-45-party.webp'), null, 'not a calendar date');
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/2026/01/flyer.webp'), null, 'an upload folder is not a filename');
+  assert.equal(core.readImageFilenameDateMillis('https://x.example/u/2027_01_01-Gear-Night-791x1024.webp'), Date.UTC(2027, 0, 1));
 });

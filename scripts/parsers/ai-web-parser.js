@@ -1788,6 +1788,7 @@ class AiWebParser {
                     }
                 }
                 structuredEvents.forEach(event => this.rejectPlaceholderImageValues(event));
+                structuredEvents.forEach(event => this.stripUnrenderedTemplateTokens(event));
                 // Read the structured nodes' OWN artwork before anything
                 // judges it. Runs FIRST so the furniture rejection below and
                 // every later image decision argue from what the flyer says
@@ -2781,6 +2782,49 @@ class AiWebParser {
             event._flyerNameWithheld = { url, reason, ...(names ? { names } : {}) };
             withheld.push(event);
             console.log(`🖼️ FLYER NAME: withheld ${url} from "${event.title || 'event'}" — ${reason}`);
+            if (names) withholdFlyerPlace(event, url, names);
+        };
+
+        // ── ANOTHER PARTY'S FLYER TAKES ITS PLACE WITH IT ────────────────
+        // By the time a flyer is withheld here the model has already read
+        // it: its text stood in the card's prompt beside the card's own
+        // lines. Run 2026-12-26, a bear week's programme: the closing
+        // party's prompt carried the takeover night's flyer ("EAGLE PV:
+        // LÁZARO CÁRDENAS 525"), the model took the bar and the street
+        // address off it, this guard then withheld the PICTURE as another
+        // party's — and the card shipped at the takeover's bar, while the
+        // page printed a different club under its date.
+        // So when a flyer is withheld because it names another party of
+        // the page, a bar or an address that the flyer prints and the
+        // card's own text does not goes with it. No place is better than
+        // another party's place. A place the card prints itself stays,
+        // whatever the flyer says; a card whose text is unknown (no
+        // window) is only cleared of what its title does not print.
+        const foldPlace = (value) => this.foldDiacritics(String(value || '')).toLowerCase().replace(/&amp;/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+        const ocrTextByKey = new Map();
+        for (const result of ocrResults) {
+            const key = result && typeof result.url === 'string' ? imageKey(result.url) : '';
+            const text = result && typeof result.text === 'string' ? result.text : '';
+            if (key && text.trim() && !ocrTextByKey.has(key)) ocrTextByKey.set(key, text);
+        }
+        const withholdFlyerPlace = (event, url, names) => {
+            const flyerText = ` ${foldPlace(ocrTextByKey.get(imageKey(url)) || '')} `;
+            if (!flyerText.trim()) return;
+            const segment = segmentOf(event);
+            const ownLines = segment && Array.isArray(segment.lines) && !segment._flyerOnlySegment ? segment.lines : [];
+            const ownText = ` ${foldPlace([event._titleBeforeBrandPrefix, event.title, ...ownLines].filter(Boolean).join(' \n '))} `;
+            const dropped = [];
+            for (const field of ['bar', 'address']) {
+                const value = typeof event[field] === 'string' ? event[field].trim() : '';
+                const folded = foldPlace(value);
+                if (!folded) continue;
+                if (!flyerText.includes(` ${folded} `) || ownText.includes(` ${folded} `)) continue;
+                dropped.push(`${field} "${value}"`);
+                delete event[field];
+            }
+            if (dropped.length === 0) return;
+            event._flyerPlaceWithheld = { url, names, fields: dropped };
+            console.log(`🖼️📍 FLYER PLACE: "${event.title || 'event'}" drops ${dropped.join(' and ')} — printed on ${url}, the flyer of "${names}" withheld from this card, and nowhere in the card's own text`);
         };
 
         for (const event of list) {
@@ -20969,6 +21013,9 @@ class AiWebParser {
             .map(result => this.normalizeOcrResult(result))
             .filter(r => r !== null);
 
+        // One picture says one thing at every size (see unifyRenditionReadings).
+        this.unifyRenditionReadings(ocrResults);
+
         // Deduplicate OCR results by stripped URL to prevent same image at different sizes
         // from being processed multiple times. This runs before consolidation which groups
         // by text+classification.
@@ -21181,6 +21228,9 @@ class AiWebParser {
             // recording — same key, same verdict.
             this.recordOcrImageVerdict(normalized.url, normalized);
             if (!normalized.text || normalized.text.trim().length === 0) continue;
+            // A card's own thumbnail, read after the page pass read the
+            // full-size flyer: the larger reading is the picture's.
+            this.unifyRenditionReadings([normalized], ocrResults);
             ocrResults.push(normalized);
         }
         return ocrResults;
@@ -22161,6 +22211,37 @@ class AiWebParser {
         return event;
     }
 
+    // A placeholder the site's own template failed to fill is not event
+    // text. Run of 2026-12-26: a venue's party blurbs read "…pounding beats
+    // $ifDJ{from $djName }that will get your blood pumping" and "🔥 $djLine
+    // 🦅" on four nights, in the page text and its structured data alike,
+    // and the cards showed them word for word.
+    //
+    // Only shapes that are code, never prose:
+    //   $name{…}      a conditional block — removed WITH its body, which is
+    //                 worded for a value that never arrived ("from $djName ")
+    //   $camelCase    a variable (a "$" then letters with an inner capital;
+    //                 "$20", "$TBA" and "$cash" are left alone)
+    //   ${name}  {{ name }}   the same, in the two usual bracket spellings
+    stripUnrenderedTemplateTokens(event) {
+        if (!event || typeof event !== 'object' || typeof event.description !== 'string') return event;
+        const original = event.description;
+        if (original.indexOf('$') < 0 && original.indexOf('{{') < 0) return event;
+        const found = [];
+        const note = (match) => { found.push(match); return ' '; };
+        let text = original
+            .replace(/\$[A-Za-z_][A-Za-z0-9_]*\{[^{}]*\}/g, note)
+            .replace(/\$\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}/g, note)
+            .replace(/\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\}/g, note)
+            .replace(/\$[a-z]+[A-Z][A-Za-z0-9]*/g, note);
+        if (found.length === 0) return event;
+        text = text.replace(/[ \t]{2,}/g, ' ').replace(/ +([.,;:!?])/g, '$1').trim();
+        console.log(`🧩 TEMPLATE TOKEN: "${event.title || ''}" — the description carried ${found.length} placeholder(s) the site's template never filled (${found.map(token => `"${token}"`).join(', ')}) — removed`);
+        if (text) event.description = text;
+        else delete event.description;
+        return event;
+    }
+
     /**
      * Deduplicate OCR results by stripped URL to prevent same image at different sizes
      * from being processed multiple times. Selects the largest image from each group.
@@ -22210,6 +22291,82 @@ class AiWebParser {
         }
 
         return deduped;
+    }
+
+    // ── ONE PICTURE SAYS ONE THING, AT EVERY SIZE ────────────────────────
+    // A query value that is nothing but a srcset width (or height)
+    // descriptor — digits and a "w" or "h": "?format=100w", "?size=750w" —
+    // asks the image server for a rendition of the one asset the path
+    // names. Each rendition a page lists is read on its own, and the small
+    // ones are not read, they are guessed: of 365 assets the OCR store
+    // held at two or more such sizes (2026-12-26), 217 had readings that
+    // disagree, and 20 small renditions "read" a price the full-size
+    // flyer does not print. One of them, a 100-pixel thumbnail's "TICKETS:
+    // $50", shipped as the cover of a free tea dance; another turned
+    // "SATURDAY JUNE 13 • 2026" into "JUNE 15, 2024".
+    // So within one page's readings, a rendition takes the reading of the
+    // largest rendition of its own asset that was read (the URL with no
+    // descriptor is the asset itself, the largest of all). The URL stays
+    // what the card printed; only the words change. No host and no
+    // parameter name is listed: the value's shape is the rule.
+    // Returns { original, size } or null.
+    readWidthDescriptorRendition(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        const queryIndex = text.indexOf('?');
+        if (!text || queryIndex < 0) return null;
+        const hashIndex = text.indexOf('#', queryIndex);
+        const hash = hashIndex >= 0 ? text.slice(hashIndex) : '';
+        const query = text.slice(queryIndex + 1, hashIndex >= 0 ? hashIndex : text.length);
+        let size = 0;
+        const kept = [];
+        for (const pair of query.split('&')) {
+            const descriptor = /^[^=]+=(\d{2,5})[wh]$/i.exec(pair);
+            if (descriptor) size = Math.max(size, parseInt(descriptor[1], 10) || 0);
+            else if (pair) kept.push(pair);
+        }
+        if (!size) return null;
+        return { original: `${text.slice(0, queryIndex)}${kept.length > 0 ? `?${kept.join('&')}` : ''}${hash}`, size };
+    }
+
+    // `results` are rewritten in place from the best reading in `pool`
+    // (default: the results themselves). Returns how many took another
+    // rendition's reading.
+    unifyRenditionReadings(results, pool = null) {
+        const list = (Array.isArray(results) ? results : []).filter(result => result && typeof result.url === 'string');
+        const source = (Array.isArray(pool) ? pool : list).filter(result => result && typeof result.url === 'string');
+        if (list.length === 0 || source.length === 0) return 0;
+        const describe = (result) => {
+            const url = this.normalizeHttpUrlValue(result.url) || result.url.trim();
+            const rendition = this.readWidthDescriptorRendition(url);
+            return rendition
+                ? { asset: rendition.original, size: rendition.size }
+                : { asset: url, size: Infinity };
+        };
+        const largestByAsset = new Map();
+        for (const result of source.concat(list)) {
+            if (typeof result.text !== 'string' || !result.text.trim() || result._readingFromRendition) continue;
+            const { asset, size } = describe(result);
+            const held = largestByAsset.get(asset);
+            if (!held || size > held.size) largestByAsset.set(asset, { size, result });
+        }
+        let unified = 0;
+        for (const result of list) {
+            const { asset, size } = describe(result);
+            if (size === Infinity) continue;
+            const largest = largestByAsset.get(asset);
+            if (!largest || largest.size <= size || largest.result === result) continue;
+            const before = this.normalizeOcrTextForComparison(result.text || '');
+            const after = this.normalizeOcrTextForComparison(largest.result.text || '');
+            if (before === after) continue;
+            result.text = largest.result.text;
+            for (const field of ['eventSummary', 'imageClassification', 'confidence', 'reason']) {
+                if (largest.result[field] !== undefined) result[field] = largest.result[field];
+            }
+            result._readingFromRendition = largest.result.url;
+            unified++;
+            console.log(`🔎📐 ONE PICTURE: ${result.url} (${size}px) takes the reading of ${largest.result.url} — one asset at two sizes, and the larger one is the one that can be read`);
+        }
+        return unified;
     }
 
     /**
@@ -27593,6 +27750,63 @@ TEXT:
         return /\b(?:[1-9]|[12]\d|3[01])\b/.test(text);
     }
 
+    // The model's own quote states ANOTHER day. A date value is checked
+    // against the whole page, so a neighbour's date passes: an about page
+    // for a party with no night of its own, above a list of the venue's
+    // other nights, came back dated 28 Dec with the quote "27 Dec... 19:00
+    // – 23:00" — and "28 Dec" is on the page, as another party's end (run
+    // 20261226). When the quote names a month and day and none of them is
+    // the value's, and the value's day number is nowhere in the quote
+    // either ("Dec 26 – 28" covers the 28th), the value is not what the
+    // quote says. Returns the day the quote states ("12-27"), or ''.
+    evidenceStatesAnotherDay(value, evidence, options = {}) {
+        if (!/^\d{4}-\d{2}-\d{2}/.test(String(value || '').trim())) return '';
+        const parts = this.extractDateEvidenceParts(value);
+        if (!parts || !parts.month || !parts.day) return '';
+        let text = this.foldDiacritics(this.normalizeEvidenceText(evidence));
+        if (!text) return '';
+        if (this.buildDateEvidenceVariants(parts).some(variant => text.includes(variant))) return '';
+        // Clock tokens out first, so "19:00" is never read as a day.
+        text = text
+            .replace(/\b\d{1,2}[:.]\d{2}(?::\d{2})?\s*(?:am|pm)?/g, ' ')
+            .replace(/\b\d{1,2}\s*(?:am|pm|a|p)\b/g, ' ')
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ');
+        // A range whose first day the quote left out ("Aug to Aug 23")
+        // says nothing about which day the value is.
+        if (/(?:^|[^a-z])(?:to|until|till|through|thru)\s+[a-z]{3,}\.?\s+\d|[–—-]\s*[a-z]{3,}\.?\s+\d{1,2}(?![0-9:])/.test(text)) return '';
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return '';
+        const monthPattern = `(${names.join('|')})`;
+        const stated = [];
+        const read = (pattern, monthAt, dayAt) => {
+            for (const match of text.matchAll(pattern)) {
+                const month = months[match[monthAt]];
+                const day = parseInt(match[dayAt], 10);
+                if (month && day >= 1 && day <= 31) stated.push({ month, day });
+            }
+        };
+        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
+        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        if (stated.length === 0) return '';
+        const valueMonth = Number(parts.month);
+        const valueDay = Number(parts.day);
+        if (stated.some(entry => entry.month === valueMonth && entry.day === valueDay)) return '';
+        if (options && options.overnightEnd) {
+            const year = Number(parts.year) || 2024;
+            const nightBefore = new Date(Date.UTC(year, valueMonth - 1, valueDay - 1));
+            if (stated.some(entry => entry.month === nightBefore.getUTCMonth() + 1 && entry.day === nightBefore.getUTCDate())) return '';
+        }
+        // A range or a list names its other days by number alone.
+        if (new RegExp(`(?:^|[^0-9])0?${valueDay}(?:st|nd|rd|th)?(?![0-9])`).test(text)) return '';
+        const first = stated[0];
+        return `${String(first.month).padStart(2, '0')}-${String(first.day).padStart(2, '0')}`;
+    }
+
     /**
      * END-marker-cited evidence for a START field: the model quotes an
      * "End at:" / "Ends" / "until" / "doors close" line as the source of a
@@ -27616,6 +27830,25 @@ TEXT:
         // An explicit start-side phrase anywhere is likewise disqualifying.
         const startMarker = /\bstart(?:s|ed|ing)?\s*(?:at\b|:|@)|\bbegin(?:s|ning)?\s*(?:at\b|:|@)|\bdoors?\s*(?:open\b|@|at\b)|\bfrom\s*\d/i;
         return !startMarker.test(text);
+    }
+
+    // A MOMENT of the night is not its end. An END time whose quote states
+    // one clock after "at" — "CHAMPAGNE TOAST AT MIDNIGHT", "CONTEST at
+    // 5PM", "DARK ROOM AT MIDNIGHT", "DJ takes over the decks at 10 PM" —
+    // names something that happens during the event (deck audit
+    // 2026-12-26: a New Year's Eve party read as ending at the stroke of
+    // midnight, an end that then outranked the 4 AM on its ticket page and
+    // the 3 AM on the venue's calendar). Fails open on any end-side word
+    // (ends, closes, until, till, late, returning, back, finish), a
+    // time range, or a dash before a clock.
+    evidenceCitesMomentOnly(evidence) {
+        const text = String(evidence || '').trim();
+        if (!text) return false;
+        if (/\bend(?:s|ed|ing)?\b|\bclos(?:e|es|ed|ing)\b|\buntil\b|\btill?\b|'til+\b|\blate\b|\breturn(?:s|ing)?\b|\bback\b|\bfinish(?:es|ed|ing)?\b|\bconclud(?:e|es|ing)\b|\blast\s+call\b/i.test(text)) return false;
+        const timeToken = "\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2}|midnight|noon";
+        if (new RegExp(`(?:${timeToken})\\s*(?:-|–|—|to|thru|through)\\s*(?:${timeToken})`, 'i').test(text)) return false;
+        if (/[-–—]\s*(?:\d|midnight|close)/i.test(text)) return false;
+        return new RegExp(`(?:\\bat|@)\\s+(?:${timeToken})`, 'i').test(text);
     }
 
     /**
@@ -28139,6 +28372,21 @@ TEXT:
             && !weekdayPinnedValue
             && String(modelEvidence || '').trim() !== ''
             && !this.evidenceHasConcreteDateSignal(modelEvidence);
+        // The quote names a month and day, and it is not this value's
+        // (evidenceStatesAnotherDay): the value is a neighbour's date that
+        // the page-wide check would pass.
+        // Asked only of a value the page-wide check would keep — a value
+        // the page never states is dropped below as before, for its own
+        // reason. An END the night after the quoted day is an overnight
+        // end, not another day.
+        const otherDayEvidence = !citesForbiddenContext
+            && rule.mode === 'date'
+            && !weekdayPinnedValue
+            && !datelessDateEvidence
+            && String(modelEvidence || '').trim() !== ''
+            && this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)
+            ? this.evidenceStatesAnotherDay(value, modelEvidence, { overnightEnd: /^end/i.test(String(rule.field || '')) })
+            : '';
         // START fields whose model-cited evidence is an END-marker line
         // ("End at: August 1, 2026 - 2:00 am" — run 20260724-155934) carry
         // misattributed END data: the value is often verbatim in the corpus
@@ -28157,6 +28405,12 @@ TEXT:
         const startMarkerEnd = !citesForbiddenContext
             && START_MARKER_END_FIELDS.has(rule.field)
             && this.evidenceCitesStartMarker(modelEvidence);
+        // An END time read off a moment of the night ("TOAST AT MIDNIGHT"
+        // — evidenceCitesMomentOnly) is not an end either.
+        const momentEnd = !citesForbiddenContext
+            && !startMarkerEnd
+            && rule.field === 'endtime'
+            && this.evidenceCitesMomentOnly(modelEvidence);
         // rrule/recurrence ('schedule-evidence' mode): the value is a derived
         // translation, never verbatim — validated against the model's cited
         // EVIDENCE phrase instead (see validateRruleScheduleEvidence).
@@ -28168,7 +28422,9 @@ TEXT:
             && !inventedTime
             && !endMarkerStart
             && !startMarkerEnd
+            && !momentEnd
             && !datelessDateEvidence
+            && !otherDayEvidence
             && (scheduleEvidence
                 ? scheduleEvidence.valid
                 : this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext));
@@ -28188,9 +28444,17 @@ TEXT:
                 droppedEntry.reason = START_MARKER_CITED_REASON;
                 console.log(`🤖 AI Web: Dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — cited evidence "${this.trimToMaxLength(String(modelEvidence), 60)}" states a start-side marker (doors/party/show/starts), not an end`);
             }
+            else if (momentEnd) {
+                droppedEntry.reason = 'moment-cited-evidence';
+                console.log(`🕛🚫 MOMENT NOT END: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") names a moment of the night, not when it ends; no end stated`);
+            }
             else if (datelessDateEvidence) {
                 droppedEntry.reason = 'dateless-cited-evidence';
                 console.log(`🤖 AI Web: Dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — cited evidence "${this.trimToMaxLength(String(modelEvidence), 60)}" carries no concrete date (weekday/schedule words cannot corroborate a specific date)`);
+            }
+            else if (otherDayEvidence) {
+                droppedEntry.reason = 'other-day-cited-evidence';
+                console.log(`📅🚫 QUOTED DAY: dropped ${rule.field} "${this.trimToMaxLength(String(value), 40)}" — the quote it was read from ("${this.trimToMaxLength(String(modelEvidence), 80)}") states ${otherDayEvidence}, another day; a date found elsewhere on the page is a neighbour's`);
             }
             else if (scheduleEvidence && !scheduleEvidence.valid) {
                 // Tagged so the retry prompt renders the rrule-specific
@@ -28234,8 +28498,8 @@ TEXT:
                 brandOnlyCityEvidence,
                 inventedTime,
                 endMarkerStart,
-                startMarkerEnd,
-                datelessDateEvidence
+                startMarkerEnd: startMarkerEnd || momentEnd,
+                datelessDateEvidence: datelessDateEvidence || Boolean(otherDayEvidence)
             });
             return false;
         }
@@ -29034,6 +29298,107 @@ TEXT:
     // appears only in the OCR transcript, appears nowhere in the page's own
     // printed text, and the page prints exactly one doors/start/party-
     // labelled clock, that clock is the start. Returns "HH:MM" or ''.
+    // ── A POSTER'S PROGRAMME ROW BELONGS TO THE EVENT IT NAMES ───────────
+    // One poster can carry a whole weekend:
+    //     SAT JAN 14 MEET & GREET 9-11 PM
+    //     SAT JAN 16 INTERVIEW NIGHT 8 PM
+    //     SAT JAN 18 CONTEST NIGHT 4-9 PM
+    //     SUN JAN 20 VICTORY PARTY 6-11 PM
+    // and a venue hangs that one poster on each of the weekend's event
+    // pages. Asked for the page's start time, the model answers with the
+    // first row's hours on every one of them (run 2026-12-26: the contest
+    // and the victory party both shipped 9–11 PM, the meet & greet's
+    // hours, with that row quoted as evidence).
+    //
+    // When the start the model read is the clock of one row of a poster's
+    // programme (two or more lines that each pair a label with a clock,
+    // with different clocks), and that row prints none of the event's own
+    // title words, while exactly one other row does — a word no second row
+    // prints — the row that names the event states its hours. A start the
+    // page's own text states is never touched, and a poster whose rows
+    // name nobody, or two of which name the event, decides nothing.
+    // Returns { start, end, row, readRow } or null.
+    readProgrammeRowNamingEvent(startTimeRaw, title, htmlData) {
+        const startMatch = String(startTimeRaw || '').trim().match(/^(\d{2}):(\d{2})$/);
+        if (!startMatch || !title) return null;
+        if (!this.core || typeof this.core.getCrossSourceTitleTokens !== 'function') return null;
+        const segmentText = htmlData && typeof htmlData.segmentText === 'string' ? htmlData.segmentText.trim() : '';
+        const source = segmentText || (htmlData && typeof htmlData.html === 'string' ? htmlData.html : '');
+        if (!source) return null;
+        const chunks = this.splitOcrAndPageChunks(source);
+        const ocrText = chunks.filter(chunk => chunk && chunk.corpus === 'ocr').map(chunk => chunk.text).join('\n');
+        if (!ocrText.trim()) return null;
+        // The page's own words outrank any poster row.
+        const pageText = this.stripTags(chunks.filter(chunk => chunk && chunk.corpus === 'page').map(chunk => chunk.text).join('\n'));
+        if (this.pageStatesClockTime(htmlData, startMatch[0]) || flyerOcrStatesClockTime(pageText, startMatch[0])) return null;
+
+        const pad = (value) => String(value).padStart(2, '0');
+        const to24 = (hourText, minuteText, meridiem) => {
+            let hour = parseInt(hourText, 10);
+            const minute = minuteText ? parseInt(minuteText, 10) : 0;
+            if (!(hour >= 1 && hour <= 12) || minute > 59) return null;
+            if (meridiem === 'p' && hour !== 12) hour += 12;
+            if (meridiem === 'a' && hour === 12) hour = 0;
+            return (hour * 60) + minute;
+        };
+        const clockRange = /(?:^|[^\d:])(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?\s*(?:[-–—]|to)\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b/i;
+        const clockSingle = /(?:^|[^\d:])(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b/i;
+        const readRow = (line) => {
+            const range = clockRange.exec(line);
+            if (range) {
+                const endMeridiem = range[6].toLowerCase();
+                const end = to24(range[4], range[5], endMeridiem);
+                let start = to24(range[1], range[2], (range[3] || endMeridiem).toLowerCase());
+                if (start === null || end === null) return null;
+                // "10-2 AM": an unmarked start later than its end began in
+                // the other half of the day.
+                if (!range[3] && start > end) start = to24(range[1], range[2], endMeridiem === 'a' ? 'p' : 'a');
+                if (start === null) return null;
+                return { start, end, label: line.slice(0, range.index) + ' ' + line.slice(range.index + range[0].length) };
+            }
+            const single = clockSingle.exec(line);
+            if (!single) return null;
+            const start = to24(single[1], single[2], single[3].toLowerCase());
+            if (start === null) return null;
+            return { start, end: null, label: line.slice(0, single.index) + ' ' + line.slice(single.index + single[0].length) };
+        };
+        const dateWord = /^(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|am|pm|noon|midnight)$/;
+        const rows = [];
+        for (const rawLine of ocrText.split('\n')) {
+            const line = this.normalizeWhitespace(rawLine);
+            if (!line || /^(?:OCR_IMAGE_|SEGMENT_)/.test(line) || line.length > 80) continue;
+            const row = readRow(line);
+            if (!row) continue;
+            // A row is named by its words, never by its date: "SAT JAN 18"
+            // must not answer a title that happens to print "18".
+            const tokens = this.core.getCrossSourceTitleTokens(row.label)
+                .filter(token => !/^\d+(?:st|nd|rd|th)?$/.test(token) && !dateWord.test(token));
+            if (tokens.length === 0) continue;
+            rows.push({ ...row, line, tokens });
+        }
+        if (rows.length < 2 || new Set(rows.map(row => row.start)).size < 2) return null;
+
+        const extracted = (parseInt(startMatch[1], 10) * 60) + parseInt(startMatch[2], 10);
+        const readRows = rows.filter(row => row.start === extracted);
+        if (readRows.length === 0) return null;
+        const rowsPrinting = new Map();
+        for (const row of rows) {
+            for (const token of new Set(row.tokens)) rowsPrinting.set(token, (rowsPrinting.get(token) || 0) + 1);
+        }
+        const titleTokens = new Set(this.core.getCrossSourceTitleTokens(this.decodeBasicEntities(String(title))));
+        const namesEvent = (row) => row.tokens.some(token => titleTokens.has(token) && rowsPrinting.get(token) === 1);
+        if (readRows.some(namesEvent)) return null;
+        const naming = rows.filter(namesEvent);
+        if (naming.length !== 1 || naming[0].start === extracted) return null;
+        const clock = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+        return {
+            start: clock(naming[0].start),
+            end: naming[0].end === null ? '' : clock(naming[0].end),
+            row: naming[0].line,
+            readRow: readRows[0].line
+        };
+    }
+
     getPagePrintedStartOverFlyerReading(startTimeRaw, htmlData) {
         const startMatch = String(startTimeRaw || '').trim().match(/^(\d{2}):(\d{2})$/);
         if (!startMatch) return '';
@@ -30375,6 +30740,16 @@ TEXT:
             startTimeRaw = '';
             if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
         }
+        const programmeRow = this.readProgrammeRowNamingEvent(startTimeRaw, title, htmlData);
+        if (programmeRow) {
+            console.log(`🕒📋 PROGRAMME ROW: "${title || 'Unknown'}" was given ${startTimeRaw}, the hour of the poster's row "${programmeRow.readRow}"; the row that names it is "${programmeRow.row}" — ${programmeRow.start}${programmeRow.end ? `–${programmeRow.end}` : ' (that row states no end)'} ships`);
+            startTimeRaw = programmeRow.start;
+            // The end came off the other row with the start. The naming
+            // row's own end replaces it; a row with no end leaves none,
+            // unless the page itself states the one the model read.
+            if (programmeRow.end) endTimeRaw = programmeRow.end;
+            else if (endTimeRaw && !this.pageStatesClockTime(htmlData, endTimeRaw)) endTimeRaw = '';
+        }
         const pagePrintedStart = this.getPagePrintedStartOverFlyerReading(startTimeRaw, htmlData);
         if (pagePrintedStart) {
             console.log(`🕒 AI Web: Start time ${startTimeRaw} for "${title || 'Unknown'}" is read only off the flyer; the page itself prints ${pagePrintedStart} — the page's clock ships`);
@@ -31084,6 +31459,7 @@ TEXT:
         // before the og:image fill below, so an event whose only extracted
         // image was a 1x1 spacer can still adopt the page's real artwork.
         this.rejectPlaceholderImageValues(event);
+        this.stripUnrenderedTemplateTokens(event);
 
         // A picture that IS a picture can still be the wrong one. The vision
         // pass already classified every image it read; a logo/thumbnail/
