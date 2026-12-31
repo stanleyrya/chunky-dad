@@ -6650,6 +6650,23 @@ class SharedCore {
         if (localStartHour <= 5 && spanHours > 8) {
             return `starts ${localStartHour}:00-ish local yet runs ${Math.round(spanHours)}h into the evening — likely an AM/PM typo at the source`;
         }
+        // A DAY OR MORE IS NOT AN AM/PM SLIP. "Starts 9PM … runs 78h into
+        // the next afternoon — likely an AM/PM typo" was said of a row
+        // dated Dec 29 – Jan 2 with the hours 21:00–03:00 (whereto.party,
+        // deck audit 2026-12-31): five nightly parties on its ticket page,
+        // carded as one 78-hour event ending at 3 AM. No 12-hour slip
+        // explains a span that long (applyOvernightSpanCorrection never
+        // touches it), and the same row shape is also how that feed writes
+        // a festival that really runs through — the row cannot say which.
+        // The flag says what is known: the clock it ends on, how many days
+        // later, and that it may be several nights.
+        if (localStartHour >= 18 && spanHours >= 24) {
+            const endLocal = new Date(endMs + (offsetMin * 60000));
+            const days = Math.round((Date.UTC(endLocal.getUTCFullYear(), endLocal.getUTCMonth(), endLocal.getUTCDate())
+                - Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())) / 86400000);
+            const pad = (value) => String(value).padStart(2, '0');
+            return `starts ${localStartHour - 12}PM local and runs ${Math.round(spanHours)}h, to ${pad(endLocal.getUTCHours())}:${pad(endLocal.getUTCMinutes())} ${days} day(s) later — more than one night: separate nights listed as one event, or a span of days; the source's dates do not say which`;
+        }
         if (localStartHour >= 18 && spanHours > 12) {
             return `starts ${localStartHour - 12}PM local yet runs ${Math.round(spanHours)}h into the next afternoon — likely an AM/PM typo at the source`;
         }

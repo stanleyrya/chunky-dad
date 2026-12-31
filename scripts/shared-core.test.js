@@ -23767,6 +23767,26 @@ test('an evening start running into the next afternoon flags as a likely AM/PM t
   assert.match(flag.detail, /AM\/PM/);
 });
 
+// Deck audit 2026-12-31: whereto.party's row { start_date 2026-12-29, end_date
+// 2027-01-02, 21:00–03:00 } — five nights on the ticket page, one 78h card.
+test('w7 time: a span of a day or more from an evening start is flagged as several nights or a span of days, not an AM/PM slip', () => {
+  const core = new SharedCore({}, { eventSchema: EventSchema });
+  const event = {
+    title: 'BEEF. Brotherhood - New Year\'s Celebration Party',
+    startDate: new Date('2026-12-29T14:00:00.000Z'),   // Tue 9PM Bangkok
+    endDate: new Date('2027-01-01T20:00:00.000Z'),     // Sat 3AM Bangkok — 78h
+    timezone: 'Asia/Bangkok'
+  };
+  const flag = core.getEventSanityFlags(event).find(f => f.code === 'improbable-overnight-span');
+  assert.ok(flag);
+  assert.match(flag.detail, /starts 9PM local and runs 78h, to 03:00 4 day\(s\) later — more than one night/);
+  assert.doesNotMatch(flag.detail, /AM\/PM/);
+  // Never "corrected" by twelve hours.
+  const analyzed = { ...event, _sanityFlags: [flag] };
+  assert.equal(core.applyOvernightSpanCorrection(analyzed), false);
+  assert.equal(analyzed.endDate.toISOString(), '2027-01-01T20:00:00.000Z');
+});
+
 test('a genuine 10PM-8AM circuit party never flags improbable-overnight-span', () => {
   const core = new SharedCore({}, { eventSchema: EventSchema });
   const flags = core.getEventSanityFlags({
