@@ -30423,11 +30423,50 @@ TEXT:
         // shipping the event with no recurrence at all.
         this.recoverScheduleMismatchedRrules(validated, report, aiEvent);
 
+        // === STEP 3.7: An end on the start's own day claims no new day ===
+        this.keepSameDayEndDate(validated, report, aiEvent);
+
         // === STEP 4: Return Result ===
         if (report.dropped.length > 0) {
             console.warn(`🤖 AI Web: Dropped ${report.dropped.length} field(s) lacking source evidence: ${report.dropped.map(entry => entry.key).join(', ')}`);
         }
         return { event: validated, report };
+    }
+
+    // AN END DATE THAT IS THE START'S OWN DAY CLAIMS NO NEW DAY. A row
+    // reading "March 5 / 6:30 pm - 9:00 pm" was answered endDate
+    // "2026-03-05" with the quote "6:30 pm - 9:00 pm" (norwaybears.com, deck
+    // audit 2026-12-31). The dateless-quote gate dropped it — rightly for a
+    // date the quote would have to prove, but this one only repeats the
+    // start, which was kept on its own quote. The drop left the field open,
+    // the retry pass was asked for an end date again, and answered the NEXT
+    // row's day ("March 6", cited from the helper data): the card ran 26.5
+    // hours. Dropped only for a dateless quote, and equal to the start date
+    // that passed: the value is put back, so nothing re-asks it. Any other
+    // drop reason, another day, or a start that did not pass: stays dropped.
+    keepSameDayEndDate(validated, report, aiEvent) {
+        try {
+            if (!validated || !report || !Array.isArray(report.dropped) || !aiEvent) return;
+            const dayOf = (value) => {
+                const match = typeof value === 'string' ? value.trim().match(/^(\d{4}-\d{2}-\d{2})(?:$|[T ])/) : null;
+                return match ? match[1] : '';
+            };
+            const startKey = Object.keys(validated).find(key => this.normalizePromptFieldName(key) === 'startdate');
+            const startDay = startKey ? dayOf(validated[startKey]) : '';
+            if (!startDay) return;
+            for (let index = report.dropped.length - 1; index >= 0; index--) {
+                const entry = report.dropped[index];
+                if (!entry || entry.field !== 'enddate' || entry.reason !== 'dateless-cited-evidence') continue;
+                const value = aiEvent[entry.key];
+                if (dayOf(value) !== startDay || Object.prototype.hasOwnProperty.call(validated, entry.key)) continue;
+                validated[entry.key] = value;
+                report.dropped.splice(index, 1);
+                if (Array.isArray(report.kept)) report.kept.push({ field: entry.field, key: entry.key, mode: entry.mode, reason: 'same-day-end' });
+                console.log(`📅 SAME-DAY END: kept enddate "${value}" — it is the start's own day (${startDay}), which passed on its own quote; an end on that day states no new date and is not asked again`);
+            }
+        } catch (_) {
+            // Never breaks validation: the drop stands.
+        }
     }
 
     // Apply the end-marker reassignment candidates collected by

@@ -12089,6 +12089,42 @@ test('evidenceHasConcreteDateSignal separates schedule words from real dates', (
   assert.equal(parser.evidenceHasConcreteDateSignal(''), false);
 });
 
+// Deck audit 2026-12-31, norwaybears.com/en/events/: the first answer's end
+// date was the start's own day quoted from the time range; dropped, the retry
+// answered the next row's day and the meeting ran 26.5 hours.
+test('w7 time: an end date on the start\'s own day, dropped only for a dateless quote, is kept and not asked again', () => {
+  const parser = createParser();
+  const source = 'March 5\n6:30 pm - 9:00 pm\nNorway Bears annual meeting\nLocation: Ophelia Bar, Holbergs gate 19, Oslo (map)\nMore info..\nMarch 6\nMarch 6 - March 6';
+  const run = (answer, evidence) => {
+    const logs = [];
+    const realLog = console.log; const realWarn = console.warn;
+    console.log = (...args) => { logs.push(args.join(' ')); }; console.warn = () => {};
+    try {
+      const result = parser.validateAiEventEvidence({ ...answer, __fieldEvidence: evidence }, { html: source }, {}, null,
+        { evidenceContext: parser.buildAiEvidenceContextFromText(source), validationContext: { imageEvidenceUrls: new Set() } });
+      return { ...result, logs };
+    } finally { console.log = realLog; console.warn = realWarn; }
+  };
+  // The real first answer.
+  const first = run({ startDate: '2026-03-05', startTime: '18:30', endDate: '2026-03-05', endTime: '21:00' },
+    { startDate: 'March 5', startTime: '6:30 pm - 9:00 pm', endDate: '6:30 pm - 9:00 pm', endTime: '6:30 pm - 9:00 pm' });
+  assert.equal(first.event.startDate, '2026-03-05');
+  assert.equal(first.event.endDate, '2026-03-05', 'the end is on the start\'s day: nothing left to re-ask');
+  assert.equal(first.report.dropped.some(entry => entry.field === 'enddate'), false);
+  assert.equal(first.logs.filter(line => line.startsWith('📅 SAME-DAY END:')).length, 1);
+  // Another day on a dateless quote is still dropped.
+  const nextDay = run({ startDate: '2026-03-05', endDate: '2026-03-06' }, { startDate: 'March 5', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(nextDay.event.endDate, undefined);
+  assert.ok(nextDay.report.dropped.some(entry => entry.key === 'endDate' && entry.reason === 'dateless-cited-evidence'));
+  // A start that did not pass keeps nothing alive.
+  const noStart = run({ startDate: '2026-03-05', endDate: '2026-03-05' }, { startDate: 'Every Thursday', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(noStart.event.startDate, undefined);
+  assert.equal(noStart.event.endDate, undefined);
+  // A same-day end dropped for another reason (the page never states the day) stays dropped.
+  const unstated = run({ startDate: '2026-04-09', endDate: '2026-04-09' }, { startDate: 'April 9', endDate: 'April 9' });
+  assert.equal(unstated.event.endDate, undefined);
+});
+
 test('a date value with schedule-only evidence is dropped even when the value appears in the corpus', () => {
   const parser = createParser();
   const source = 'BLOWPOP Every Thursday at Massive free party 2026-01-01';
