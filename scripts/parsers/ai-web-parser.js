@@ -2463,6 +2463,7 @@ class AiWebParser {
                         if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
                     this.applySponsorLinkGuard(event, htmlData && htmlData.html, sourceUrl);
+                    this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, segmentHtmlData.ocrResults);
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
                     // record, after the card's own link was adopted, before
@@ -3003,6 +3004,54 @@ class AiWebParser {
             console.log(`🤝 SPONSOR LINK: cleared ${field} ${value} for "${event.title || 'event'}" — the page links that site only as a sponsor ("${sponsor}"), not as this event's page`);
         }
         return cleared;
+    }
+
+    // ── THE PAGE SPELLS WHAT THE POSTER READER MISREAD ──────────────────
+    // A venue name read off a poster carries the reader's slips: "The
+    // Trust POOL CLUB" for the Tryst (theurbanbear.com/fibw, run
+    // 2026-12-26), while the page's own text, two paragraphs down, says
+    // "Mega Pool Party at The Tryst Pool Club". When a venue name of two
+    // or more words is printed on a poster of this page and NOT in the
+    // page's text, and the text holds the same phrase with exactly one
+    // word (4+ letters) one edit away, the page's spelling is the name.
+    // One candidate only: two different near-spellings on the page
+    // settle nothing and the poster's reading stays.
+    applyPageSpellingToPosterVenue(event, pageHtml, ocrResults) {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        const words = bar.split(' ').filter(Boolean);
+        if (words.length < 2 || bar.length < 8) return false;
+        // Length-preserving, so a match in the folded text is the same
+        // span of the page's own text.
+        const fold = (value) => String(value || '').replace(/[’‘`]/g, "'").toLowerCase();
+        const posterText = fold((Array.isArray(ocrResults) ? ocrResults : [])
+            .map(ocr => (ocr && typeof ocr.text === 'string' ? ocr.text : '')).join('\n')).replace(/\s+/g, ' ');
+        if (!posterText.includes(fold(bar))) return false;
+        const pageText = this.normalizeWhitespace(String(pageHtml)
+            .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/&amp;/gi, '&').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#8217;|&rsquo;|&#39;|&apos;/gi, "'"));
+        const foldedPage = fold(pageText);
+        if (foldedPage.length !== pageText.length || foldedPage.includes(fold(bar))) return false;
+        const escape = (value) => fold(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stated = new Map();
+        for (let i = 0; i < words.length; i++) {
+            const misread = fold(words[i]).replace(/[^\p{L}\p{N}]/gu, '');
+            if (misread.length < 4) continue;
+            const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words.map((word, index) => (index === i ? "([\\p{L}\\p{N}']+)" : escape(word))).join('\\s+')}(?![\\p{L}\\p{N}])`, 'gu');
+            let match;
+            while ((match = pattern.exec(foldedPage)) !== null) {
+                const candidate = match[1].replace(/[^\p{L}\p{N}]/gu, '');
+                if (candidate.length < 4 || this.boundedEditDistance(misread, candidate, 1) !== 1) continue;
+                const phrase = pageText.slice(match.index, match.index + match[0].length);
+                if (!stated.has(fold(phrase))) stated.set(fold(phrase), phrase);
+            }
+        }
+        if (stated.size !== 1) return false;
+        const spelling = [...stated.values()][0];
+        console.log(`🔤 POSTER SPELLING: "${event.title || 'event'}" venue "${bar}" → "${spelling}" — the poster reading is one letter off the name the page's own text states, and the page never spells it the poster's way`);
+        event.bar = spelling;
+        return true;
     }
 
     // A listing card's own link is the event's page. The card's single
@@ -31597,6 +31646,7 @@ TEXT:
             this.fillImageFromPageMetaArtwork(event, htmlData);
             this.fillImageFromSoleBodyArtwork(event, htmlData);
             this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
+            this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 

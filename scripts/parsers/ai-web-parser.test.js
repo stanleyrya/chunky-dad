@@ -27316,3 +27316,35 @@ test('card tail: the coverage audit does not add a card\'s closing chip as a tex
   assert.ok(firstLines.includes('PRE-WELCOME PARTY') && firstLines.includes('WELCOME T-DANCE'));
   assert.ok(logs.some(line => /🧷 CARD TAIL: "🍸 Cocktail Party" is the closing line of the card "PRE-WELCOME PARTY"/.test(line)), 'the rule logs when it fires');
 });
+
+test('poster spelling: a venue read off a poster takes the spelling the page text states one letter away', () => {
+  const parser = createParser();
+  const page = `<html><body><h1>Island Bear Weekend</h1>
+    <p>10 % discount on all drinks at Beers &amp; Bears at Cherrys, Mega Pool Party at The Tryst Pool Club plus High and Low Tea.</p>
+    <p>Sunday tea at Sam&#8217;s Harbor Bar, then the late show at the Blue Whale Room or the Blue Whole Room.</p>
+    <script>var club = "The Trast Pool Club";</script></body></html>`;
+  const posters = [{ text: 'THE URBAN BEAR\nMEGA\nPool Party\nThe Trust POOL CLUB\nISLAND\nBEAR WEEKEND' }, { text: 'TEA DANCE\nSams Harbour Bar\nBlue Whele Room\nThe Tryst Pool Club' }];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const misread = { title: 'ISLAND BEAR WEEKEND', bar: 'The Trust Pool Club' };
+    assert.equal(parser.applyPageSpellingToPosterVenue(misread, page, posters), true);
+    assert.equal(misread.bar, 'The Tryst Pool Club');
+    const keep = (bar, ocr = posters, html = page) => {
+      const event = { title: 'x', bar };
+      assert.equal(parser.applyPageSpellingToPosterVenue(event, html, ocr), false, bar);
+      assert.equal(event.bar, bar);
+    };
+    keep('The Tryst Pool Club');                 // the page spells it this way already
+    keep('The Trust Pool Club', []);             // not read off a poster of this page
+    keep('The Trust Pool Club', posters, '');    // no page text to state anything
+    keep('The Trust Dance Club', [{ text: 'The Trust Dance Club' }]); // two words differ: another place
+    keep('Blue Whele Room');                     // the page states two near spellings: nothing settled
+    keep('Sams Harbour Bar');                    // two words off
+    keep('Trust');                               // one word carries no context
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /🔤 POSTER SPELLING: "ISLAND BEAR WEEKEND" venue "The Trust Pool Club" → "The Tryst Pool Club"/.test(line)), 'the rule logs when it fires');
+});
