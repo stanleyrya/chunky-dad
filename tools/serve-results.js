@@ -792,6 +792,24 @@ function renderReviewRouteLine(ctx, place = {}) {
     return `<div class="line route">📍 ${parts.join(' · ')}${cityName ? ` <span class="muted">· ${escapeHtmlText(cityName)}</span>` : ''}</div>${check}`;
 }
 
+// A day inside a sentence: "Sat, Nov 14", never "2026-11-14". A bare
+// YYYY-MM-DD is that calendar day; a timestamp is read in the event's own
+// zone (UTC without one). The year is printed only when it is not the
+// year of the event the card is about (`refIso`).
+function reviewProseDay(value, timezone, refIso) {
+    const raw = String(value == null ? '' : value).trim();
+    if (!raw) return '';
+    const bare = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const date = new Date(bare ? `${raw}T12:00:00Z` : raw);
+    if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+    const zone = bare ? 'UTC' : (timezone || 'UTC');
+    const format = (options) => { try { return reviewZoneFormatter(zone, options).format(date); } catch (_) { return reviewZoneFormatter('UTC', options).format(date); } };
+    const ref = refIso ? new Date(refIso) : null;
+    const year = format({ year: 'numeric' });
+    const sameYear = !ref || Number.isNaN(ref.getTime()) || String(ref.getUTCFullYear()) === year;
+    return format({ weekday: 'short', month: 'short', day: 'numeric' }) + (sameYear ? '' : `, ${year}`);
+}
+
 // ---- merge change rows -----------------------------------------------------
 
 const REVIEW_CHANGE_LABELS = { title: 'Title', startDate: 'Starts', endDate: 'Ends', location: 'Pin', url: 'Event page', bar: 'Venue' };
@@ -932,7 +950,7 @@ function renderReviewBadges(display = {}) {
     const badges = [];
     if (display.bigDrift) badges.push(`<span class="badge warn drift">🧭 big drift — ${escapeHtmlText(display.bigDrift.reason || 'identity changed')} · withheld until you decide</span>`);
     if (display.aggregatorUnbacked) badges.push(`<span class="badge warn drift">🧭 ${escapeHtmlText(display.aggregatorUnbacked.aggregator || 'aggregator')}'s copy — ${escapeHtmlText(display.aggregatorUnbacked.site || 'the site it points at')} lists no such night · withheld until you decide</span>`);
-    if (display.removedNight) badges.push(`<span class="badge warn">🕳️ you removed this night on ${escapeHtmlText(String(display.removedNight.removedAt || '').slice(0, 10) || 'an earlier day')}${display.removedNight.broughtBackAt ? ` and brought it back on ${escapeHtmlText(String(display.removedNight.broughtBackAt).slice(0, 10))}` : ` — ${escapeHtmlText(display.removedNight.statedBy || 'its own source')} states it again`}</span>`);
+    if (display.removedNight) badges.push(`<span class="badge warn">🕳️ you removed this night on ${escapeHtmlText(reviewProseDay(display.removedNight.removedAt, display.proseZone, display.proseRef) || 'an earlier day')}${display.removedNight.broughtBackAt ? ` and brought it back on ${escapeHtmlText(reviewProseDay(display.removedNight.broughtBackAt, display.proseZone, display.proseRef))}` : ` — ${escapeHtmlText(display.removedNight.statedBy || 'its own source')} states it again`}</span>`);
     if (display.loneCrawl) badges.push(`<span class="badge warn drift">🧭 the only event read off a crawled page — no date beside its name · withheld until you decide</span>`);
     if (display.imageReusedFrom) badges.push(`<span class="badge warn">🖼️ picture cleared — it is the flyer of “${escapeHtmlText(display.imageReusedFrom.title || 'another event')}” (${escapeHtmlText(display.imageReusedFrom.day || 'another night')})</span>`);
     if (display.recurring) badges.push(display.seriesWrite
@@ -1160,10 +1178,10 @@ function renderReviewBearRow(display = {}, proposal = {}) {
     const readsBear = proposal.kind !== 'dropped' && !display.bearReview && !/^(?:manual-)?tagged\b|^manual-not-bear\b/.test(String(display.bearSource || '').trim());
     const tagText = describeEventTags(eventTags, proposal.kind === 'dropped', readsBear, { ownerTags: storedTags, bearSource: display.bearSource });
     const storedText = stored
-        ? `<span class="bear-stored">you said: ${storedLabel}${display.bearVerdictStampedAt ? ` (${escapeHtmlText(String(display.bearVerdictStampedAt).slice(0, 10))})` : ''}${display.bearVerdictOn ? ` — on the same party, listed as “${escapeHtmlText(display.bearVerdictOn)}”` : ''}${display.bearVerdictVia ? ` — on the same night, listed${display.bearVerdictVia.source ? ` by ${escapeHtmlText(display.bearVerdictVia.source)}` : ''} as “${escapeHtmlText(display.bearVerdictVia.title || '')}”` : ''}</span>`
+        ? `<span class="bear-stored">you said: ${storedLabel}${display.bearVerdictStampedAt ? ` (${escapeHtmlText(reviewProseDay(display.bearVerdictStampedAt, proposal.timezone, proposal.startDate))})` : ''}${display.bearVerdictOn ? ` — on the same party, listed as “${escapeHtmlText(display.bearVerdictOn)}”` : ''}${display.bearVerdictVia ? ` — on the same night, listed${display.bearVerdictVia.source ? ` by ${escapeHtmlText(display.bearVerdictVia.source)}` : ''} as “${escapeHtmlText(display.bearVerdictVia.title || '')}”` : ''}</span>`
         : '';
     const maybeText = maybe
-        ? `<span class="bear-stored">🤔 you parked this as a maybe${maybe.stampedAt ? ` (${escapeHtmlText(String(maybe.stampedAt).slice(0, 10))})` : ''}${maybe.on ? ` — on the same party, listed as “${escapeHtmlText(maybe.on)}”` : ''} — nothing is written until you answer</span>`
+        ? `<span class="bear-stored">🤔 you parked this as a maybe${maybe.stampedAt ? ` (${escapeHtmlText(reviewProseDay(maybe.stampedAt, proposal.timezone, proposal.startDate))})` : ''}${maybe.on ? ` — on the same party, listed as “${escapeHtmlText(maybe.on)}”` : ''} — nothing is written until you answer</span>`
         : '';
     // What speaks for the event (owner 2026-11-10: "keep some type of bear
     // bar and fat picture notices/qualifications"). Facts, never a verdict:
@@ -1253,9 +1271,9 @@ function renderReviewBarCard(entry, ctx = {}) {
 // with the earlier reason and what changed, so a fix gets its second look
 // with the first verdict in view.
 const REVIEW_PRIOR_FIELD_WORDS = { startDate: 'start', endDate: 'end', location: 'pin', url: 'event page', bar: 'venue', image: 'picture' };
-function renderReviewPriorRow(prior) {
+function renderReviewPriorRow(prior, proposal = {}) {
     if (!prior || (prior.verdict !== 'reject' && prior.verdict !== 'approve')) return '';
-    const when = prior.stampedAt ? String(prior.stampedAt).slice(0, 10) : '';
+    const when = prior.stampedAt ? reviewProseDay(prior.stampedAt, proposal.timezone, proposal.startDate) : '';
     const reason = prior.reason
         ? [Array.isArray(prior.reason.tags) ? prior.reason.tags.join(', ') : '', prior.reason.text || ''].filter(Boolean).join(' — ')
         : '';
@@ -1266,7 +1284,7 @@ function renderReviewPriorRow(prior) {
     const drift = prior.night ? (changed || 'nothing visible') : (changed ? `changed since: ${changed}` : 'nothing changed');
     // A decision on another night of the same party: this night is on the
     // deck only because it looks different (a new flyer, another host).
-    const what = prior.night ? ` this party's ${escapeHtmlText(prior.night)} night` : ' this';
+    const what = prior.night ? ` this party's ${escapeHtmlText(reviewProseDay(prior.night, proposal.timezone, proposal.startDate))} night` : ' this';
     const back = prior.night ? 'This night differs' : 'Back for a second look';
     return `<div class="prior">↩︎ You ${prior.verdict === 'reject' ? 'rejected' : 'approved'}${what}${when ? ` on ${escapeHtmlText(when)}` : ''}${reason ? ` — “${escapeHtmlText(reason)}”` : ''}. ${back}: ${escapeHtmlText(drift)}.</div>`;
 }
@@ -1335,9 +1353,11 @@ function renderReviewGoneCard(entry, ctx = {}) {
     // lists it elsewhere that night) gets its own line.
     const deepWords = p.deepCheck && p.deepCheck.verdict === 'site-removed'
         ? (p.deepCheck.proof ? 'the site removed it' : 'not found in the text read (no proof by itself)')
+        : p.deepCheck && p.deepCheck.verdict === 'still-listed' ? 'the site still lists it'
+        : p.deepCheck && p.deepCheck.verdict === 'unknown' ? 'could not tell — the site’s own pages did not settle it either way'
         : (p.deepCheck ? p.deepCheck.verdict : '');
     const deepLine = p.deepCheck && p.deepCheck.verdict
-        ? `<div class="line muted">🔎 deep check${p.deepCheck.at ? ` (${escapeHtmlText(String(p.deepCheck.at).slice(0, 10))})` : ''}: ${escapeHtmlText(deepWords)}</div>`
+        ? `<div class="line muted">🔎 deep check${p.deepCheck.at ? ` (${escapeHtmlText(reviewProseDay(p.deepCheck.at, p.timezone, p.startDate))})` : ''}: ${escapeHtmlText(deepWords)}</div>`
         : '';
     const proofLine = p.proof && p.proof.detail ? `<div class="line">🧾 Proof: ${escapeHtmlText(String(p.proof.detail))}</div>` : '';
     const deep = `${proofLine}${deepLine}`;
@@ -1387,7 +1407,7 @@ function renderReviewVerdictConflictCard(entry, ctx = {}) {
     const tiles = (Array.isArray(p.hits) ? p.hits : []).map((hit) => {
         const bear = hit.verdict === 'bear' || hit.verdict === 'tagged';
         const tileLabel = hit.verdict === 'bear' ? '🐻 bear' : hit.verdict === 'tagged' ? `🏷 kept for ${escapeHtmlText((Array.isArray(hit.tags) ? hit.tags : []).join(', ') || 'its tags')}` : '🚫 not bear';
-        const when = hit.stampedAt ? String(hit.stampedAt).slice(0, 10) : '';
+        const when = hit.stampedAt ? reviewProseDay(hit.stampedAt, p.timezone, p.startDate) : '';
         const spelling = hit.title && hit.title !== p.title ? `as “${escapeHtmlText(hit.title)}”` : 'on this title';
         return `<div class="verdict ${bear ? 'is-bear' : 'is-not-bear'}"><b>${tileLabel}</b><small>you said${when ? ` on ${escapeHtmlText(when)}` : ''}<br>${spelling}${hit.venue && hit.venue !== p.bar ? `<br>at ${escapeHtmlText(hit.venue)}` : ''}</small></div>`;
     }).join('');
@@ -1515,7 +1535,7 @@ function renderReviewManualCard(entry, ctx = {}) {
         : '';
     const pageChip = reviewChip(ctx, 'website', '🔗', p.url);
     return `<div class="card-body manual">
-  <div class="manual-band">${optionImages ? '🖼️ Icon change' : '✍️ Manual card · a one-off from the assistant'}${p.createdAt ? ` · ${escapeHtmlText(String(p.createdAt).slice(0, 10))}` : ''}</div>
+  <div class="manual-band">${optionImages ? '🖼️ Icon change' : '✍️ Manual card · a one-off from the assistant'}${p.createdAt ? ` · ${escapeHtmlText(reviewProseDay(p.createdAt, p.timezone, p.startDate))}` : ''}</div>
   ${renderReviewThumb({}, p.image)}
   <div class="kind-row"><span class="kind kind-manual">✍️ ${action}</span><span class="muted reason">${optionImages ? `← ${escapeHtmlText(p.options[1])} · ${escapeHtmlText(p.options[0])} →` : hint}</span></div>
   <h2>${escapeHtmlText(p.title)}</h2>
@@ -1642,7 +1662,7 @@ function renderReviewSeriesChangeCard(entry, ctx = {}) {
     return `<div class="card-body">
   ${renderReviewThumb(display, proposal.image)}
   <div class="kind-row"><span class="kind kind-merge">🔁 Series correction — one card for ${nights.length} night${nights.length === 1 ? '' : 's'}</span></div>
-  ${renderReviewPriorRow(entry.prior)}
+  ${renderReviewPriorRow(entry.prior, proposal)}
   <h2>${escapeHtmlText(proposal.title)}</h2>
   <div class="line">📅 saved series night: ${escapeHtmlText(dateLine)}</div>
   ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource, check: display.placeCheck })}
@@ -1722,12 +1742,12 @@ function renderReviewCard(entry, ctx = {}) {
     return `<div class="card-body">
   ${renderReviewThumb(display, proposal.image)}
   <div class="kind-row"><span class="kind ${isMerge ? 'kind-merge' : isDropped ? 'kind-dropped' : 'kind-new'}">${isSeries ? '🔁 New series — one recurring event' : isOverride ? '🗓️ Override — this night only' : isMerge ? '🔀 Update saved event' : isDropped ? '🚫 Dropped as not bear' : '✨ New event'}</span>${isDropped && proposal.occurrences > 1 ? `<span class="muted reason">${proposal.occurrences} occurrences</span>` : display.analysisReason ? `<span class="muted reason">${escapeHtmlText(display.analysisReason)}</span>` : ''}</div>
-  ${renderReviewPriorRow(entry.prior)}
+  ${renderReviewPriorRow(entry.prior, proposal)}
   <h2>${escapeHtmlText(proposal.title)}</h2>
   ${existingTitle}
   ${overrideNight}
   ${seriesLines}
-  ${renderReviewBadges({ ...display, seriesWrite: isSeries, seriesByFile: isSeries && ctx.seriesSaveMode !== 'enforce' })}
+  ${renderReviewBadges({ ...display, proseZone: tz, proseRef: proposal.startDate, seriesWrite: isSeries, seriesByFile: isSeries && ctx.seriesSaveMode !== 'enforce' })}
   <div class="line">📅 ${isSeries ? 'first night: ' : ''}${escapeHtmlText(dateLine)}</div>
   ${utcLine ? `<div class="utc">${escapeHtmlText(utcLine)}</div>` : ''}
   ${renderReviewRouteLine(ctx, { bar: proposal.bar, address: proposal.address, city: proposal.city, coordinates: proposal.location, barSource: display.barSource, check: display.placeCheck })}
@@ -5772,6 +5792,7 @@ module.exports = {
     renderReviewChangeRows,
     renderReviewRouteLine,
     renderReviewPlaceCheck,
+    reviewProseDay,
     renderReviewBarCard,
     renderReviewPriorRow,
     renderReviewTwinCard,
