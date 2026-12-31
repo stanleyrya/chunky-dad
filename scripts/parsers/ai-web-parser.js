@@ -2462,6 +2462,7 @@ class AiWebParser {
                         const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
                         if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
+                    this.applySponsorLinkGuard(event, htmlData && htmlData.html, sourceUrl);
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
                     // record, after the card's own link was adopted, before
@@ -2925,6 +2926,83 @@ class AiWebParser {
             || /[?&]rru=add(?:subscription|event)/.test(lowerUrl)
             || /[?&]action=template(?:[&#]|$)/.test(lowerUrl)
             || /webcal(?::|%3a)(?:\/\/|%2f%2f)/.test(lowerUrl);
+    }
+
+    // ── A SPONSOR'S SITE IS NOT THE EVENT'S LINK ────────────────────────
+    // A poster prints its sponsors' logos and domains along its foot, and
+    // the model, asked for a website, hands one back: three Key West pool
+    // parties shipped linking a lube brand whose domain closes each flyer
+    // (bearworldmag.com, run 2026-12-26). The poster cannot say whose
+    // domain it is — the PAGE does: the article links that site once,
+    // under its "Sponsors" heading. A host the page links ONLY as a
+    // sponsor (every anchor to it sits under a heading, or after words in
+    // its own block, that say "sponsor") is not this event's website,
+    // url or ticket link. A host the page links anywhere else, or does
+    // not link at all, is left alone; so is a sponsor the event is named
+    // for.
+    //
+    // Returns the sponsor's name as the page prints it, or ''.
+    findSponsorOnlyLinkName(pageHtml, linkUrl) {
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:)?\/\/([^/?#"'\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const host = hostOf(linkUrl);
+        const html = String(pageHtml || '');
+        if (!host || !html) return '';
+        const text = (fragment) => this.normalizeWhitespace(String(fragment || '').replace(/<[^>]*>/g, ' '));
+        const saysSponsor = (value) => /\b(?:sponsor(?:s|ed|ing)?|patrocin\p{L}*)\b/iu.test(value);
+        const anchorPattern = /<a\b[^>]*\bhref\s*=\s*["']?([^"'\s>]+)[^>]*>([\s\S]*?)<\/a\s*>/gi;
+        let name = '';
+        let found = 0;
+        let match;
+        while ((match = anchorPattern.exec(html)) !== null) {
+            if (hostOf(match[1]) !== host) continue;
+            found++;
+            const before = html.slice(Math.max(0, match.index - 6000), match.index);
+            const blockStart = Math.max(...['<p', '<li', '<div', '<td', '<section', '<article', '<h'].map(tag => before.toLowerCase().lastIndexOf(tag)));
+            // The anchor's own sentence, not its whole paragraph: "want to
+            // sponsor, or interested in competing? … fill out the form:
+            // <a>" links a sign-up form, not a sponsor.
+            const ownBlock = blockStart >= 0 ? text(before.slice(blockStart)).split(/[.!?](?:\s|$)/).pop() : '';
+            let heading = '';
+            const headingPattern = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]\s*>/gi;
+            let headingMatch;
+            let headingEnd = 0;
+            while ((headingMatch = headingPattern.exec(before)) !== null) {
+                heading = text(headingMatch[1]);
+                headingEnd = headingMatch.index + headingMatch[0].length;
+            }
+            const crossesArticle = /<\/article\s*>/i.test(before.slice(headingEnd));
+            const underSponsorHeading = heading && heading.length <= 60 && saysSponsor(heading) && !crossesArticle;
+            if (!underSponsorHeading && !saysSponsor(ownBlock)) return '';
+            if (!name) name = text(match[2]) || host;
+        }
+        return found > 0 ? name : '';
+    }
+
+    applySponsorLinkGuard(event, pageHtml, sourceUrl = '') {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const pageHost = hostOf(sourceUrl);
+        let cleared = false;
+        for (const field of ['website', 'url', 'ticketUrl']) {
+            const value = typeof event[field] === 'string' ? event[field].trim() : '';
+            if (!value || hostOf(value) === pageHost) continue;
+            const link = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+            const sponsor = this.findSponsorOnlyLinkName(pageHtml, link);
+            if (!sponsor) continue;
+            // A sponsor the event is named for, or held at, is its own
+            // link after all (a host hotel on the sponsor wall, a party
+            // brand that also sponsors the week).
+            const named = `${event.title || ''} ${event.bar || ''}`.toLowerCase();
+            const label = hostOf(value).split('.')[0];
+            const squash = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '');
+            if (sponsor.length >= 3 && named.includes(sponsor.toLowerCase())) continue;
+            if (label.length >= 4 && squash(named).includes(squash(label))) continue;
+            if (named.split(/[^\p{L}\p{N}]+/u).some(word => word.length >= 4 && label.includes(word))) continue;
+            delete event[field];
+            cleared = true;
+            console.log(`🤝 SPONSOR LINK: cleared ${field} ${value} for "${event.title || 'event'}" — the page links that site only as a sponsor ("${sponsor}"), not as this event's page`);
+        }
+        return cleared;
     }
 
     // A listing card's own link is the event's page. The card's single
@@ -31474,6 +31552,7 @@ TEXT:
         if (!dataFlags.segment) {
             this.fillImageFromPageMetaArtwork(event, htmlData);
             this.fillImageFromSoleBodyArtwork(event, htmlData);
+            this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 

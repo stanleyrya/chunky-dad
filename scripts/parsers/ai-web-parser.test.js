@@ -27208,3 +27208,53 @@ test('rendition readings: the larger of two renditions wins with no bare origina
   assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
     { original: 'https://x.example/a.jpg?v=7', size: 300 });
 });
+
+test('sponsor link: a site the page links only under its Sponsors heading is not the event\'s link', () => {
+  const parser = createParser();
+  const page = `
+    <article data-source-url="https://magazine.example/week-in-april/">
+      <h1>Week in April</h1>
+      <p>Weds Apr 14th</p><p>7pm to late – Glow Pool Party, Island House, 1129 Fleming St.</p>
+      <p>Tickets at <a href="https://weekinapril.example/">weekinapril.example</a></p>
+      <h2>Sponsors</h2>
+      <p>The week is sponsored by:</p>
+      <p><strong><a href="https://www.slickbrand.example/">Slickbrand</a></strong> – Less fuss. More slick.</p>
+      <p><strong><a href="https://gearshop.example/">Gear Shop</a></strong> – Harnesses and streetwear.</p>
+    </article>
+    <article data-source-url="https://magazine.example/other/">
+      <h1>Another article</h1>
+      <p>Read more at <a href="https://elsewhere.example/">elsewhere</a>.</p>
+      <p>Proudly sponsored by <a href="https://steamco.example/">Steam Co.</a></p>
+      <p>Thanks to sponsor Bob Graphics. Questions, or want to compete? Fill out the form: <a href="https://forms.example/abc">form</a></p>
+    </article>`;
+  const pageUrl = 'https://magazine.example/feed';
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    // The poster printed the sponsor's bare domain and the model returned it.
+    const flyerSponsor = { title: 'GLOW POOL PARTY', bar: 'Island House Resort', website: 'slickbrand.example' };
+    assert.equal(parser.applySponsorLinkGuard(flyerSponsor, page, pageUrl), true);
+    assert.equal(flyerSponsor.website, undefined);
+    const inSentence = { title: 'Pool Party', url: 'https://steamco.example/', ticketUrl: 'https://steamco.example/' };
+    assert.equal(parser.applySponsorLinkGuard(inSentence, page, pageUrl), true);
+    assert.deepEqual(inSentence, { title: 'Pool Party' });
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /🤝 SPONSOR LINK: cleared website slickbrand\.example for "GLOW POOL PARTY"/.test(line)), 'the rule logs when it fires');
+
+  const keep = (event) => {
+    const before = JSON.stringify(event);
+    assert.equal(parser.applySponsorLinkGuard(event, page, pageUrl), false, before);
+    assert.equal(JSON.stringify(event), before);
+  };
+  keep({ title: 'Glow Pool Party', website: 'https://weekinapril.example/' });           // linked outside the sponsor section
+  keep({ title: 'Glow Pool Party', website: 'https://elsewhere.example/' });             // a later article, past the heading's article
+  keep({ title: 'Glow Pool Party', website: 'https://notlinked.example/' });             // the page does not link it at all
+  keep({ title: 'Glow Pool Party', ticketUrl: 'https://forms.example/abc' });            // "sponsor" in an earlier sentence of the block
+  keep({ title: 'Glow Pool Party', website: 'https://magazine.example/week-in-april/' }); // the page's own host
+  keep({ title: 'Slickbrand Pool Party', website: 'https://www.slickbrand.example/' });  // the event is named for the sponsor
+  keep({ title: 'Pool Party', bar: 'The Gear Shop', website: 'https://gearshop.example/' }); // held at the sponsor's
+  assert.equal(parser.applySponsorLinkGuard({ title: 'x', website: 'https://slickbrand.example' }, '', pageUrl), false);
+});
