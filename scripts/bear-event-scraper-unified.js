@@ -667,7 +667,7 @@ class BearEventScraperOrchestrator {
                                 : ' — nothing that night';
                             const moved = card.instead.sameTitle.length > 0 ? `; same name on ${card.instead.sameTitle.map((row) => row.day).join(', ')}` : '';
                             const deep = `${card.deepCheck ? `; deep check: ${card.deepCheck.verdict}` : ''}${card.proof && card.proof.detail ? `; proof: ${card.proof.detail}` : ''}`;
-                            console.log(`🕳️ GONE: "${card.title}" (${card.city}, ${card.startDate ? card.startDate.slice(0, 10) : '?'}) — ${card.source} read ${card.host} this run (${card.siteEvents} events, through ${card.horizonDay}) and has not listed it for ${card.misses} runs${instead}${moved}${deep}. On the deck.`);
+                            console.log(`🕳️ GONE: "${card.title}" (${card.city}, ${card.startDate ? card.startDate.slice(0, 10) : '?'}) — ${card.source} read ${card.host} this run (${card.siteEvents} events, through ${card.horizonDay}) and ${card.reason === 'duplicate' || card.reason === 'moved' ? 'the run has matched nothing to this saved copy' : 'has not listed it'} for ${card.misses} runs${instead}${moved}${deep}. On the deck.`);
                         }
                     }
                 } catch (error) {

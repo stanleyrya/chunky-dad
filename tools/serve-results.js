@@ -1259,7 +1259,13 @@ function renderReviewGoneCard(entry, ctx = {}) {
     const cityConfig = adapter && adapter.cities && p.city ? adapter.cities[p.city] : null;
     const calendarName = cityConfig && typeof cityConfig.calendar === 'string' ? cityConfig.calendar : '';
     const horizon = p.horizonDay ? reviewDateParts(`${p.horizonDay}T12:00:00Z`, 'UTC') : null;
-    const readLine = `${escapeHtmlText(p.source || p.host || 'the source')} read ${escapeHtmlText(p.host || p.site || '')} this run — ${Number(p.siteEvents) || 0} event${Number(p.siteEvents) === 1 ? '' : 's'}${horizon ? `, listings through ${escapeHtmlText(horizon.day)}` : ''} — and has not listed this one for <b>${Number(p.misses) || 0} run${Number(p.misses) === 1 ? '' : 's'}</b> in a row`;
+    // The streak counts runs that matched nothing to THIS saved record.
+    // For a gone or date-moved card that is "the site has not listed it";
+    // for an extra copy or a moved night the site DOES list it (the next
+    // line says so), and "not listed for 66 runs" above "the site does
+    // list it" was the card contradicting itself (BEEFMINCE: BOATMINCE,
+    // SUNDAY BEER BUST of Jan 17, deck of 2026-12-31).
+    const readLine = `${escapeHtmlText(p.source || p.host || 'the source')} read ${escapeHtmlText(p.host || p.site || '')} this run — ${Number(p.siteEvents) || 0} event${Number(p.siteEvents) === 1 ? '' : 's'}${horizon ? `, listings through ${escapeHtmlText(horizon.day)}` : ''} — and ${p.reason === 'duplicate' || p.reason === 'moved' ? 'the run has matched nothing to this saved copy' : 'has not listed this one'} for <b>${Number(p.misses) || 0} run${Number(p.misses) === 1 ? '' : 's'}</b> in a row`;
     const reasonLine = p.reason === 'duplicate' && p.duplicateOf
         ? `<div class="line">👯 The site does list it — and the run matched that to the saved “${escapeHtmlText(p.duplicateOf.title || '')}” (${escapeHtmlText(String(p.duplicateOf.uid || '').slice(0, 8))}…). This record (${escapeHtmlText(String(p.uid || '').slice(0, 8))}…) is the extra copy.</div>`
         : p.reason === 'moved'

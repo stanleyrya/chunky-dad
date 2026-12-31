@@ -3209,3 +3209,19 @@ test('renderReviewCard (new event): names the saved event it would stand beside 
   assert.ok(!refused.includes('🔁 same slot as the saved'));
   assert.ok(!card({}).includes('same slot as the saved') && !card({}).includes('not folded into the saved'));
 });
+
+test('renderReviewCard (gone): an extra copy or a moved night does not say the site stopped listing it', () => {
+  const ctx = buildReviewCtx();
+  const card = (extra) => renderReviewCard({ kind: 'gone', key: 'gone|london|U1', proposal: {
+    kind: 'gone', city: 'london', uid: 'U1', title: 'BEEFMINCE: BOATMINCE', startDate: '2027-08-29T11:15:00.000Z', endDate: '2027-08-29T16:00:00.000Z', timezone: 'Europe/London',
+    bar: 'Westminster Pier', host: 'beefmince.com', source: 'BEEFMINCE', siteEvents: 12, horizonDay: '2027-08-29', misses: 66,
+    instead: { sameNight: [], sameTitle: [] }, ...extra
+  } }, ctx);
+  const duplicate = card({ reason: 'duplicate', duplicateOf: { uid: 'U2', title: 'BEEFMINCE: BOATMINCE' } });
+  assert.ok(duplicate.includes('and the run has matched nothing to this saved copy for <b>66 runs</b> in a row'));
+  assert.ok(!duplicate.includes('has not listed this one'));
+  assert.ok(duplicate.includes('The site does list it'));
+  assert.ok(card({ reason: 'moved' }).includes('the run has matched nothing to this saved copy for <b>66 runs</b>'));
+  assert.ok(card({ reason: 'gone' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
+  assert.ok(card({ reason: 'date-moved' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
+});
