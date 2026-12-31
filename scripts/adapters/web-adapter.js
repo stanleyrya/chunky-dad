@@ -554,6 +554,10 @@ class WebAdapter {
                     : (cached.failure.error && typeof cached.failure.error.message === 'string'
                         ? cached.failure.error.message
                         : `Cached non-retryable failure for ${normalizedUrl}`);
+                // Said out loud: a replayed note makes no request, and a
+                // source that fails with no request line in the log is
+                // otherwise unexplained.
+                console.log(`🟢 Node.js: Page cache holds a failure note for ${normalizedUrl} (noted ${cached.fetchedAt || 'earlier'}) — not asked again until the note expires`);
                 const failureError = new Error(failureMessage);
                 failureError.retryable = false;
                 failureError.cachedFailure = true;
@@ -1980,7 +1984,17 @@ class WebAdapter {
     async fetchWalkingRedirects(fetchUrl, fetchOptions) {
         let currentUrl = fetchUrl;
         let headers = { ...(fetchOptions.headers || {}) };
+        // The same address asked with the same cookie answers the same
+        // redirect: a second visit is a loop, and the eighteen hops left
+        // would only repeat it (redroom.club, 2026-12-29: 21 requests in two
+        // seconds). Stopped at the first repeat.
+        const asked = new Set();
         for (let hop = 0; hop <= 20; hop++) {
+            const askedKey = `${currentUrl}\n${headers.Cookie || headers.cookie || ''}`;
+            if (asked.has(askedKey)) {
+                throw new Error(`too many redirects from ${fetchUrl} — the chain came back to ${currentUrl} after ${hop} hop${hop === 1 ? '' : 's'}`);
+            }
+            asked.add(askedKey);
             const response = await fetch(currentUrl, { ...fetchOptions, headers, redirect: 'manual' });
             const redirected = [301, 302, 303, 307, 308].includes(response.status);
             const location = redirected && response.headers && typeof response.headers.get === 'function' ? response.headers.get('location') : '';

@@ -27208,3 +27208,410 @@ test('rendition readings: the larger of two renditions wins with no bare origina
   assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
     { original: 'https://x.example/a.jpg?v=7', size: 300 });
 });
+
+// Round three, the quoted-day gate's unverified risk. Replayed over 16,400
+// saved date answers: where the quote names a weekday the year pin ran FIRST,
+// found the model's shifted day on that weekday in some year, and held it, so
+// the gate never fired ("Thursday 1st October" → 2025-10-02; "Fri 20 Nov …
+// 20 Nov 2026" → 2025-11-21); where it did fire, a page with no card date
+// line lost its only date and the record died on the required-start guard.
+test('a start whose own quote names another day takes the quoted day when it reads one way only', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 8, 21, 12, 0, 0)); // 2026-09-21
+  const source = 'Fursday\nThursday 1st October\nDoors 8pm\nThe Eagle';
+  const run = async (startDate, text = source) => {
+    parser.core.callAiGenerate = async () => JSON.stringify({
+      title: { value: 'Fursday', evidence: 'Fursday', confidence: 95 },
+      startDate
+    });
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const partial = await parser.extractEventWithTwoPassAi(
+        { html: `<p>${text}</p>`, url: 'https://x.example/fursday' },
+        {}, null, {}, ['title', 'startDate'], text, 'test', { dataFlags: { content: true } }
+      );
+      const validated = parser.validateAiEventEvidence(partial, { html: text }, {}, ['title', 'startDate'], {
+        evidenceContext: parser.buildAiEvidenceContextFromText(text),
+        validationContext: { imageEvidenceUrls: new Set() }
+      });
+      return { partial, validated, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+
+  // The model kept the weekday and moved the day: 2 Oct 2025 is a Thursday.
+  const shifted = await run({ value: '2025-10-02', evidence: 'Thursday 1st October', confidence: 90 });
+  assert.equal(shifted.partial.startDate, '2026-10-01');
+  assert.deepEqual(shifted.partial.__weekdayPinnedYears, { start: true });
+  assert.ok(shifted.logs.some(line => line.includes('📅🛟 QUOTED DAY') && line.includes('2026-10-01') && line.includes('Thursday')), shifted.logs.join('\n'));
+  // ...and the gate keeps it, though "1st October" is a spelling its
+  // substring variants do not contain.
+  assert.equal(shifted.validated.event.startDate, '2026-10-01', JSON.stringify(shifted.validated.report && shifted.validated.report.dropped));
+  const normalized = parser.normalizeAiEvent(shifted.validated.event, {}, { html: source }, null, null);
+  assert.ok(normalized);
+  assert.equal(normalized.startDate.toISOString().slice(0, 10), '2026-10-01');
+
+  // The quote prints weekday, day and year, and the source prints them too.
+  const yearText = 'Mancsbound\nFri 20 Nov\n20 Nov 2026, 18:30 – 22:30\nClublocked\nSATURDAY 21 NOVEMBER';
+  const printedYear = await run({ value: '2026-11-21', evidence: 'Fri 20 Nov — Mancsbound: 20 Nov 2026, 18:30 – 22:30', confidence: 90 }, yearText);
+  assert.equal(printedYear.partial.startDate, '2026-11-20');
+
+  // Not read one way: no rescue, the value is left for the gate.
+  assert.equal(parser.rescueStartFromQuotedDay('2025-12-03', 'DEC 2', 'DEC 2\nMidweek Hump'), null, 'no weekday, no year');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', 'DEVIANT\nSun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null,
+    "a neighbour's row: the model's date is not on the weekday that row states");
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', '27 Dec 2026, 15:00 – 20:00', 'Sun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null, 'a printed year with no weekday in the quote');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', 'Fursday\nEvery Thursday'), null, 'the source never prints the day');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October and Thursday 8th October', source), null, 'two days quoted');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-10-01', 'Thursday 1st October', source), null, 'the value already is the quoted day');
+  assert.equal(parser.rescueStartFromQuotedDay('2024-11-03', 'NOV 1 → Sunday (Nov 1, 2024 is Sunday)', 'NOV 1\nSLUTTY BBQ COOKOUT\nSunday Doors 3PM'), null, "the model's own arithmetic is not a printed year");
+  // Past its night: no coming reading, nothing rescued.
+  parser.now = () => new Date(Date.UTC(2026, 10, 15, 12, 0, 0));
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', source), null);
+});
+
+// ...and what the gate's drop leaves behind. An about page with no night of
+// its own ("DEVIANT", FREQUENCY: TBC) has nothing else to date it: the record
+// is left out, and one line names it and its page.
+test('a record left undated by the quoted-day gate is named in the log, never lost in silence', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 11, 26, 12, 0, 0));
+  const text = ['DEVIANT', 'ABOUT THE EVENT', 'A dark night for the Rubber and Leather lovers.', 'FREQUENCY', 'TBC',
+    'UPCOMING EVENTS', 'Sat 26 Dec', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00',
+    'Sun 27 Dec', 'Sunday Service', '27 Dec 2026, 15:00 – 20:00'];
+  const html = `<html><body>${text.map(line => `<p>${line}</p>`).join('')}</body></html>`;
+  const quote = 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"';
+  parser.core.callAiGenerate = async () => JSON.stringify({
+    title: { value: 'DEVIANT', evidence: 'DEVIANT', confidence: 95 },
+    startDate: { value: '2024-12-28', evidence: quote, confidence: 80 },
+    startdate: { value: '2024-12-28', evidence: quote, confidence: 80 }
+  });
+  const logs = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = (...args) => logs.push(args.join(' '));
+  console.warn = console.log;
+  let event;
+  try {
+    event = await parser.extractSingleEvent({ html, url: 'https://venue.example/event-details-2/deviant' }, { ai: { enabled: true } }, null, ['title', 'startDate', 'startTime', 'cover']);
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+  assert.equal(event, null, 'no dated record');
+  assert.ok(logs.some(line => line.includes('📅🚫 QUOTED DAY: "DEVIANT" on https://venue.example/event-details-2/deviant has no start date left')), logs.filter(line => line.includes('QUOTED DAY')).join('\n'));
+});
+
+// Round three: a festival's ticket page lists the weekend pass beside its
+// parts and extras, all in one category; the cover read "$25-$800".
+test('a festival priced by the ticket that carries its own name, not by its parts and extras', () => {
+  const parser = createParser();
+  const offers = [
+    { '@type': 'AggregateOffer', name: 'Bear Jamboree Weekend Pass', lowPrice: 60, highPrice: 140, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Friday Bear Jamboree Hotel Pool Cabana', price: 800, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'AggregateOffer', name: 'Friday Disco Ballz Pool Party', lowPrice: 25, highPrice: 50, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Saturday Studio FF Dance Party (Please RSVP)', price: 0, priceCurrency: 'USD', category: 'PRIMARY' }
+  ];
+  const festival = { eventName: 'Bear Jamboree 2027', startDate: '2027-06-03T16:00:00-04:00', endDate: '2027-06-07T12:00:00-04:00' };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    assert.equal(parser.formatJsonLdOffersCover(offers, festival), '$60-$140');
+    assert.ok(logs.some(line => line.includes('🎟️ PASS, NOT ITS PARTS') && line.includes('Bear Jamboree Weekend Pass')), logs.join('\n'));
+    // One night: every ticket is a way in.
+    assert.equal(parser.formatJsonLdOffersCover(offers, { ...festival, endDate: '2027-06-04T02:00:00-04:00' }), '$25-$800');
+    // No ticket named after the event, or all of them: the whole list.
+    assert.equal(parser.formatJsonLdOffersCover(offers.slice(1), festival), '$25-$800');
+    assert.equal(parser.formatJsonLdOffersCover([
+      { name: 'Bear Jamboree Weekend Pass', price: 100, priceCurrency: 'USD' },
+      { name: 'Bear Jamboree VIP Pass', price: 250, priceCurrency: 'USD' }
+    ], festival), '$100-$250');
+    // An unnamed ticket says nothing about what it is.
+    assert.equal(parser.formatJsonLdOffersCover([...offers.slice(0, 2), { price: 10, priceCurrency: 'USD' }], festival), '$10-$800');
+    // No context: as before.
+    assert.equal(parser.formatJsonLdOffersCover(offers), '$25-$800');
+  } finally {
+    console.log = original;
+  }
+});
+
+test('another night\'s flyer, paired on shared words alone, is withheld from the card (massbearsandcubs.org "Bear Tea / Club Cafe", run 20261226)', () => {
+  const parser = createParser();
+  const flyer = 'https://images.example/content/v1/1793473644359/864955393_n.jpg?format=100w';
+  const flannel = 'FLANNEL BEAR TEA\nSUNDAY NOV 15';
+  const tea = ['Nov', 'Events', 'Bear Tea / Club Cafe', 'Sunday, November 21, 2027', '4:00 PM', '10:00 PM', 'Club Cafe', 'Join us every third Sunday Bear Tea from 4–10 p.m.'];
+  const card = (lines, extra = {}) => ({
+    lines,
+    html: '<article><h1>Bear Tea / Club Cafe</h1></article>',
+    imageHintUrls: [flyer],
+    imageHintsOnWordsAlone: [parser.stripSizeParams(parser.normalizeHttpUrlValue(flyer))],
+    ...extra
+  });
+  const run = (segment, text = flannel, url = flyer) => {
+    const lines = [];
+    const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let count;
+    try { count = parser.applyOtherNightFlyerGate([segment], [{ url, text }], 'https://www.massbearsandcubs.example/events'); } finally { console.log = original; }
+    return { count, excluded: segment.ocrExcludedUrlKeys instanceof Set ? segment.ocrExcludedUrlKeys.size : 0, lines: lines.filter(line => line.includes('OTHER NIGHT')) };
+  };
+
+  const real = run(card(tea));
+  assert.equal(real.count, 1, 'the card says November 21, the flyer prints NOV 15');
+  assert.equal(real.excluded, 1);
+  assert.equal(real.lines.length, 1);
+  assert.match(real.lines[0], /prints 11-15, the card's date line says 11-21/);
+  // Withheld means: not this window's picture hint, not evidence in its prompt.
+  const withheldCard = card(tea);
+  run(withheldCard);
+  assert.deepEqual(parser.filterOcrResultsForSegment([{ url: flyer, text: flannel }], withheldCard, 'https://www.massbearsandcubs.example/events'), []);
+
+  // Only a pairing made on words alone is judged: a flyer placed by position is the card's.
+  assert.equal(run(card(tea, { imageHintsOnWordsAlone: undefined })).count, 0);
+  // …and so is one the card's own markup carries.
+  assert.equal(run(card(tea, { html: `<article><img src="${flyer}"></article>` })).count, 0);
+  // The flyer's own night, and the evening before a card dated after midnight.
+  assert.equal(run(card(tea), 'FLANNEL BEAR TEA\nSUNDAY NOV 21').count, 0);
+  assert.equal(run(card(tea), 'FLANNEL BEAR TEA\nSATURDAY NOV 20').count, 0);
+  // A range that holds the card's night (a week's takeover poster on the closing party), and a season poster.
+  assert.equal(run(card(['BEEFDIP 2027 — SWEAT: THE LOCKER ROOM', 'Sunday, January 31 • 10 PM – 4 AM']), 'THE BEEFDIP TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV').count, 0);
+  assert.equal(run(card(tea), '2027 DATES\nJAN 14 FEB 11 MAR 11 APR 8').count, 0, 'three or more dates: a season poster');
+  // A flyer that prints no date; a card with no date line, with two, or dated only by a link to another card.
+  assert.equal(run(card(tea), 'BEAR TEA\nEVERY THIRD SUNDAY').count, 0);
+  assert.equal(run(card(['Bear Tea / Club Cafe', 'Club Cafe'])).count, 0);
+  assert.equal(run(card(['to Jan 10', 'The Belly Party', 'Sat, Jan 9, 2027'])).count, 0, 'two date lines');
+  assert.equal(run(card(['ICS', 'Come and join us for the beer bust.', 'Earlier Event: November 28']), 'BEER BUST\nNOV 29TH 4 PM - 8 PM').count, 0, 'a link to another card is not this card\'s date');
+  // A date the card states anywhere inside what the flyer prints.
+  assert.equal(run(card([...tea, 'Back on November 15 for one night.'])).count, 0);
+  // A printed day that is the card's in look-alike digits is a misread.
+  assert.equal(run(card(['Bear Tea', 'Sunday, November 17, 2027']), 'BEAR TEA\nSUNDAY NOV 11').count, 0);
+  // A file named for the card's own date stands, whatever its thumbnail was read as.
+  const dated = 'https://images.example/content/2027-11-21-bear-tea.jpg?format=100w';
+  assert.equal(run(card(tea, { imageHintUrls: [dated], imageHintsOnWordsAlone: [parser.stripSizeParams(dated)] }), flannel, dated).count, 0);
+});
+
+test('readFlyerPrintedNights: month-and-day pairs and range ends, never a year\'s tail or a clock', () => {
+  const parser = createParser();
+  const read = (text) => parser.readFlyerPrintedNights(text).map(night => `${night.month}-${night.day}`).sort().join(',');
+  assert.equal(read('FLANNEL BEAR TEA SUNDAY NOV 15'), '11-15');
+  assert.equal(read('THE BEEFDIP TAKEOVER 2027\nJANUARY 24-31\nEAGLE PV'), '1-24,1-31');
+  assert.equal(read('SUNDAY 06 & 20 DECEMBER'), '12-20,12-6');
+  assert.equal(read('DU 04 AU 07 AVRIL'), '4-4,4-7');
+  assert.equal(read('CHAPSTICK DEC 4 - 10PM $10 COVER'), '12-4');
+  assert.equal(read('18 DÉCEMBRE - 18H AU DIAMANT ROUGE'), '12-18');
+  assert.equal(read('MR LEATHER 2027 JANUARY'), '', 'the tail of a year is not a day');
+  assert.equal(read('EVERY THIRD SUNDAY'), '');
+});
+
+test('a flyer matched to a window on text similarity alone is marked as such', () => {
+  const parser = createParser();
+  const flyer = 'https://images.example/flyers/tea.jpg';
+  const segments = [{ lines: ['Bear Tea / Club Cafe', 'Sunday, November 21, 2027', 'Bear Tea at Club Cafe with DJ Darrin'], html: '' }];
+  const ocr = [{ url: flyer, text: 'BEAR TEA\nCLUB CAFE\nDJ DARRIN', imageClassification: 'event-flyer' }];
+  const original = console.log; console.log = () => {};
+  let far; let near;
+  try {
+    far = parser.matchOrderedImagesToSegmentsWithOcr(segments, [{ rawStart: 100, rawEnd: 400 }], [{ url: flyer, start: 900000, end: 900100 }], ocr);
+    near = parser.matchOrderedImagesToSegmentsWithOcr(segments, [{ rawStart: 100, rawEnd: 400 }], [{ url: flyer, start: 200, end: 300 }], ocr);
+  } finally { console.log = original; }
+  assert.equal(far[0], flyer);
+  assert.equal(far.onWordsAlone.has(0), true, 'no place on the page behind the pairing');
+  assert.equal(near[0], flyer);
+  assert.equal(near.onWordsAlone.has(0), false, 'the flyer sits inside the window');
+});
+
+test('sponsor link: a site the page links only under its Sponsors heading is not the event\'s link', () => {
+  const parser = createParser();
+  const page = `
+    <article data-source-url="https://magazine.example/week-in-april/">
+      <h1>Week in April</h1>
+      <p>Weds Apr 14th</p><p>7pm to late – Glow Pool Party, Island House, 1129 Fleming St.</p>
+      <p>Tickets at <a href="https://weekinapril.example/">weekinapril.example</a></p>
+      <h2>Sponsors</h2>
+      <p>The week is sponsored by:</p>
+      <p><strong><a href="https://www.slickbrand.example/">Slickbrand</a></strong> – Less fuss. More slick.</p>
+      <p><strong><a href="https://gearshop.example/">Gear Shop</a></strong> – Harnesses and streetwear.</p>
+    </article>
+    <article data-source-url="https://magazine.example/other/">
+      <h1>Another article</h1>
+      <p>Read more at <a href="https://elsewhere.example/">elsewhere</a>.</p>
+      <p>Proudly sponsored by <a href="https://steamco.example/">Steam Co.</a></p>
+      <p>Thanks to sponsor Bob Graphics. Questions, or want to compete? Fill out the form: <a href="https://forms.example/abc">form</a></p>
+    </article>`;
+  const pageUrl = 'https://magazine.example/feed';
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    // The poster printed the sponsor's bare domain and the model returned it.
+    const flyerSponsor = { title: 'GLOW POOL PARTY', bar: 'Island House Resort', website: 'slickbrand.example' };
+    assert.equal(parser.applySponsorLinkGuard(flyerSponsor, page, pageUrl), true);
+    assert.equal(flyerSponsor.website, undefined);
+    const inSentence = { title: 'Pool Party', url: 'https://steamco.example/', ticketUrl: 'https://steamco.example/' };
+    assert.equal(parser.applySponsorLinkGuard(inSentence, page, pageUrl), true);
+    assert.deepEqual(inSentence, { title: 'Pool Party' });
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /🤝 SPONSOR LINK: cleared website slickbrand\.example for "GLOW POOL PARTY"/.test(line)), 'the rule logs when it fires');
+
+  const keep = (event) => {
+    const before = JSON.stringify(event);
+    assert.equal(parser.applySponsorLinkGuard(event, page, pageUrl), false, before);
+    assert.equal(JSON.stringify(event), before);
+  };
+  keep({ title: 'Glow Pool Party', website: 'https://weekinapril.example/' });           // linked outside the sponsor section
+  keep({ title: 'Glow Pool Party', website: 'https://elsewhere.example/' });             // a later article, past the heading's article
+  keep({ title: 'Glow Pool Party', website: 'https://notlinked.example/' });             // the page does not link it at all
+  keep({ title: 'Glow Pool Party', ticketUrl: 'https://forms.example/abc' });            // "sponsor" in an earlier sentence of the block
+  keep({ title: 'Glow Pool Party', website: 'https://magazine.example/week-in-april/' }); // the page's own host
+  keep({ title: 'Slickbrand Pool Party', website: 'https://www.slickbrand.example/' });  // the event is named for the sponsor
+  keep({ title: 'Pool Party', bar: 'The Gear Shop', website: 'https://gearshop.example/' }); // held at the sponsor's
+  assert.equal(parser.applySponsorLinkGuard({ title: 'x', website: 'https://slickbrand.example' }, '', pageUrl), false);
+});
+
+test('card tail: a card\'s closing label with the next day\'s heading under it is not a listing', () => {
+  const parser = createParser();
+  const cards = [
+    { lines: ['PRE-WELCOME PARTY', 'Saturday, January 23 • 9 PM – Midnight', 'The Hotel Rooftop', 'Start the celebration early!', '🎟️ Included with Pass', '🍸 Cocktail Party'] },
+    { lines: ['WELCOME T-DANCE', 'Sunday, January 24 , 2027 • 3 PM – Midnight', 'Blue Rooftop', 'Included with Pass'] }
+  ];
+  assert.deepEqual(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027'], cards),
+    { cardTitle: 'PRE-WELCOME PARTY', heading: 'SUNDAY JANUARY 24, 2027' });
+  // A listing of its own: a name no card holds.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['DINNER SHOW', 'SUNDAY JANUARY 24, 2027'], cards), null);
+  // A card's NAME under another date is another night of that party.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['PRE-WELCOME PARTY', 'SUNDAY JANUARY 24, 2027'], cards), null);
+  // A clock makes it a listing with a time of its own.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027 • 6 PM'], cards), null);
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027', '18:00'], cards), null);
+  // The date is a card's own line: handled by the existing borrowed-date rules, not this one.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'Saturday, January 23 • 9 PM – Midnight'], cards), null);
+  // Text after the heading is more than a tail and a heading.
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027', 'A new party by the pool'], cards), null);
+  assert.equal(parser.windowIsCardTailUnderNextHeading(['SUNDAY JANUARY 24, 2027'], cards), null);
+});
+
+test('card tail: the coverage audit does not add a card\'s closing chip as a text window', () => {
+  const parser = createParser();
+  const blurb = 'Join bears from around the world for a night nobody forgets, with DJs and shows until late.';
+  const structured = [
+    { lines: ['PRE-WELCOME PARTY', 'Saturday, January 23 • 9 PM – Midnight', 'The Hotel Rooftop', blurb, '🍸 Cocktail Party'], html: '' },
+    { lines: ['WELCOME T-DANCE', 'Sunday, January 24 • 3 PM – Midnight', 'Blue Rooftop', blurb, '🪩 Dance Party'], html: '' }
+  ];
+  const pageLines = [
+    ...structured[0].lines, 'SUNDAY JANUARY 24, 2027',
+    ...structured[1].lines, 'DINNER SHOW', 'MONDAY JANUARY 25, 2027'
+  ];
+  const html = `<html><body>${pageLines.map(line => `<p>${line}</p>`).join('\n')}</body></html>`;
+  // The text splitter's windows, as it cut the real page: the chip that
+  // closes Saturday's card rides with Sunday's heading.
+  parser.buildFlatTextMultiEventSegments = () => [
+    { lines: structured[0].lines.slice(0, 4) },
+    { lines: ['🍸 Cocktail Party', 'SUNDAY JANUARY 24, 2027'] },
+    { lines: structured[1].lines.slice(0, 4) },
+    { lines: ['DINNER SHOW', 'MONDAY JANUARY 25, 2027'] }
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let covered;
+  try {
+    covered = parser.coverUnclaimedDatedWindows(html, structured, 'https://week.example/planned-events/');
+  } finally {
+    console.log = originalLog;
+  }
+  const firstLines = covered.map(segment => segment.lines[0]);
+  assert.ok(!firstLines.includes('🍸 Cocktail Party'), `the chip opens no window: ${JSON.stringify(firstLines)}`);
+  assert.ok(firstLines.includes('DINNER SHOW'), 'a name no card holds is still added as a listing');
+  assert.ok(firstLines.includes('PRE-WELCOME PARTY') && firstLines.includes('WELCOME T-DANCE'));
+  assert.ok(logs.some(line => /🧷 CARD TAIL: "🍸 Cocktail Party" is the closing line of the card "PRE-WELCOME PARTY"/.test(line)), 'the rule logs when it fires');
+});
+
+test('poster spelling: a venue read off a poster takes the spelling the page text states one letter away', () => {
+  const parser = createParser();
+  const page = `<html><body><h1>Island Bear Weekend</h1>
+    <p>10 % discount on all drinks at Beers &amp; Bears at Cherrys, Mega Pool Party at The Tryst Pool Club plus High and Low Tea.</p>
+    <p>Sunday tea at Sam&#8217;s Harbor Bar, then the late show at the Blue Whale Room or the Blue Whole Room.</p>
+    <script>var club = "The Trast Pool Club";</script></body></html>`;
+  const posters = [{ text: 'THE URBAN BEAR\nMEGA\nPool Party\nThe Trust POOL CLUB\nISLAND\nBEAR WEEKEND' }, { text: 'TEA DANCE\nSams Harbour Bar\nBlue Whele Room\nThe Tryst Pool Club' }];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const misread = { title: 'ISLAND BEAR WEEKEND', bar: 'The Trust Pool Club' };
+    assert.equal(parser.applyPageSpellingToPosterVenue(misread, page, posters), true);
+    assert.equal(misread.bar, 'The Tryst Pool Club');
+    const keep = (bar, ocr = posters, html = page) => {
+      const event = { title: 'x', bar };
+      assert.equal(parser.applyPageSpellingToPosterVenue(event, html, ocr), false, bar);
+      assert.equal(event.bar, bar);
+    };
+    keep('The Tryst Pool Club');                 // the page spells it this way already
+    keep('The Trust Pool Club', []);             // not read off a poster of this page
+    keep('The Trust Pool Club', posters, '');    // no page text to state anything
+    keep('The Trust Dance Club', [{ text: 'The Trust Dance Club' }]); // two words differ: another place
+    keep('Blue Whele Room');                     // the page states two near spellings: nothing settled
+    keep('Sams Harbour Bar');                    // two words off
+    keep('Trust');                               // one word carries no context
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /🔤 POSTER SPELLING: "ISLAND BEAR WEEKEND" venue "The Trust Pool Club" → "The Tryst Pool Club"/.test(line)), 'the rule logs when it fires');
+});
+
+test('sign-up place: a venue every line introduces as where to sign up is dropped', () => {
+  const parser = createParser();
+  const poster = [
+    'THURSDAY', 'JAN 28', 'MEETING AT 10 AM', 'BEARS ON ALL4S', 'WILD TREKS ADVENTURES', 'Delfin', 'BEACH RESORT pv',
+    'SING UP FOR OUR OPT-IN ATV TOURS AT A SPECIAL RATE JUST FOR',
+    'TAG HOLDERS. LOOK FOR THE WILD TREKS TABLE AT HOTEL DELFIN.',
+    'FULL INFO AT THE SIGN UP TABLE .'
+  ];
+  const card = [
+    'BEARS ON ALL 4’S', 'ATV ADVENTURE BY WILD TREKS', 'Thursday, January 28 • Meeting at 10 AM',
+    'Join your fellow bears for an exhilarating three-hour off-road ATV adventure through the mountains.',
+    '📍 HOW TO SIGN UP',
+    'Visit the Wild Treks registration table at Hotel Delfin during our SPLASH! Pool Party.',
+    'Registration: Tuesday, January 26 • 2 PM – 6 PM',
+    'Full tour details and meeting instructions will be provided at the registration table.'
+  ];
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const tour = { title: 'Bears on All4s', bar: 'Hotel Delfin', address: 'Delfin BEACH RESORT pv', addressSource: 'page', city: 'pv' };
+    assert.equal(parser.applySignUpPlaceGuard(tour, [...poster, ...card]), true);
+    assert.deepEqual(tour, { title: 'Bears on All4s', city: 'pv' });
+
+    // A street address is a stated place of its own and stays.
+    const streeted = { title: 'Tour', bar: 'Hotel Delfin', address: 'Calle Rodolfo Gomez 111' };
+    assert.equal(parser.applySignUpPlaceGuard(streeted, card), true);
+    assert.deepEqual(streeted, { title: 'Tour', address: 'Calle Rodolfo Gomez 111' });
+
+    const keep = (event, lines, why) => {
+      const before = JSON.stringify(event);
+      assert.equal(parser.applySignUpPlaceGuard(event, lines), false, why);
+      assert.equal(JSON.stringify(event), before, why);
+    };
+    // The pool party held at the same hotel names it on a line of its own.
+    keep({ title: 'SPLASH! Pool Party', bar: 'Hotel Delfin' },
+      ['SPLASH! CLASSIC ANTHEMS POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM', 'Hotel Delfin', 'Visit the registration table at Hotel Delfin during the party.'],
+      'one line names the place as the venue');
+    keep({ title: 'Bear Run', bar: 'Hotel Zoso' },
+      ['Bear Run 2027', 'Three nights of parties at Hotel Zoso.', 'Walk-in registration starting Thursday at Hotel Zoso'],
+      'the text also says the event happens there');
+    keep({ title: 'Dinner Show', bar: 'The Tryst' }, ['DINNER SHOW', 'Reserve a table at The Tryst', 'Friday 7 PM'], 'a dinner table is not a sign-up table');
+    keep({ title: 'Karaoke', bar: 'Cuff Complex' }, ['Karaoke at Cuff Complex', 'Song sign-ups start at 8:30'], 'sign-up wording on another line');
+    keep({ title: 'Tour', bar: 'Blue Chairs Beach' }, card, 'a venue the lines do not name is not judged');
+    keep({ title: 'Tour' }, card, 'no venue');
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📝 SIGN-UP PLACE: "Bears on All4s" drops venue "Hotel Delfin" and address "Delfin BEACH RESORT pv"/.test(line)), 'the rule logs when it fires');
+});

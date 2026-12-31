@@ -2343,6 +2343,9 @@ class AiWebParser {
         // Another event's poster on a card states nothing about that card.
         this.applyOtherEventPosterGate(segments, ocrResults, sourceUrl, htmlData);
 
+        // …and neither does another night's, handed over on shared words.
+        this.applyOtherNightFlyerGate(segments, ocrResults, sourceUrl);
+
         // Fused-listing split (run 20260820, South Seattle Bear Social): with
         // pairings corrected, a window still holding 2+ distinct text-bearing
         // flyers releases the extras into flyer-only segments of their own —
@@ -2462,6 +2465,12 @@ class AiWebParser {
                         const posterLines = this.collectPosterDatedLines(event._startDateEvidence, segmentHtmlData.ocrResults);
                         if (posterLines.length > 0) event._datePosterLines = posterLines;
                     }
+                    this.applySignUpPlaceGuard(event, [
+                        ...(Array.isArray(segmentHtmlData.ocrResults) ? segmentHtmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                        ...String(segmentHtmlData.segmentText || '').split('\n')
+                    ]);
+                    this.applySponsorLinkGuard(event, htmlData && htmlData.html, sourceUrl);
+                    this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, segmentHtmlData.ocrResults);
                     this.applySegmentOwnPageLink(event, segmentHtmlData);
                     // One record, one destination: judged on the finished
                     // record, after the card's own link was adopted, before
@@ -2927,6 +2936,188 @@ class AiWebParser {
             || /webcal(?::|%3a)(?:\/\/|%2f%2f)/.test(lowerUrl);
     }
 
+    // ── A SPONSOR'S SITE IS NOT THE EVENT'S LINK ────────────────────────
+    // A poster prints its sponsors' logos and domains along its foot, and
+    // the model, asked for a website, hands one back: three Key West pool
+    // parties shipped linking a lube brand whose domain closes each flyer
+    // (bearworldmag.com, run 2026-12-26). The poster cannot say whose
+    // domain it is — the PAGE does: the article links that site once,
+    // under its "Sponsors" heading. A host the page links ONLY as a
+    // sponsor (every anchor to it sits under a heading, or after words in
+    // its own block, that say "sponsor") is not this event's website,
+    // url or ticket link. A host the page links anywhere else, or does
+    // not link at all, is left alone; so is a sponsor the event is named
+    // for.
+    //
+    // Returns the sponsor's name as the page prints it, or ''.
+    findSponsorOnlyLinkName(pageHtml, linkUrl) {
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:)?\/\/([^/?#"'\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const host = hostOf(linkUrl);
+        const html = String(pageHtml || '');
+        if (!host || !html) return '';
+        const text = (fragment) => this.normalizeWhitespace(String(fragment || '').replace(/<[^>]*>/g, ' '));
+        const saysSponsor = (value) => /\b(?:sponsor(?:s|ed|ing)?|patrocin\p{L}*)\b/iu.test(value);
+        const anchorPattern = /<a\b[^>]*\bhref\s*=\s*["']?([^"'\s>]+)[^>]*>([\s\S]*?)<\/a\s*>/gi;
+        let name = '';
+        let found = 0;
+        let match;
+        while ((match = anchorPattern.exec(html)) !== null) {
+            if (hostOf(match[1]) !== host) continue;
+            found++;
+            const before = html.slice(Math.max(0, match.index - 6000), match.index);
+            const blockStart = Math.max(...['<p', '<li', '<div', '<td', '<section', '<article', '<h'].map(tag => before.toLowerCase().lastIndexOf(tag)));
+            // The anchor's own sentence, not its whole paragraph: "want to
+            // sponsor, or interested in competing? … fill out the form:
+            // <a>" links a sign-up form, not a sponsor.
+            const ownBlock = blockStart >= 0 ? text(before.slice(blockStart)).split(/[.!?](?:\s|$)/).pop() : '';
+            let heading = '';
+            const headingPattern = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]\s*>/gi;
+            let headingMatch;
+            let headingEnd = 0;
+            while ((headingMatch = headingPattern.exec(before)) !== null) {
+                heading = text(headingMatch[1]);
+                headingEnd = headingMatch.index + headingMatch[0].length;
+            }
+            const crossesArticle = /<\/article\s*>/i.test(before.slice(headingEnd));
+            const underSponsorHeading = heading && heading.length <= 60 && saysSponsor(heading) && !crossesArticle;
+            if (!underSponsorHeading && !saysSponsor(ownBlock)) return '';
+            if (!name) name = text(match[2]) || host;
+        }
+        return found > 0 ? name : '';
+    }
+
+    applySponsorLinkGuard(event, pageHtml, sourceUrl = '') {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const hostOf = (value) => (String(value || '').match(/^(?:https?:\/\/)?([^/?#\s]+)/i) || ['', ''])[1].toLowerCase().replace(/^www\./, '');
+        const pageHost = hostOf(sourceUrl);
+        let cleared = false;
+        for (const field of ['website', 'url', 'ticketUrl']) {
+            const value = typeof event[field] === 'string' ? event[field].trim() : '';
+            if (!value || hostOf(value) === pageHost) continue;
+            const link = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+            const sponsor = this.findSponsorOnlyLinkName(pageHtml, link);
+            if (!sponsor) continue;
+            // A sponsor the event is named for, or held at, is its own
+            // link after all (a host hotel on the sponsor wall, a party
+            // brand that also sponsors the week).
+            const named = `${event.title || ''} ${event.bar || ''}`.toLowerCase();
+            const label = hostOf(value).split('.')[0];
+            const squash = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '');
+            if (sponsor.length >= 3 && named.includes(sponsor.toLowerCase())) continue;
+            if (label.length >= 4 && squash(named).includes(squash(label))) continue;
+            if (named.split(/[^\p{L}\p{N}]+/u).some(word => word.length >= 4 && label.includes(word))) continue;
+            delete event[field];
+            cleared = true;
+            console.log(`🤝 SPONSOR LINK: cleared ${field} ${value} for "${event.title || 'event'}" — the page links that site only as a sponsor ("${sponsor}"), not as this event's page`);
+        }
+        return cleared;
+    }
+
+    // ── THE PAGE SPELLS WHAT THE POSTER READER MISREAD ──────────────────
+    // A venue name read off a poster carries the reader's slips: "The
+    // Trust POOL CLUB" for the Tryst (theurbanbear.com/fibw, run
+    // 2026-12-26), while the page's own text, two paragraphs down, says
+    // "Mega Pool Party at The Tryst Pool Club". When a venue name of two
+    // or more words is printed on a poster of this page and NOT in the
+    // page's text, and the text holds the same phrase with exactly one
+    // word (4+ letters) one edit away, the page's spelling is the name.
+    // One candidate only: two different near-spellings on the page
+    // settle nothing and the poster's reading stays.
+    applyPageSpellingToPosterVenue(event, pageHtml, ocrResults) {
+        if (!event || typeof event !== 'object' || !pageHtml) return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        const words = bar.split(' ').filter(Boolean);
+        if (words.length < 2 || bar.length < 8) return false;
+        // Length-preserving, so a match in the folded text is the same
+        // span of the page's own text.
+        const fold = (value) => String(value || '').replace(/[’‘`]/g, "'").toLowerCase();
+        const posterText = fold((Array.isArray(ocrResults) ? ocrResults : [])
+            .map(ocr => (ocr && typeof ocr.text === 'string' ? ocr.text : '')).join('\n')).replace(/\s+/g, ' ');
+        if (!posterText.includes(fold(bar))) return false;
+        const pageText = this.normalizeWhitespace(String(pageHtml)
+            .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/&amp;/gi, '&').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#8217;|&rsquo;|&#39;|&apos;/gi, "'"));
+        const foldedPage = fold(pageText);
+        if (foldedPage.length !== pageText.length || foldedPage.includes(fold(bar))) return false;
+        const escape = (value) => fold(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stated = new Map();
+        for (let i = 0; i < words.length; i++) {
+            const misread = fold(words[i]).replace(/[^\p{L}\p{N}]/gu, '');
+            if (misread.length < 4) continue;
+            const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words.map((word, index) => (index === i ? "([\\p{L}\\p{N}']+)" : escape(word))).join('\\s+')}(?![\\p{L}\\p{N}])`, 'gu');
+            let match;
+            while ((match = pattern.exec(foldedPage)) !== null) {
+                const candidate = match[1].replace(/[^\p{L}\p{N}]/gu, '');
+                if (candidate.length < 4 || this.boundedEditDistance(misread, candidate, 1) !== 1) continue;
+                const phrase = pageText.slice(match.index, match.index + match[0].length);
+                if (!stated.has(fold(phrase))) stated.set(fold(phrase), phrase);
+            }
+        }
+        if (stated.size !== 1) return false;
+        const spelling = [...stated.values()][0];
+        console.log(`🔤 POSTER SPELLING: "${event.title || 'event'}" venue "${bar}" → "${spelling}" — the poster reading is one letter off the name the page's own text states, and the page never spells it the poster's way`);
+        event.bar = spelling;
+        return true;
+    }
+
+    // ── WHERE YOU SIGN UP IS NOT WHERE IT HAPPENS ───────────────────────
+    // An off-road tour's card says "Visit the … registration table at
+    // Hotel Delfin during our pool party. Registration: Tuesday" and its
+    // flyer "LOOK FOR THE … TABLE AT HOTEL DELFIN. FULL INFO AT THE SIGN
+    // UP TABLE"; the model returned the hotel as the venue of a Thursday
+    // tour whose meeting point the page does not state
+    // (beefdip.com/planned-events, run 2026-12-26). Prompt wording did
+    // not move the model (three wordings tried against the local reader,
+    // same answer), so the event's own lines decide: when EVERY line that
+    // names the venue introduces it as the place to sign up or register —
+    // sign-up wording leads up to the name in its sentence, or the name
+    // follows "table/desk/booth at" beside a sign-up line — the venue is
+    // dropped, and with it an address that has no street number and
+    // shares the venue's name. One line that names the place any other
+    // way ("Blue Chairs Rooftop" on its own, "at Hotel Delfin" under a
+    // time) keeps it.
+    findSignUpOnlyPlaceLine(placeName, sourceLines) {
+        const name = this.normalizeWhitespace(placeName).toLowerCase();
+        if (name.length < 4) return '';
+        const lines = (Array.isArray(sourceLines) ? sourceLines : []).map(line => this.normalizeWhitespace(String(line || '')));
+        const signUpWord = /\b(?:sign[\s-]?ups?|registration|register(?:ing)?)\b/i;
+        let cited = '';
+        for (let i = 0; i < lines.length; i++) {
+            const lower = lines[i].toLowerCase();
+            let at = lower.indexOf(name);
+            while (at >= 0) {
+                const sentence = lines[i].slice(0, at).split(/[.!?•|]\s+/).pop();
+                const led = new RegExp(`${signUpWord.source}[^.!?]{0,60}$`, 'i').test(sentence);
+                const atTheTable = /\b(?:table|desk|booth)\s+(?:is\s+)?(?:at|@|in|inside)\s+(?:the\s+)?$/i.test(sentence)
+                    && [lines[i - 1], lines[i], lines[i + 1]].some(line => signUpWord.test(line || ''));
+                if (!led && !atTheTable) return '';
+                if (!cited) cited = lines[i];
+                at = lower.indexOf(name, at + name.length);
+            }
+        }
+        return cited;
+    }
+
+    applySignUpPlaceGuard(event, sourceLines) {
+        if (!event || typeof event !== 'object') return false;
+        const bar = this.normalizeWhitespace(typeof event.bar === 'string' ? event.bar : '');
+        if (!bar) return false;
+        const cited = this.findSignUpOnlyPlaceLine(bar, sourceLines);
+        if (!cited) return false;
+        const dropped = [`venue "${bar}"`];
+        delete event.bar;
+        const address = this.normalizeWhitespace(typeof event.address === 'string' ? event.address : '');
+        const words = (value) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 4);
+        if (address && !/\d/.test(address) && words(address).some(word => words(bar).includes(word))) {
+            dropped.push(`address "${address}"`);
+            delete event.address;
+            delete event.addressSource;
+        }
+        console.log(`📝 SIGN-UP PLACE: "${event.title || 'event'}" drops ${dropped.join(' and ')} — every line that names it is where to sign up ("${this.trimToMaxLength(cited, 120)}"), and nothing says the event happens there`);
+        return true;
+    }
+
     // A listing card's own link is the event's page. The card's single
     // visible link rides into the prompt as SEGMENT_LINK_URL, and whether
     // the model hands it back is a coin toss — sf-eagle.com/events/ (run
@@ -3385,6 +3576,14 @@ class AiWebParser {
                 console.log(`🤖 AI Web: Compact listing row read as the event: "${compactRow.title}" on ${compactRow.startDate}${compactRow.bar ? ` at ${compactRow.bar}` : ''}`);
                 event = rowEvent;
             } else {
+                // A record that dies here because the quoted-day gate took
+                // its only date says so by name: the page and the day the
+                // quote stated are what a reader needs to find it again.
+                const quotedDayDrop = this.describeQuotedDayStartDrop(aiEvent, validationResult);
+                if (quotedDayDrop) {
+                    const lostTitle = this.firstNonEmpty(validationResult.event && validationResult.event.title, aiEvent.title, '') || 'untitled';
+                    console.log(`📅🚫 QUOTED DAY: "${this.trimToMaxLength(String(lostTitle), 60)}" on ${(promptHtmlData && promptHtmlData.url) || 'this page'} has no start date left — the model's "${quotedDayDrop}" was not the day its own quote states, the quote could not be read one way, and nothing else on the page dates it; left out of this run (not written, no card)`);
+                }
                 console.warn('🤖 AI Web: AI output missing required title/startDate after normalization');
                 return null;
             }
@@ -4764,6 +4963,37 @@ class AiWebParser {
             && /\p{L}{3,}/u.test(line.slice(opening.length));
     }
 
+    // A window that is one structured card's closing lines plus a date
+    // heading no card holds: every undated line of it sits in ONE card,
+    // below that card's own date line (so it is neither the card's name
+    // nor its date), the dated lines come after them, belong to no card
+    // and state no clock. Returns { cardTitle, heading } or null.
+    windowIsCardTailUnderNextHeading(lines, structuredSegments) {
+        const key = (line) => this.normalizeWhitespace(String(line || '')).toLowerCase();
+        const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
+        if (list.length < 2 || list.some(line => this.isClockLine(line))) return null;
+        const firstDated = list.findIndex(line => this.hasMultiEventDateSignal(line));
+        if (firstDated < 1) return null;
+        const names = list.slice(0, firstDated);
+        const dated = list.slice(firstDated);
+        if (!dated.every(line => this.hasMultiEventDateSignal(line))) return null;
+        if (dated.some(line => /\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*[ap]\.?m\b/i.test(line))) return null;
+        const segments = Array.isArray(structuredSegments) ? structuredSegments : [];
+        const cardKeys = segments.map(segment => (Array.isArray(segment && segment.lines) ? segment.lines : []).map(key));
+        if (dated.some(line => cardKeys.some(keys => keys.includes(key(line))))) return null;
+        for (let i = 0; i < segments.length; i++) {
+            const keys = cardKeys[i];
+            const cardLines = Array.isArray(segments[i].lines) ? segments[i].lines : [];
+            const ownDate = cardLines.findIndex(line => this.hasMultiEventDateSignal(line));
+            if (ownDate < 0) continue;
+            if (!names.every(line => keys.lastIndexOf(key(line)) > ownDate)) continue;
+            const cardTitle = this.deriveSegmentListingTitle(segments[i]) || cardLines[0] || '';
+            if (names.some(line => key(line) === key(cardTitle))) continue;
+            return { cardTitle, heading: dated[0] };
+        }
+        return null;
+    }
+
     windowDatedOnlyByMonthHeading(lines) {
         const list = (Array.isArray(lines) ? lines : []).map(line => this.normalizeWhitespace(String(line || ''))).filter(Boolean);
         const dated = list.filter(line => this.hasMultiEventDateSignal(line));
@@ -6083,6 +6313,19 @@ class AiWebParser {
             const monthHeading = this.windowDatedOnlyByMonthHeading(lines);
             if (monthHeading) {
                 console.log(`🤖 AI Web: Coverage audit: "${this.deriveSegmentListingTitle(window) || lines[0]}" is dated only by the section heading "${monthHeading}" and states no clock — a heading's spillover, not a listing`);
+                continue;
+            }
+            // "🍸 Cocktail Party / SUNDAY JANUARY 24, 2027": the label that
+            // closes Saturday's card with the NEXT day's section heading
+            // under it. The splitter cuts at date lines, so a card's last
+            // line and the heading that follows the card make a window of
+            // their own, and it shipped as an event a day late with no
+            // time, link or place (beefdip.com/planned-events, run
+            // 2026-12-26). Fragments are not events.
+            const cardTail = this.windowIsCardTailUnderNextHeading(lines, structured);
+            if (cardTail) {
+                console.log(`🧷 CARD TAIL: "${lines[0]}" is the closing line of the card "${cardTail.cardTitle}" with the next section's heading "${cardTail.heading}" under it and states no clock — the card's tail, not a listing of its own`);
+                claimedCount++;
                 continue;
             }
             const card = cardResolver.resolveWindow(window);
@@ -8586,6 +8829,8 @@ class AiWebParser {
         // Deduplicate matchedImageUrls by stripped URL to prevent same image at different sizes
         // from being assigned to different segments. This is a safety net since pageImageRecords
         // is already deduplicated, but OCR results or matching edge cases could still produce duplicates.
+        // Which of them rest on shared words alone (see applyOtherNightFlyerGate).
+        const pairedOnWordsAlone = matchedImageUrls.onWordsAlone instanceof Set ? matchedImageUrls.onWordsAlone : new Set();
         const seenStrippedUrls = new Set();
         const dedupedMatchedImageUrls = matchedImageUrls.map(url => {
             if (!url) return url;
@@ -8616,7 +8861,8 @@ class AiWebParser {
             if (hasDuplicateSize) return segment;
             return {
                 ...segment,
-                imageHintUrls: [orderedImage]
+                imageHintUrls: [orderedImage],
+                ...(pairedOnWordsAlone.has(index) ? { imageHintsOnWordsAlone: [strippedOrderedImage] } : {})
             };
         });
     }
@@ -8774,7 +9020,8 @@ class AiWebParser {
                         imageIndex: j,
                         score: pairingResult.score,
                         cost: pairingResult.cost,
-                        url: imageRecord.url
+                        url: imageRecord.url,
+                        onWordsAlone: !Number.isFinite(pairingResult.proximity)
                     });
                 }
             }
@@ -8792,16 +9039,21 @@ class AiWebParser {
         const matchedUrls = new Array(boundsList.length).fill(null);
         const usedImages = new Set();
         const usedSegments = new Set();
+        // The flyer sits neither in nor beside the window; only its words
+        // overlap. Noted on the segment for applyOtherNightFlyerGate.
+        const wordsAloneIndexes = new Set();
 
         for (const pair of pairings) {
             if (!usedSegments.has(pair.segmentIndex) && !usedImages.has(pair.imageIndex)) {
                 matchedUrls[pair.segmentIndex] = pair.url;
                 usedSegments.add(pair.segmentIndex);
                 usedImages.add(pair.imageIndex);
+                if (pair.onWordsAlone) wordsAloneIndexes.add(pair.segmentIndex);
                 console.log(`🤖 AI Web: Successfully matched OCR image to segment ${pair.segmentIndex + 1} (score: ${pair.score.toFixed(1)}, cost: ${pair.cost})`);
             }
         }
 
+        matchedUrls.onWordsAlone = wordsAloneIndexes;
         return matchedUrls;
     }
 
@@ -16481,7 +16733,7 @@ class AiWebParser {
             offerUrl = '';
         }
         const ticketUrl = offerUrl || ownUrl || '';
-        const cover = this.formatJsonLdOffersCover(node.offers);
+        const cover = this.formatJsonLdOffersCover(node.offers, { eventName: title, startDate: node.startDate, endDate: node.endDate });
         const jsonLdImageCandidates = this.pickJsonLdImageCandidates(node.image, nodesById);
 
         const event = {
@@ -16957,8 +17209,40 @@ class AiWebParser {
     // tier is sold out or unpriced, fall back to all tier prices, then to the
     // AggregateOffer lowPrice/highPrice. Defensive like the sibling pickJsonLd*
     // helpers: malformed offers must never break the JSON-LD fast path.
-    formatJsonLdOffersCover(offers) {
+    // THE PASS, NOT ITS PARTS. A festival's ticket page sells the weekend
+    // and everything inside it in one flat list — sickening.events Bear
+    // Jamboree 2027: "Bear Jamboree Weekend Pass" 60-140 beside each day's
+    // pool party, the shows, and three $800 pool cabanas, every one
+    // category "PRIMARY". Nothing in the markup tells admission from an
+    // extra; the NAMES do: one ticket type opens with the event's own
+    // name, the others name a day, a room or a party. For an event that
+    // runs more than a day, when some named ticket types open with the
+    // event's name and others do not, the event's price is the ones that
+    // carry its name. Any other listing — a single night, no ticket named
+    // after the event, every ticket named after it — is returned whole.
+    selectEventNamedOffers(offers, context = {}) {
+        const list = Array.isArray(offers) ? offers.filter(offer => offer && typeof offer === 'object') : [];
+        if (list.length < 2) return offers;
+        const startMs = Date.parse(String((context && context.startDate) || ''));
+        const endMs = Date.parse(String((context && context.endDate) || ''));
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs <= 24 * 60 * 60 * 1000) return offers;
+        const key = (value) => this.foldDiacritics(String(value || '').toLowerCase())
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+        const eventKey = key(context && context.eventName);
+        if (eventKey.length < 4) return offers;
+        if (list.some(offer => !key(offer.name))) return offers;
+        const own = list.filter(offer => key(offer.name) === eventKey || key(offer.name).startsWith(`${eventKey} `));
+        if (own.length === 0 || own.length === list.length) return offers;
+        const others = list.filter(offer => !own.includes(offer));
+        console.log(`🎟️ PASS, NOT ITS PARTS: "${context.eventName}" runs more than a day and ${own.length} of its ${list.length} ticket types carry its own name ("${this.trimToMaxLength(String(own[0].name), 60)}") — the cover reads ${own.length === 1 ? 'that one' : 'those'}, not the parts and extras sold beside it ("${this.trimToMaxLength(String(others[0].name), 60)}"${others.length > 1 ? ` and ${others.length - 1} more` : ''})`);
+        return own;
+    }
+
+    formatJsonLdOffersCover(offers, context = null) {
         try {
+            if (context) offers = this.selectEventNamedOffers(offers, context);
             const tierOffers = [];
             const aggregateOffers = [];
             const collect = (node, depth) => {
@@ -21893,6 +22177,159 @@ class AiWebParser {
     // stays where the site put it. Fails closed: a card that states no
     // date or two, a title that is only the site's name, a poster without
     // a month and day — nothing happens.
+    // ── ANOTHER NIGHT'S FLYER IS NOT THIS CARD'S ON SHARED WORDS ─────────
+    // A flyer that sits in or beside no card of the page can still be
+    // handed to one on text similarity alone (matchOrderedImagesToSegmentsWithOcr,
+    // the pairing with no place on the page behind it). On a page that
+    // lists one party night after night the shared words are the series':
+    // every card is "Bear Tea / Club Cafe" and every poster prints "BEAR
+    // TEA". Run 2026-12-26, a club's events page: the card for Sunday,
+    // November 21, 2027 was handed the poster that prints "FLANNEL BEAR
+    // TEA SUNDAY NOV 15", the year before's theme, and shipped with it as
+    // its picture. The poster gate above lets it through (it names the
+    // card's own title words), and the consistency gate does too (any
+    // shared title word corroborates).
+    // This gate reads only what the two state, and only for a pairing
+    // made on words alone that the gates above left in place:
+    //   • the card's own date line states ONE night (a line that is a
+    //     date and nothing else: "Earlier Event: November 28" is a link
+    //     to another card, not this card's date);
+    //   • the poster prints one night, or one first-to-last pair;
+    //   • no date anywhere in the card's lines, nor the evening before
+    //     one (a card dated after midnight), falls inside what the poster
+    //     prints.
+    // Then the poster is another night's: it is withheld from this card
+    // (ocrExcludedUrlKeys: not its picture hint, not evidence in its
+    // prompt). It is not moved anywhere. Moving, or letting the next-best
+    // flyer in, was measured and reverted: every card that gives one up
+    // on words takes another on words.
+    // Left alone: a flyer that sits in its card by position or in the
+    // card's own markup, a card that states no date line or two, a poster
+    // that prints no date, a season poster (three or more dates: "JAN 14
+    // FEB 11 MAR 11 …"), a printed day that is the card's in look-alike
+    // digits (flyerDayLooksLike), and a file named for the card's own
+    // date (shared-core readImageFilenameDateMillis) whatever its small
+    // rendition was read as.
+    applyOtherNightFlyerGate(segments, ocrResults, sourceUrl = '') {
+        const sourceSegments = Array.isArray(segments) ? segments : [];
+        const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
+        if (sourceSegments.length === 0 || ocrList.length === 0) return 0;
+        let withheld = 0;
+        for (const segment of sourceSegments) {
+            if (!segment || typeof segment !== 'object' || segment._flyerOnlySegment) continue;
+            const onWordsAlone = Array.isArray(segment.imageHintsOnWordsAlone) ? segment.imageHintsOnWordsAlone : [];
+            if (onWordsAlone.length === 0) continue;
+            const hints = Array.isArray(segment.imageHintUrls) ? segment.imageHintUrls : [];
+            for (const ocr of ocrList) {
+                if (!ocr || typeof ocr.text !== 'string' || ocr.text.trim() === '') continue;
+                const strippedOcrUrl = this.stripSizeParams(this.normalizeHttpUrlValue(ocr.url));
+                if (!strippedOcrUrl || !onWordsAlone.includes(strippedOcrUrl)) continue;
+                if (segment.ocrExcludedUrlKeys instanceof Set && segment.ocrExcludedUrlKeys.has(strippedOcrUrl)) continue;
+                const hint = hints.find(url => this.stripSizeParams(this.normalizeHttpUrlValue(url)) === strippedOcrUrl);
+                if (!hint) continue;
+                // In the card's own markup after all: the window's place on
+                // the page was not found, the picture's was.
+                if (this.segmentMarkupCarriesImage(segment, hint, sourceUrl)) continue;
+                const otherNight = this.readOtherNightFlyer(segment.lines, ocr, hint);
+                if (!otherNight) continue;
+                if (!(segment.ocrExcludedUrlKeys instanceof Set)) segment.ocrExcludedUrlKeys = new Set();
+                segment.ocrExcludedUrlKeys.add(strippedOcrUrl);
+                withheld++;
+                const title = this.normalizeWhitespace(this.deriveSegmentListingTitle(segment) || '');
+                console.log(`🖼️📅 OTHER NIGHT: ${ocr.url} was paired with "${title}" on shared words alone — it prints ${otherNight.printed}, the card's date line says ${otherNight.card}; another night's flyer, withheld from this card (not its picture, not evidence)`);
+            }
+        }
+        return withheld;
+    }
+
+    // The verdict behind applyOtherNightFlyerGate, from what the card's
+    // lines and the poster's text state: { printed, card } ("MM-DD" texts
+    // for the log line) when the poster is another night's, else null.
+    readOtherNightFlyer(cardLines, ocrResult, imageUrl = '') {
+        const lines = (Array.isArray(cardLines) ? cardLines : [])
+            .map(line => this.normalizeWhitespace(String(line || '')))
+            .filter(Boolean);
+        const ordinal = (date) => (date.month * 100) + date.day;
+        const ownNights = new Set();
+        for (const line of lines) {
+            if (this.lineNamesSomethingBesideItsDate(line)) continue;
+            for (const date of this.collectCardStatedDates([line])) ownNights.add(ordinal(date));
+        }
+        if (ownNights.size !== 1) return null;
+        const text = ocrResult && typeof ocrResult.text === 'string' ? ocrResult.text : '';
+        const printed = this.readFlyerPrintedNights(text);
+        if (printed.length === 0) return null;
+        const distinct = Array.from(new Set(printed.map(ordinal)));
+        if (distinct.length > 2) return null;
+        const first = Math.min(...distinct);
+        const last = Math.max(...distinct);
+        const nights = [];
+        for (const date of this.collectCardStatedDates(lines)) {
+            nights.push({ month: date.month, day: date.day });
+            // 2024 is a leap year: the evening before March 1 may be Feb 29.
+            const before = new Date(Date.UTC(Number.isFinite(date.year) ? date.year : 2024, date.month - 1, date.day - 1));
+            nights.push({ month: before.getUTCMonth() + 1, day: before.getUTCDate() });
+        }
+        if (nights.some(night => ordinal(night) >= first && ordinal(night) <= last)) return null;
+        if (printed.every(pair => nights.some(night => night.month === pair.month && flyerDayLooksLike(pair.day, night.day)))) return null;
+        const fileMs = this.core && typeof this.core.readImageFilenameDateMillis === 'function'
+            ? this.core.readImageFilenameDateMillis(imageUrl)
+            : null;
+        if (fileMs !== null && fileMs !== undefined) {
+            const fileDate = new Date(fileMs);
+            const fileNight = (fileDate.getUTCMonth() + 1) * 100 + fileDate.getUTCDate();
+            if (nights.some(night => ordinal(night) === fileNight)) return null;
+        }
+        const pad = (value) => String(value).padStart(2, '0');
+        const show = (value) => `${pad(Math.floor(value / 100))}-${pad(value % 100)}`;
+        return {
+            printed: distinct.sort((a, b) => a - b).map(show).join(' and '),
+            card: show(Array.from(ownNights)[0])
+        };
+    }
+
+    // The nights a poster prints, as [{ month, day }]: a month name with a
+    // day number beside it ("NOV 15", "15 NOVEMBRE", "February 21st"), and
+    // the other end of a day range ("JANUARY 24-31", "06 & 20 DECEMBER",
+    // "du 04 au 07 avril"). A number that is the tail of a longer one
+    // ("2027 JANUARY") or the head of a clock ("DEC 4 - 10PM", "Dec 5
+    // 9:30") is not a day.
+    readFlyerPrintedNights(ocrText) {
+        const text = String(ocrText || '');
+        const nights = [];
+        if (!text.trim()) return nights;
+        const push = (month, dayText) => {
+            const day = parseInt(dayText, 10);
+            if (Number.isFinite(day) && day >= 1 && day <= 31) nights.push({ month, day });
+        };
+        const clockAhead = /^\s*(?::\d{2}|\.\d{2}\b|h\b|[ap]\.?m\b)/i;
+        for (const [month, pattern] of FLYER_OCR_MONTH_TOKEN_PATTERNS) {
+            pattern.lastIndex = 0;
+            let match;
+            while ((match = pattern.exec(text)) !== null) {
+                const rest = text.slice(pattern.lastIndex);
+                const after = rest.match(/^\.?,?[ \t]{0,3}(\d{1,2})(?:st|nd|rd|th|er|e)?(?![0-9])/i);
+                if (after && !clockAhead.test(rest.slice(after[0].length))) {
+                    push(month, after[1]);
+                    const range = rest.slice(after[0].length).match(/^\s{0,2}(?:[-–—]|to|thru|through|au|al|bis)\s{0,2}(\d{1,2})(?:st|nd|rd|th|er|e)?(?![0-9])/i);
+                    if (range && !clockAhead.test(rest.slice(after[0].length + range[0].length))
+                        && parseInt(range[1], 10) > parseInt(after[1], 10)) {
+                        push(month, range[1]);
+                    }
+                }
+                const head = text.slice(0, match.index);
+                const before = head.match(/(?:^|[^0-9])(\d{1,2})(?:st|nd|rd|th|er|e)?\.?[ \t]{0,3}(?:de |of )?$/i);
+                if (before) {
+                    push(month, before[1]);
+                    const lead = head.slice(0, head.length - before[0].length + (/^[^0-9]/.test(before[0]) ? 1 : 0))
+                        .match(/(?:^|[^0-9])(\d{1,2})(?:st|nd|rd|th|er|e)?\s{0,2}(?:[-–—&]|to|au|al|bis|and|et|y)\s{0,2}$/i);
+                    if (lead) push(month, lead[1]);
+                }
+            }
+        }
+        return nights;
+    }
+
     applyOtherEventPosterGate(segments, ocrResults, sourceUrl = '', htmlData = null) {
         const sourceSegments = Array.isArray(segments) ? segments : [];
         const ocrList = Array.isArray(ocrResults) ? ocrResults : [];
@@ -24679,6 +25116,13 @@ class AiWebParser {
                 };
                 return;
             }
+            if (key === '__quotedDayRescues' && value && typeof value === 'object') {
+                merged.__quotedDayRescues = {
+                    ...value,
+                    ...(merged.__quotedDayRescues && typeof merged.__quotedDayRescues === 'object' ? merged.__quotedDayRescues : {})
+                };
+                return;
+            }
             // Explicitly stated source years (see resolveExplicitSourceYear):
             // union across passes exactly like the pin flags above, so a start
             // year stated in one pass is not shadowed by a retry that only
@@ -26489,7 +26933,31 @@ TEXT:
                         // helper-pass prefix is model output) so pinning can fall
                         // back to a weekday the flyer states on the line above the
                         // date when the model's evidence omits it.
-                        const pinResult = this.resolveWeekdayPinnedYear(value, fieldData.evidence, snippet);
+                        // The quote names another day than the value, and can
+                        // be read one way only: the quote's day is the value
+                        // (rescueStartFromQuotedDay). Before the pin, which
+                        // would otherwise hold the model's shifted day in
+                        // whichever year it falls on the stated weekday.
+                        const quotedDay = pinBucket === 'start' && typeof value === 'string'
+                            ? this.rescueStartFromQuotedDay(value, fieldData.evidence, snippet)
+                            : null;
+                        if (quotedDay) {
+                            console.log(`📅🛟 QUOTED DAY: ${key} "${this.trimToMaxLength(String(value), 40)}" → ${quotedDay.value} — the quote it was read from ("${this.trimToMaxLength(String(fieldData.evidence), 80)}") states ${quotedDay.quotedDay}, the source prints that day, and the year is ${quotedDay.by}`);
+                            value = quotedDay.value;
+                            if (!filteredEvent.__weekdayPinnedYears || typeof filteredEvent.__weekdayPinnedYears !== 'object') {
+                                filteredEvent.__weekdayPinnedYears = {};
+                            }
+                            filteredEvent.__weekdayPinnedYears[pinBucket] = true;
+                            // The rescue checked the source for this day in
+                            // spellings the gate's substring variants lack
+                            // ("1st October", "Jan. 2"): the gate takes its
+                            // word for this value, and only this value.
+                            filteredEvent.__quotedDayRescues = {
+                                ...(filteredEvent.__quotedDayRescues && typeof filteredEvent.__quotedDayRescues === 'object' ? filteredEvent.__quotedDayRescues : {}),
+                                [pinBucket]: value
+                            };
+                        }
+                        const pinResult = quotedDay ? null : this.resolveWeekdayPinnedYear(value, fieldData.evidence, snippet);
                         if (pinResult) {
                             value = pinResult.value;
                             if (!filteredEvent.__weekdayPinnedYears || typeof filteredEvent.__weekdayPinnedYears !== 'object') {
@@ -27750,6 +28218,59 @@ TEXT:
         return /\b(?:[1-9]|[12]\d|3[01])\b/.test(text);
     }
 
+    // Does this (lower-cased, folded) text print the month and day — and,
+    // when asked, the year right after it? Reads the spellings the substring
+    // variants cannot: an ordinal before the month ("20th September", "1st
+    // of October") and a dotted abbreviation ("Jan. 2"). One calendar day,
+    // exactly as specific as "sep 20".
+    textPrintsMonthDay(text, month, day, year = null) {
+        const haystack = String(text || '');
+        if (!haystack || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return false;
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3 && months[name] === month)
+            .sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return false;
+        const monthName = `(?:${names.join('|')})`;
+        const tail = year === null ? '' : `,?\\s+${Number(year)}(?![0-9])`;
+        return new RegExp(`(?:^|[^a-z0-9:.])0?${day}(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthName}(?![a-z])\\.?${tail}`).test(haystack)
+            || new RegExp(`(?:^|[^a-z])${monthName}\\.?\\s+0?${day}(?:st|nd|rd|th)?(?![0-9:])${tail}`).test(haystack);
+    }
+
+    // Every month-and-day the quote names, in order: [{ month, day }].
+    // Clock tokens and years are taken out first, so "19:00" and "2026" are
+    // never read as days.
+    readQuotedMonthDays(evidence) {
+        let text = this.foldDiacritics(this.normalizeEvidenceText(evidence));
+        if (!text) return [];
+        text = text
+            .replace(/\b\d{1,2}[:.]\d{2}(?::\d{2})?\s*(?:am|pm)?/g, ' ')
+            .replace(/\b\d{1,2}\s*(?:am|pm|a|p)\b/g, ' ')
+            .replace(/\b(?:19|20)\d{2}\b/g, ' ');
+        const vocab = this.getMultilingualDateVocabulary();
+        const months = { ...((vocab && vocab.monthsByName) || {}) };
+        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
+        months.sept = 9;
+        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
+            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (names.length === 0) return [];
+        const monthPattern = `(${names.join('|')})`;
+        const stated = [];
+        const read = (pattern, monthAt, dayAt) => {
+            for (const match of text.matchAll(pattern)) {
+                const month = months[match[monthAt]];
+                const day = parseInt(match[dayAt], 10);
+                if (month && day >= 1 && day <= 31) stated.push({ month, day });
+            }
+        };
+        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
+        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        return stated;
+    }
+
     // The model's own quote states ANOTHER day. A date value is checked
     // against the whole page, so a neighbour's date passes: an about page
     // for a party with no night of its own, above a list of the venue's
@@ -27774,24 +28295,7 @@ TEXT:
         // A range whose first day the quote left out ("Aug to Aug 23")
         // says nothing about which day the value is.
         if (/(?:^|[^a-z])(?:to|until|till|through|thru)\s+[a-z]{3,}\.?\s+\d|[–—-]\s*[a-z]{3,}\.?\s+\d{1,2}(?![0-9:])/.test(text)) return '';
-        const vocab = this.getMultilingualDateVocabulary();
-        const months = { ...((vocab && vocab.monthsByName) || {}) };
-        ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].forEach((name, index) => { if (!(name in months)) months[name] = index + 1; });
-        months.sept = 9;
-        const names = Object.keys(months).filter(name => name.length >= 3).sort((a, b) => b.length - a.length)
-            .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-        if (names.length === 0) return '';
-        const monthPattern = `(${names.join('|')})`;
-        const stated = [];
-        const read = (pattern, monthAt, dayAt) => {
-            for (const match of text.matchAll(pattern)) {
-                const month = months[match[monthAt]];
-                const day = parseInt(match[dayAt], 10);
-                if (month && day >= 1 && day <= 31) stated.push({ month, day });
-            }
-        };
-        read(new RegExp(`(?:^|[^a-z0-9])(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+|de\\s+)?${monthPattern}(?![a-z])`, 'g'), 2, 1);
-        read(new RegExp(`(?:^|[^a-z])${monthPattern}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![0-9:])`, 'g'), 1, 2);
+        const stated = this.readQuotedMonthDays(evidence);
         if (stated.length === 0) return '';
         const valueMonth = Number(parts.month);
         const valueDay = Number(parts.day);
@@ -27805,6 +28309,106 @@ TEXT:
         if (new RegExp(`(?:^|[^0-9])0?${valueDay}(?:st|nd|rd|th)?(?![0-9])`).test(text)) return '';
         const first = stated[0];
         return `${String(first.month).padStart(2, '0')}-${String(first.day).padStart(2, '0')}`;
+    }
+
+    // The start value the quoted-day gate dropped from this record, in any
+    // pass ('' when it dropped none). Reads the per-pass memo and the final
+    // validation's report.
+    describeQuotedDayStartDrop(aiEvent, validationResult = null) {
+        const reasons = aiEvent && aiEvent.__droppedFieldReasons && typeof aiEvent.__droppedFieldReasons === 'object' ? aiEvent.__droppedFieldReasons : {};
+        const values = aiEvent && aiEvent.__droppedFieldValues && typeof aiEvent.__droppedFieldValues === 'object' ? aiEvent.__droppedFieldValues : {};
+        if (reasons.startdate === 'other-day-cited-evidence') return String(values.startdate || 'date');
+        const dropped = validationResult && validationResult.report && Array.isArray(validationResult.report.dropped) ? validationResult.report.dropped : [];
+        const entry = dropped.find(item => item && item.field === 'startdate' && item.reason === 'other-day-cited-evidence');
+        return entry ? String(entry.value || 'date') : '';
+    }
+
+    // The day the quote DOES state, when it can be read one way only. The
+    // gate above drops a start date whose own quote names another day; with
+    // no other pass to date it the event then died on the required-start
+    // guard — and where the quote also names a weekday the year pin ran
+    // first, found the model's shifted day ON that weekday in some year,
+    // and held it ("Thursday 1st October" → 2025-10-02; "SATURDAY, JAN. 2"
+    // → 2026-01-03; "Fri 20 Nov … 20 Nov 2026" → 2025-11-21: the model
+    // picks a year, then moves the day to fit the weekday). The quote is
+    // the better witness. It is believed only when every part is checked:
+    //   • the quote names exactly ONE month and day, and it is not the
+    //     value's (evidenceStatesAnotherDay);
+    //   • the SOURCE words — never the helper pass, never the quote alone —
+    //     print that month and day;
+    //   • the year is the one the source prints beside that day, or, with a
+    //     weekday stated beside it, the single year in which the day falls
+    //     on that weekday between today and a year from now. A printed
+    //     year that contradicts the printed weekday decides nothing;
+    //   • the mistake is explained: the model's date falls on the stated
+    //     weekday (it kept the weekday and moved the day), or the quote
+    //     itself prints weekday, day and year and they agree. A quote
+    //     lifted from a NEIGHBOUR's row (the about page dated by the next
+    //     party's line) shows neither, and is left to the gate.
+    // Anything less returns null and the gate's drop stands. Returns
+    // { value, quotedDay, by } or null.
+    rescueStartFromQuotedDay(value, evidence, sourceText = '') {
+        const valueText = String(value || '').trim();
+        const valueMatch = valueText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!valueMatch) return null;
+        const quote = String(evidence || '');
+        const source = String(sourceText || '');
+        if (!quote.trim() || !source.trim()) return null;
+        if (!this.evidenceStatesAnotherDay(valueText, quote)) return null;
+        const quoted = this.readQuotedMonthDays(quote);
+        const distinct = [...new Set(quoted.map(entry => `${entry.month}-${entry.day}`))];
+        if (distinct.length !== 1) return null;
+        const { month, day } = quoted[0];
+        const sourceFolded = this.foldDiacritics(this.normalizeEvidenceText(source));
+        const quoteFolded = this.foldDiacritics(this.normalizeEvidenceText(quote));
+        const prints = (text, year = null) => this.textPrintsMonthDay(text, month, day, year);
+        if (!prints(sourceFolded)) return null;
+        const pad = (number) => String(number).padStart(2, '0');
+        const dateOf = (year) => {
+            const date = new Date(Date.UTC(year, month - 1, day));
+            return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
+        };
+        const quoteWeekday = this.extractStatedWeekdayAdjacentToDate(quote);
+        const weekday = quoteWeekday !== null
+            ? quoteWeekday
+            : this.extractWeekdayNearDateInSource(source, `2000-${pad(month)}-${pad(day)}`);
+        const valueDate = new Date(Date.UTC(Number(valueMatch[1]), Number(valueMatch[2]) - 1, Number(valueMatch[3])));
+        // A year the source prints beside the day, and the quote repeats.
+        const printedYears = [...new Set((quoteFolded.match(/\b(?:19|20)\d{2}\b/g) || []).map(Number))]
+            .filter(year => prints(quoteFolded, year) && prints(sourceFolded, year));
+        let year = null;
+        let by = '';
+        if (printedYears.length === 1) {
+            const date = dateOf(printedYears[0]);
+            if (!date) return null;
+            if (weekday !== null && date.getUTCDay() !== weekday) return null;
+            // The quote must be this event's own line, not a neighbour's:
+            // it names the weekday of the day it prints.
+            if (quoteWeekday === null) return null;
+            year = printedYears[0];
+            by = 'the year printed beside it';
+        } else if (printedYears.length === 0 && weekday !== null) {
+            // The mistake has to be the one this rule knows: the model's
+            // date falls on the stated weekday (it moved the day to fit).
+            // A quote lifted from a neighbour's row shows no such fit.
+            if (valueDate.getUTCDay() !== weekday) return null;
+            const now = this.now();
+            const dayMs = this.extractionLimits.millisPerDay;
+            const from = now.getTime() - dayMs;
+            const to = now.getTime() + (366 * dayMs);
+            const readings = [];
+            for (let candidate = now.getFullYear(); candidate <= now.getFullYear() + 1; candidate++) {
+                const date = dateOf(candidate);
+                if (date && date.getUTCDay() === weekday && date.getTime() >= from && date.getTime() <= to) readings.push(candidate);
+            }
+            if (readings.length !== 1) return null;
+            year = readings[0];
+            by = `the one coming year it falls on a ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][weekday]}`;
+        } else {
+            return null;
+        }
+        const rescued = `${year}-${pad(month)}-${pad(day)}`;
+        return { value: rescued + valueText.slice(valueMatch[0].length), quotedDay: `${pad(month)}-${pad(day)}`, by };
     }
 
     /**
@@ -28387,6 +28991,12 @@ TEXT:
             && this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)
             ? this.evidenceStatesAnotherDay(value, modelEvidence, { overnightEnd: /^end/i.test(String(rule.field || '')) })
             : '';
+        // A start the quoted-day rescue set (rescueStartFromQuotedDay) was
+        // checked against the source there.
+        const quotedDayRescued = rule.mode === 'date'
+            && Boolean(pinBucket)
+            && Boolean(validationContext && validationContext.quotedDayRescues)
+            && validationContext.quotedDayRescues[pinBucket] === value;
         // START fields whose model-cited evidence is an END-marker line
         // ("End at: August 1, 2026 - 2:00 am" — run 20260724-155934) carry
         // misattributed END data: the value is often verbatim in the corpus
@@ -28427,7 +29037,7 @@ TEXT:
             && !otherDayEvidence
             && (scheduleEvidence
                 ? scheduleEvidence.valid
-                : this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext));
+                : (quotedDayRescued || this.hasFieldEvidence(evidenceContext, value, rule.mode, validationContext)));
         if (!hasEvidence) {
             const droppedEntry = {
                 field: rule.field,
@@ -28809,6 +29419,9 @@ TEXT:
         // them. Additive key on the per-call context object.
         validationContext.weekdayPinnedYears = aiEvent.__weekdayPinnedYears && typeof aiEvent.__weekdayPinnedYears === 'object'
             ? aiEvent.__weekdayPinnedYears
+            : null;
+        validationContext.quotedDayRescues = aiEvent.__quotedDayRescues && typeof aiEvent.__quotedDayRescues === 'object'
+            ? aiEvent.__quotedDayRescues
             : null;
         // Brand/domain tokens of the source page — consulted for the city
         // field so branding-citing evidence fails corroboration (run
@@ -31474,6 +32087,12 @@ TEXT:
         if (!dataFlags.segment) {
             this.fillImageFromPageMetaArtwork(event, htmlData);
             this.fillImageFromSoleBodyArtwork(event, htmlData);
+            this.applySignUpPlaceGuard(event, [
+                ...(htmlData && Array.isArray(htmlData.ocrResults) ? htmlData.ocrResults : []).flatMap(ocr => String((ocr && ocr.text) || '').split(/\r?\n/)),
+                ...this.extractBodyParts(htmlData && htmlData.html)
+            ]);
+            this.applySponsorLinkGuard(event, htmlData && htmlData.html, htmlData && htmlData.url);
+            this.applyPageSpellingToPosterVenue(event, htmlData && htmlData.html, htmlData && htmlData.ocrResults);
             this.fillTicketUrlFromPageCta(event, htmlData);
         }
 

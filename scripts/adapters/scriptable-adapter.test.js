@@ -5963,6 +5963,48 @@ test('recordCalendarWriteFailures creates errors[] when absent and is a no-op on
 // calendar end when a scrape has none); this is the boundary backstop, plus the
 // pre-write snapshot that keeps the saved run honest about what the calendar
 // held when a write does fail.
+// EAGLE LA MR LEATHER 2027 CONTEST: saved all-day, then a run found its time.
+// The times were assigned while the record was still all-day, and the record
+// kept day bounds (2027-01-09T05:00:00Z, the evening of 8 Jan in Los Angeles).
+// The stand-in record below holds whole days while its switch is on, the way
+// EventKit does.
+test('merge write: a saved all-day record that now has a time is switched to timed BEFORE its times are written', async () => {
+  const adapter = buildAdapter();
+  adapter.getOrCreateCalendar = async () => ({ title: 'chunky-dad-la' });
+  const dayStart = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0);
+  const dayEnd = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59);
+  const stored = {
+    title: 'EAGLE LA MR LEATHER 2027 CONTEST',
+    identifier: 'CAL:6360C508',
+    isAllDay: true,
+    _start: new Date(2027, 0, 9, 0, 0, 0),
+    _end: new Date(2027, 0, 9, 23, 59, 59),
+    get startDate() { return this._start; },
+    set startDate(value) { this._start = this.isAllDay ? dayStart(value) : value; },
+    get endDate() { return this._end; },
+    set endDate(value) { this._end = this.isAllDay ? dayEnd(value) : value; },
+    location: '',
+    notes: '',
+    async save() {}
+  };
+  const event = {
+    title: 'EAGLE LA MR LEATHER 2027 CONTEST',
+    city: 'la',
+    timezone: 'America/Los_Angeles',
+    _action: 'merge',
+    startDate: new Date('2027-01-10T05:00:00.000Z'),
+    endDate: new Date('2027-01-10T09:00:00.000Z'),
+    location: '',
+    notes: 'timezone: America/Los_Angeles',
+    _existingEvent: stored
+  };
+  const processed = await adapter.executeCalendarActions([event], {});
+  assert.equal(processed, 1);
+  assert.equal(stored.isAllDay, false, 'the record is timed');
+  assert.equal(stored.startDate.toISOString(), '2027-01-10T05:00:00.000Z', 'the start is the stated time, not a day bound');
+  assert.equal(stored.endDate.toISOString(), '2027-01-10T09:00:00.000Z', 'the end is the stated time, not a day bound');
+});
+
 test('merge write: a missing endDate never clears the stored end, and _existingEvent keeps the pre-write record', async () => {
   const adapter = buildAdapter();
   adapter.getOrCreateCalendar = async () => ({ title: 'chunky-dad-fortlauderdale' });

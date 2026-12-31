@@ -9911,6 +9911,26 @@ test('outage: a note that records "nothing answered" is recognised, a note with 
   assert.equal(SharedCore.isTransportFailureNote({ fetchState: 'downloaded', html: '<p>fetch failed</p>' }), false, 'a page is not a note');
 });
 
+// redroom.club, 2026-12-29: the listing's redirect chain looped once; the loop
+// was noted as permanent and replayed for three days with no request made.
+test('redirect loop: a chain that never arrived is about that minute — never written as a note, and one already written is a miss', async () => {
+  const REDIRECT_NOTE = {
+    url: 'https://redroom.club/events',
+    fetchedAt: '2026-12-29T11:21:53.053Z',
+    statusCode: null,
+    headers: {},
+    fetchState: 'failed',
+    failure: { nonRetryable: true, context: 'root-page', error: 'HTTP request failed for https://redroom.club/events: too many redirects from https://redroom.club/events' }
+  };
+  assert.equal(SharedCore.isTransportFailureNote(REDIRECT_NOTE), true, 'the real note reads as a miss');
+  const core = createCore();
+  const looped = new Error('HTTP request failed for https://redroom.club/events: too many redirects from https://redroom.club/events — the chain came back to https://redroom.club/events after 2 hops');
+  assert.equal(core.isRetryableFailure(looped), true);
+  const saved = [];
+  await core.saveNonRetryableFailureNote({ saveFailureNote: async (url) => { saved.push(url); } }, 'https://redroom.club/events', looped, 'root-page');
+  assert.deepEqual(saved, [], 'a loop writes nothing into the no-retry cache');
+});
+
 test('refusal: a 403 or 429 is about the client that minute — never written as a note, and one already written is a miss', async () => {
   assert.equal(SharedCore.isClientRefusalStatus(403), true);
   assert.equal(SharedCore.isClientRefusalStatus('429'), true);
