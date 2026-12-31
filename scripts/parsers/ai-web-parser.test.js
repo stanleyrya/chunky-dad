@@ -21281,6 +21281,41 @@ test('date wording: the page check reads a month cut short with a full stop', ()
   assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-10-24" is on the page as "oct\. 24" \(dotted month abbreviation\)/.test(line)), 'the rule logs when it fires');
 });
 
+test('date wording: the page check reads the month in the page\'s own language', () => {
+  const parser = new AiWebParser({ normalizeUrl: u => u });
+  parser.now = () => new Date('2026-03-20T12:00:00Z');
+  const ctx = (text) => parser.buildAiEvidenceContextFromText(text);
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    // The real shapes (Montreal, Barcelona, Berlin, Paris pages and posters).
+    assert.equal(parser.hasDateEvidence(ctx('SNACK BEAR SAMEDI 11 AVRIL 2026 18.00 à 22.00 BAR LE STUD'), '2026-04-11'), true);
+    assert.equal(parser.hasDateEvidence(ctx('11 DÉCEMBRE - 19H'), '2026-12-11'), true, 'accents fold');
+    assert.equal(parser.hasDateEvidence(ctx('Du 28 MAI AU 1ER JUIN 2026'), '2026-06-01'), true);
+    assert.equal(parser.hasDateEvidence(ctx('octobre 30'), '2026-10-30'), true, 'month first');
+    assert.equal(parser.hasDateEvidence(ctx('PROXIMA POP AIR VIERNES 4 DICIEMBRE SAFARI DISCO CLUB'), '2026-12-04'), true);
+    assert.equal(parser.hasDateEvidence(ctx('viernes 9 de octubre · 10 pm BABEL CLUB'), '2026-10-09'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Del 3 al 13 de SEPTIEMBRE'), '2026-09-13'), true);
+    assert.equal(parser.hasDateEvidence(ctx('Do. 31. Dez · 22:00'), '2026-12-31'), true, 'a short form beside a dotted day');
+    assert.equal(parser.hasDateEvidence(ctx('VENDREDI 10 AVR/APR 2026'), '2026-04-10'), true, 'a short form after a weekday');
+    // One calendar day, and only a date.
+    assert.equal(parser.hasDateEvidence(ctx('SAMEDI 11 AVRIL 2026'), '2026-04-12'), false, 'another day');
+    assert.equal(parser.hasDateEvidence(ctx('AVRIL 2026'), '2026-04-20'), false, 'the year is not a day');
+    assert.equal(parser.hasDateEvidence(ctx('$5 mai tais all night'), '2026-05-05'), false, 'a price');
+    assert.equal(parser.hasDateEvidence(ctx('entry 10 gen admission, 15 VIP'), '2026-01-10'), false, 'a short form with nothing that makes it a date');
+    assert.equal(parser.hasDateEvidence(ctx('décembre 19h'), '2026-12-19'), false, 'a clock');
+    // A flyer from another year: 13 Dec 2026 is a Sunday, and no year the repair would pick has it on a Friday.
+    parser.now = () => new Date('2026-12-01T12:00:00Z');
+    assert.equal(parser.hasDateEvidence(ctx('PROXIMA POP AIR VIERNES 13 DICIEMBRE'), '2026-12-13'), false);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-04-11" is on the page as "11 avril" \(month name in another language\)/.test(line)), 'the rule logs when it fires');
+  assert.ok(logs.some(line => /📅🔤 DATE WORDING: "2026-12-31" is on the page as "31\. dez" \(short month name in another language\)/.test(line)));
+  assert.ok(logs.some(line => /📅🚫 DATE WORDING: the page prints "viernes 13 diciembre" but 2026-12-13 cannot be that weekday/.test(line)));
+});
+
 test('date wording: a word names a weekday only when it can name one day', () => {
   const parser = new AiWebParser({ normalizeUrl: u => u });
   assert.equal(parser.weekdayNamedByWord('sunday'), 0);

@@ -27758,9 +27758,14 @@ TEXT:
     //     September", "1st of October", "25th. Oct", "27. Sept", "07Feb2027".
     //   • 'dotted month abbreviation' — "JAN. 2", "SATURDAY, OCT. 24",
     //     "Sept. 16-19, 2027", "Nov. 5th".
+    //   • 'month name in another language' — "SAMEDI 11 AVRIL 2026",
+    //     "viernes 13 de octubre", "1er juin", "Do. 31. Dez", "octobre 30".
+    //     The names are the date vocabulary's (Intl-derived for its
+    //     locales, see getMultilingualDateVocabulary); no list is kept here.
     // Each match is one calendar day, exactly as specific as "sep 20": the
     // number is bounded on both sides (never a year's or a clock's digits)
-    // and the month name ends at a word boundary.
+    // and the month name ends at a word boundary. A price is not a day
+    // ("$5 mai tais").
     // A weekday printed right before the match must be one the value can
     // have — in its own year, or in the year the window repair would move
     // it to: "VIERNES 13 DICIEMBRE" does not corroborate a 13 December
@@ -27784,7 +27789,7 @@ TEXT:
         // "07feb2027": the day carries an ordinal mark, "of", or no gap.
         patterns.push({
             family: 'ordinal before the month',
-            regex: new RegExp(`(?:^|[^a-z0-9:.])(0?${day}(?:(?:st|nd|rd|th)\\.?\\s*(?:of\\s+)?|\\.\\s*|\\s+of\\s+|(?=[a-z]))${alternation(english)}(?![a-z]))`, 'g')
+            regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:(?:st|nd|rd|th)\\.?\\s*(?:of\\s+)?|\\.\\s*|\\s+of\\s+|(?=[a-z]))${alternation(english)}(?![a-z]))`, 'g')
         });
         // The weekdays this value can still have: its own, and the one it
         // gets if the year repair (adjustLikelyEventYear) moves its year.
@@ -27794,6 +27799,35 @@ TEXT:
             family: 'dotted month abbreviation',
             regex: new RegExp(`(?:^|[^a-z])(${alternation(english)}\\.\\s*0?${day}(?:st|nd|rd|th)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
         });
+        // The month in another language of the date vocabulary, day first
+        // ("samedi 11 avril", "13 de octubre", "1er juin", "31. dez") or
+        // month first ("octobre 30"). Full names stand on their own. A
+        // short form is also an ordinary word somewhere ("$10 gen
+        // admission"), so it counts only where the line shows it is a
+        // date: a weekday right before it, or a dotted day ("31. dez").
+        const vocab = this.getMultilingualDateVocabulary();
+        const monthsByName = (vocab && vocab.monthsByName) || {};
+        const shortForms = CURATED_DATE_VOCABULARY.monthAbbreviations;
+        const foreign = Object.keys(monthsByName)
+            .filter(name => monthsByName[name] === month && name.length >= 3 && !english.includes(name));
+        const foreignFull = foreign.filter(name => !(name in shortForms));
+        const foreignShort = foreign.filter(name => name in shortForms);
+        const foreignPatterns = (names, needsDateShape) => {
+            if (names.length === 0) return;
+            const family = needsDateShape ? 'short month name in another language' : 'month name in another language';
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z0-9:.$€£])(0?${day}(?:er|re|e|º|ª|o)?\\.?\\s*(?:de\\s+|del\\s+|di\\s+|d['’]\\s*)?${alternation(names)}(?![a-z]))`, 'g')
+            });
+            patterns.push({
+                family,
+                needsDateShape,
+                regex: new RegExp(`(?:^|[^a-z])(${alternation(names)}\\.?,?\\s+(?:le\\s+|el\\s+)?0?${day}(?:er|º)?)(?![0-9]|[:.]\\d|\\s*(?:[ap]\\.?m\\b|h\\b))`, 'g')
+            });
+        };
+        foreignPatterns(foreignFull, false);
+        foreignPatterns(foreignShort, true);
         const valueWeekdays = new Set();
         if (Number.isFinite(year) && year > 0) {
             const asGiven = new Date(year, month - 1, day, 12);
@@ -27813,6 +27847,7 @@ TEXT:
                     if (!contradicted) contradicted = { family: pattern.family, printed: `${before[1]} ${printed}` };
                     continue;
                 }
+                if (pattern.needsDateShape && statedWeekday === null && !/^\d+\./.test(printed)) continue;
                 if (!found) found = { family: pattern.family, printed };
             }
         }
