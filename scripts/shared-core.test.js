@@ -29881,6 +29881,32 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('parser merge: a description cut off inside a word yields to the whole text, whatever the source priority', async () => {
+  // Deck audit 2026-12-31: the ticket vendor's meta description stops at
+  // "…jockstrap in your co"; the venue's own listing has the paragraph.
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc'] } }, { eventSchema: EventSchema });
+  const full = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your coat pocket. Don’t go home now, filthy. Pull over.';
+  const cut = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your co';
+  assert.equal(core.pickUncutDescription(full, cut), 'a');
+  assert.equal(core.pickUncutDescription(`${cut}…`, full), 'b');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still horny. Broke. Last night was a blur.'), '', 'a copy that stops at the end of a word or a sentence is a shorter text, not a cut one');
+  assert.equal(core.pickUncutDescription(full, 'Another party entirely, cut in the mid'), '');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still'), '', 'too short to call');
+  assert.equal(core.pickUncutDescription(`GET TICKETS NOW!!! ${full}`, cut), 'a', 'the whole text may open with a label the cut copy never had');
+  assert.equal(core.pickUncutDescription(`${'Intro line. '.repeat(10)}${full}`, cut), '', 'a passage from deep inside another text is not its opening');
+  const priorities = core.getResolvedFieldPriorities({});
+  const base = { startDate: new Date('2027-01-01T21:00:00.000Z'), bar: '3 Dollar Bill', city: 'nyc', timezone: 'America/New_York', _fieldPriorities: priorities };
+  const listing = () => ({ ...base, title: 'URBAN BEAR PRESENTS: TRUCK STOP', description: full, source: 'squarespace', _pageOrigin: 'listing' });
+  const crawl = () => ({ ...base, title: 'TRUCK STOP', description: cut, source: 'ai-web', _pageOrigin: 'crawl' });
+  for (const [a, b] of [[listing(), crawl()], [crawl(), listing()]]) {
+    const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let merged;
+    try { merged = await core.mergeParsedEvents(a, b, {}); } finally { console.log = original; }
+    assert.equal(merged.description, full, lines.join('\n'));
+    assert.ok(lines.some(line => line.startsWith('🔒✂️ MERGE DESCRIPTION:') && line.includes('in your co')), lines.join('\n'));
+  }
+});
+
 test('parser merge: a stated cover stands over a ticket vendor\'s computed tier price, in either order, with no arbitration', async () => {
   const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
   const base = { startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', source: 'ai-web', _fieldPriorities: { cover: { priority: ['ai-web'], merge: 'ai' } } };

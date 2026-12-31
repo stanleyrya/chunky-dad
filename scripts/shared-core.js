@@ -5840,6 +5840,28 @@ class SharedCore {
             .replace(/&(?:hellip|#8230);/gi, '...');
     }
 
+    // 'a' / 'b' when the other text is that one's opening (within its first
+    // 80 characters) cut off inside a word, else ''. A trailing ellipsis on the cut copy is the cutter's
+    // mark and is ignored; whitespace and entity spellings never matter.
+    pickUncutDescription(valueA, valueB) {
+        const fold = (value) => this.normalizeDescriptionForContainment(value).replace(/(?:\.{3}|\u2026)\s*$/, '').trim();
+        const a = fold(valueA);
+        const b = fold(valueB);
+        if (!a || !b || a === b) return '';
+        // The cut copy starts where the whole text does, or at the start
+        // of a word a little further in (the whole text may open with a
+        // button label the vendor's copy never had).
+        const cutInsideWord = (whole, cut) => {
+            if (cut.length < 40 || whole.length <= cut.length || !/[\p{L}\p{N}]$/u.test(cut)) return false;
+            const at = whole.indexOf(cut);
+            if (at < 0 || at > 80 || (at > 0 && /[\p{L}\p{N}]/u.test(whole[at - 1]))) return false;
+            return /^[\p{L}\p{N}]/u.test(whole.slice(at + cut.length));
+        };
+        if (cutInsideWord(a, b)) return 'a';
+        if (cutInsideWord(b, a)) return 'b';
+        return '';
+    }
+
     // Normalized view of a description for the strict-superset merge rule:
     // lowercased, basic HTML entities decoded, whitespace collapsed. BOTH
     // candidates pass through this, so entity/whitespace differences never
@@ -24416,6 +24438,33 @@ Rules:
             // 20261109-053706: the item page's "Muscle Mommy Pageant — \u200e"
             // replaced the collection's "Muscle Mommy Pageant" because only
             // the item page's source was in the priority list).
+            // A TEXT CUT IN THE MIDDLE OF A WORD IS A CUT COPY. One side's
+            // description is the opening of the other's and stops inside a
+            // word the other goes on to finish ("…somebody's jockstrap in
+            // your co" / "…in your coat pocket. Don't go home now"): a
+            // ticket vendor's meta description, clipped at its own length
+            // limit. The whole text stands, whatever the source priority —
+            // which had picked the clipped copy with no log line (deck
+            // audit 2026-12-31).
+            if (fieldName === 'description' && typeof existingValue === 'string' && typeof newValue === 'string') {
+                const whole = this.pickUncutDescription(existingValue, newValue);
+                if (whole) {
+                    const chosenValue = whole === 'a' ? existingValue : newValue;
+                    const cutValue = whole === 'a' ? newValue : existingValue;
+                    mergedEvent[fieldName] = chosenValue;
+                    console.log(`🔒✂️ MERGE DESCRIPTION: "${mergeEventTitle}" field=description kept the whole text (${chosenValue.length} chars) — the other copy (${cutValue.length} chars) is its opening, cut inside a word ("…${cutValue.trim().slice(-24)}")`);
+                    mergeDecisions.push({
+                        field: fieldName,
+                        existingValue: existingValue,
+                        newValue: newValue,
+                        chosenValue: chosenValue,
+                        reason: 'the other description is this one cut off inside a word',
+                        source: 'deterministic'
+                    });
+                    return;
+                }
+            }
+
             // A PRICE A TICKET VENDOR COMPUTED YIELDS TO A PRICE SOMEONE
             // STATED. One side's cover came from structured offers (stamped
             // _coverFromJsonLdOffers: a tier's total, fees in, whatever tier
