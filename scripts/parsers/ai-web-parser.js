@@ -22732,18 +22732,172 @@ class AiWebParser {
         return url.length;
     }
 
-    // Order OCR results inside ONE dedup/consolidation group so index 0 is
-    // the best representative. A "-WxH" resized filename variant never
-    // outranks a base rendition: the URL size score reads "300x300" as a
-    // large ADVERTISED size while the full-size base (which advertises
-    // nothing) scores only the URL-length noise floor — sorted on score
-    // alone, the thumbnail would be crowned "largest". Within the same
-    // rendition kind the existing size-score order is unchanged.
+    // ── WHICH COPY OF ONE PICTURE IS KEPT ────────────────────────────────
+    // A fold keeps one of several finished readings. "Largest" used to be a
+    // score that fell back to the LENGTH OF THE URL whenever it recognised no
+    // size in it — and it recognised no srcset descriptor ("?format=100w"),
+    // no "fit=1080,857" and no "w_296,h_370" segment, while it did read
+    // "?h=60757f07…" (a cache hash) as 60,757 pixels. So "…/flyer.jpg?
+    // format=1000w" beat "…/flyer.jpg", the picture itself, for being twelve
+    // characters longer, and a 270-pixel gallery thumbnail beat a 1,522-pixel
+    // one for a longer file name. Of 368 folded groups in the saved pages
+    // (2026-12-31), 178 kept a copy that measured smaller than another in
+    // its group, 22 of them 300 pixels or less.
+    // The order now, each rung only when the one before does not decide:
+    //   1. both were measured when they were read: the larger
+    //   2. one asset, and only one of the two addresses states a size: the
+    //      one that states none is the picture itself, the other its copy
+    //   3. both addresses state a size: the larger
+    //   4. the reading with more text
+    //   5. the one the page lists first
+    // No host and no site is named; the address's own shape is the rule.
+
+    // Pixel area an image address states for the copy it serves, 0 when it
+    // states none. Query values win over path shapes (the query asks for the
+    // rendition; the path may only name the upload). One dimension alone is
+    // squared, so copies of one picture still order by it.
+    readStatedImageSize(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        if (!text) return 0;
+        const hashIndex = text.indexOf('#');
+        const withoutHash = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+        const queryIndex = withoutHash.indexOf('?');
+        const query = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : '';
+        const base = queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash;
+        const area = (width, height) => {
+            const w = Number(width) || 0;
+            const h = Number(height) || 0;
+            if (w > 0 && h > 0) return w * h;
+            const one = w || h;
+            return one > 0 ? one * one : 0;
+        };
+        const decode = (value) => {
+            try { return decodeURIComponent(String(value).replace(/\+/g, ' ')); } catch (_) { return String(value); }
+        };
+
+        let width = 0;
+        let height = 0;
+        for (const pair of query.split('&')) {
+            if (!pair) continue;
+            const separatorIndex = pair.indexOf('=');
+            if (separatorIndex < 0) continue;
+            const key = decode(pair.slice(0, separatorIndex)).trim().toLowerCase();
+            const value = decode(pair.slice(separatorIndex + 1)).trim();
+            // "fit=1080,857", "resize=300,200": both sides at once.
+            const both = /^(?:fit|resize)$/.test(key) ? /^(\d{2,5})\s*,\s*(\d{2,5})$/.exec(value) : null;
+            if (both) { width = Number(both[1]); height = Number(both[2]); continue; }
+            // A srcset descriptor as the value, under any key: "format=750w".
+            const descriptor = /^(\d{2,5})([wh])$/i.exec(value);
+            if (descriptor) {
+                if (descriptor[2].toLowerCase() === 'w') width = Number(descriptor[1]);
+                else height = Number(descriptor[1]);
+                continue;
+            }
+            // Digits only: "?h=60757f07c0e8…" is a hash, not a height.
+            if (!/^\d{1,5}$/.test(value)) continue;
+            if (/^(?:w|width|wpx)$/.test(key)) width = Number(value);
+            else if (/^(?:h|height|hpx)$/.test(key)) height = Number(value);
+        }
+        if (width || height) return area(width, height);
+
+        const pathStart = base.search(/[^:/]\//);
+        const segments = (pathStart >= 0 ? base.slice(pathStart + 1) : '').split('/').filter(Boolean);
+        // A transform segment of comma-joined tokens ("w_296,h_370,al_c",
+        // "width=300,fit=cover"); the last one in the path is the copy served.
+        for (let index = segments.length - 1; index >= 0; index--) {
+            let segmentWidth = 0;
+            let segmentHeight = 0;
+            for (const token of segments[index].split(',')) {
+                const match = /^(w|h|width|height)[_=](\d{1,5})$/i.exec(token);
+                if (!match) continue;
+                if (match[1].toLowerCase().charAt(0) === 'w') segmentWidth = Number(match[2]);
+                else segmentHeight = Number(match[2]);
+            }
+            if (segmentWidth || segmentHeight) return area(segmentWidth, segmentHeight);
+        }
+        // A whole segment that is a size: "/1920x1080/", "/fit=300x200/".
+        for (let index = segments.length - 1; index >= 0; index--) {
+            const match = /^(?:[a-z-]+=)?(\d{2,5})x(\d{2,5})$/i.exec(segments[index]);
+            if (match) return area(match[1], match[2]);
+        }
+        // The file name's own tail: "flyer-300x200.jpg", "flyer-100w.jpg".
+        const suffix = base.match(this.resizedImageFilenameSuffixPattern);
+        if (suffix) return area(suffix[1], suffix[2]);
+        const widthSuffix = /-(\d{2,5})w\.[a-z0-9]{2,5}$/i.exec(base);
+        if (widthSuffix) return area(widthSuffix[1], 0);
+        return 0;
+    }
+
+    // The asset an image address names, with every size request taken off:
+    // two addresses with one key are copies of one picture.
+    getOcrCopyAssetKey(url) {
+        const text = typeof url === 'string' ? url.trim() : '';
+        if (!text) return '';
+        const rendition = this.readWidthDescriptorRendition(text);
+        return this.stripSizeParams(rendition ? rendition.original : text) || '';
+    }
+
+    // { order, reason }: order < 0 when `a` is the copy to keep, > 0 when `b`
+    // is, 0 when nothing tells them apart (the caller keeps page order).
+    compareOcrCopies(a, b) {
+        const urlA = a && typeof a.url === 'string' ? a.url : '';
+        const urlB = b && typeof b.url === 'string' ? b.url : '';
+        // Measured first: it is what the reader was actually given. An image
+        // server asked for "2500w" of a 1,134-pixel upload serves 1,134.
+        const measuredArea = (url) => {
+            const measured = this.getMeasuredImageDimensions(url);
+            return measured ? measured.width * measured.height : 0;
+        };
+        const measuredA = measuredArea(urlA);
+        const measuredB = measuredArea(urlB);
+        if (measuredA && measuredB && measuredA !== measuredB) {
+            return { order: measuredB - measuredA, reason: 'it measured the largest when it was read' };
+        }
+        const statedA = this.readStatedImageSize(urlA);
+        const statedB = this.readStatedImageSize(urlB);
+        if (Boolean(statedA) !== Boolean(statedB)) {
+            const assetA = this.getOcrCopyAssetKey(urlA);
+            if (assetA && assetA === this.getOcrCopyAssetKey(urlB)) {
+                return { order: statedA ? 1 : -1, reason: 'its address asks for no size, so it is the picture itself and the others are its resized copies' };
+            }
+        }
+        if (statedA && statedB && statedA !== statedB) {
+            return { order: statedB - statedA, reason: 'its address states the largest size' };
+        }
+        const textA = a && typeof a.text === 'string' ? a.text.trim().length : 0;
+        const textB = b && typeof b.text === 'string' ? b.text.trim().length : 0;
+        if (textA !== textB) {
+            return { order: textB - textA, reason: 'no size sets the copies apart and its reading has the most text' };
+        }
+        return { order: 0, reason: '' };
+    }
+
     compareOcrResultsForRepresentative(a, b) {
-        const aResized = this.getResizedImageOriginalUrl(a && a.url) ? 1 : 0;
-        const bResized = this.getResizedImageOriginalUrl(b && b.url) ? 1 : 0;
-        if (aResized !== bResized) return aResized - bResized;
-        return this.getImageSizeFromUrl(b && b.url) - this.getImageSizeFromUrl(a && a.url);
+        return this.compareOcrCopies(a, b).order;
+    }
+
+    // Puts the copy to keep at index 0 of `group` (in place) and says why.
+    // The winner is found by one pass in page order, so a tie keeps the copy
+    // the page lists first and no sort order can crown a different one.
+    orderOcrCopiesForRepresentative(group) {
+        if (!Array.isArray(group) || group.length <= 1) return group;
+        let winner = group[0];
+        let reason = '';
+        for (let index = 1; index < group.length; index++) {
+            const verdict = this.compareOcrCopies(winner, group[index]);
+            if (verdict.order > 0) {
+                winner = group[index];
+                reason = verdict.reason;
+            } else if (verdict.order < 0 && !reason) {
+                reason = verdict.reason;
+            }
+        }
+        const rest = group.filter(member => member !== winner);
+        rest.sort((a, b) => this.compareOcrCopies(a, b).order);
+        group.length = 0;
+        group.push(winner, ...rest);
+        console.log(`🖼️📏 LARGEST COPY: kept ${winner && winner.url} of ${group.length} — ${reason || 'nothing sets the copies apart, so the one the page lists first stays'}`);
+        return group;
     }
 
     /**
@@ -22856,7 +23010,7 @@ class AiWebParser {
                 deduped.push(group[0]);
             } else {
                 // Sort by size score (descending) and pick the largest
-                group.sort((a, b) => this.compareOcrResultsForRepresentative(a, b));
+                this.orderOcrCopiesForRepresentative(group);
                 // A Wix asset served as a portrait `fill` AND a landscape `fill`
                 // strips to ONE key here, so the group can hold two different
                 // SHAPES, not just two sizes. Keep the losers reachable for the
@@ -22985,7 +23139,7 @@ class AiWebParser {
                 consolidated.push(group[0]);
             } else {
                 // Sort by size score (descending) and pick the largest
-                group.sort((a, b) => this.compareOcrResultsForRepresentative(a, b));
+                this.orderOcrCopiesForRepresentative(group);
                 // Identical OCR text means identical ARTWORK — which is exactly
                 // how a portrait flyer and its landscape banner twin look to
                 // this grouping. The twin survives on the winner instead of

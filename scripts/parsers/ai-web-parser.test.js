@@ -27863,3 +27863,87 @@ test('a single-event page withholds the poster readings of cards that link other
   ])}</body></html>`, pageUrl);
   assert.equal(shared.size, 0);
 });
+
+// ── WHICH COPY OF ONE PICTURE IS KEPT ───────────────────────────────────
+// Shapes from the saved pages (2026-12-31): an image server lists one upload
+// bare and at seven widths; every copy carries the same words, so the text
+// fold has to choose one. It used to choose by the length of the address.
+test('poster copies: the picture itself is kept over its "?format=1000w" copy, whatever the page order', () => {
+  const asset = 'https://images.example-cdn.com/content/v1/5e20e2d6/1790714349033-ABCD/dragons+den.jpg';
+  const copies = ['100w', '300w', '500w', '750w', '1000w', '1500w', '2500w'].map(size => `${asset}?format=${size}`);
+  const reading = url => ({ url, text: 'DRAGONS DEN\nSATURDAY', imageClassification: 'event-flyer' });
+  for (const order of [[asset, ...copies], [...copies, asset], [...copies.slice().reverse(), asset]]) {
+    const parser = createParser();
+    const kept = parser.consolidateDuplicateOcrResults(order.map(reading));
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].url, asset, 'the address that asks for no size is the picture itself');
+  }
+});
+
+test('poster copies: with no bare address in the group, the largest stated width is kept, never the longest address', () => {
+  const parser = createParser();
+  const asset = 'https://images.example-cdn.com/content/v1/5e20e2d6/38603e5f/10-8-26+market.jpg';
+  const reading = url => ({ url, text: 'MARKET DAZE', imageClassification: 'event-flyer' });
+  // "100w" came first on the page and tied "500w" on length: it was kept.
+  const kept = parser.consolidateDuplicateOcrResults([`${asset}?format=100w`, `${asset}?format=500w`, `${asset}?format=300w`].map(reading));
+  assert.equal(kept[0].url, `${asset}?format=500w`);
+  assert.deepEqual(kept[0].imageShapeVariants.slice().sort(), [`${asset}?format=100w`, `${asset}?format=300w`].sort(), 'the copies set aside stay reachable');
+});
+
+test('poster copies: what was measured when the picture was read outranks what its address claims', () => {
+  const parser = createParser();
+  // A server asked for 2500w of a 1,134-pixel upload serves 1,134 pixels.
+  const overClaim = 'https://images.example-cdn.com/content/v1/6631a0e7/603fc322/poster.jpg?format=2500w';
+  const honest = 'https://images.example-cdn.com/content/v1/6631a0e7/fed0122d/poster.jpg?format=1500w';
+  parser.recordMeasuredImageDimensions(overClaim, { width: 1134, height: 1512 });
+  parser.recordMeasuredImageDimensions(honest, { width: 1500, height: 2000 });
+  const kept = parser.consolidateDuplicateOcrResults([overClaim, honest].map(url => ({ url, text: 'BEAR BRUNCH', imageClassification: 'event-flyer' })));
+  assert.equal(kept[0].url, honest);
+
+  // Two different pictures with one watermark: the 270-pixel thumbnail has
+  // the longer address and states nothing; the measurement decides.
+  const other = createParser();
+  const thumbnail = 'https://bar.example/wp-content/uploads/cache/2026/07/DSC_8097-scaled/97089605.webp';
+  const photo = 'https://bar.example/wp-content/uploads/2026/05/bar-2022.avif';
+  other.recordMeasuredImageDimensions(thumbnail, { width: 270, height: 230 });
+  other.recordMeasuredImageDimensions(photo, { width: 1522, height: 724 });
+  const gallery = other.consolidateDuplicateOcrResults([thumbnail, photo].map(url => ({ url, text: 'BAR EXAMPLE', imageClassification: 'photo' })));
+  assert.equal(gallery[0].url, photo);
+});
+
+test('poster copies: no size anywhere keeps the reading with the most text, then the one the page lists first', () => {
+  const parser = createParser();
+  const short = 'https://cdn.example.com/media/a-very-long-file-name-for-the-same-poster.jpg';
+  const long = 'https://cdn.example.com/media/p.jpg';
+  // One asset key (size params stripped) is what the URL fold groups on.
+  const kept = parser.deduplicateOcrResultsByUrl([
+    { url: `${short}?v=2`, text: 'FUR' },
+    { url: `${short}?v=2&scale=1`, text: 'FUR BALL\nSATURDAY 10PM' }
+  ]);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].text, 'FUR BALL\nSATURDAY 10PM');
+
+  const tie = parser.consolidateDuplicateOcrResults([long, short].map(url => ({ url, text: 'SAME WORDS', imageClassification: 'event-flyer' })));
+  assert.equal(tie[0].url, long, 'the longer address no longer wins a tie');
+});
+
+test('poster copies: readStatedImageSize reads the sizes addresses state and nothing else', () => {
+  const parser = createParser();
+  const side = url => Math.round(Math.sqrt(parser.readStatedImageSize(url)));
+  assert.equal(side('https://a.example/p.jpg?format=750w'), 750);
+  assert.equal(side('https://a.example/p.jpg?w=100'), 100);
+  assert.equal(side('https://a.example/p.jpg?width=640&quality=80'), 640);
+  assert.equal(parser.readStatedImageSize('https://i0.example/site/wp-content/uploads/p.webp?fit=1080%2C857&ssl=1'), 1080 * 857);
+  assert.equal(parser.readStatedImageSize('https://i0.example/site/wp-content/uploads/p.webp?resize=768%2C1008'), 768 * 1008);
+  assert.equal(parser.readStatedImageSize('https://static.example/media/158bbe~mv2.jpg/v1/fit/w_2500,h_1330,al_c/158bbe~mv2.jpg'), 2500 * 1330);
+  assert.equal(side('https://assets.example/cdn-cgi/image/format=auto,w=768,fit=crop/YBg/poster.png'), 768);
+  assert.equal(parser.readStatedImageSize('https://a.example/media/1920x1080/p.jpg'), 1920 * 1080);
+  assert.equal(parser.readStatedImageSize('https://a.example/wp-content/uploads/p-300x200.jpg'), 300 * 200);
+  assert.equal(side('https://a.example/wp-content/uploads/p-100w.jpg'), 100);
+  assert.equal(parser.readStatedImageSize('https://a.example/p-1024x768.jpg?w=300'), 300 * 300, 'the query asks for the copy; the path only names the upload');
+  // Not sizes: a cache hash under "h", a year in a path, a date in a name.
+  assert.equal(parser.readStatedImageSize('https://a.example/assets/img/slide-15.webp?h=60757f07c0e839982b3d573af8a7c63a'), 0);
+  assert.equal(parser.readStatedImageSize('https://a.example/wp-content/uploads/2026/07/DSC_7942-scaled.webp'), 0);
+  assert.equal(parser.readStatedImageSize('https://a.example/content/v1/5e20/BADSANTA_Info_1080x1080.jpg'), 0);
+  assert.equal(parser.readStatedImageSize(''), 0);
+});
