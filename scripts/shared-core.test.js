@@ -38074,3 +38074,38 @@ test('day span on another clock: the source\'s own stated clock replaces both en
   const outside = { ...fresh, startDate: new Date('2027-01-17T04:00:00.000Z'), endDate: new Date('2027-01-17T10:00:00.000Z') };
   assert.equal(core.sourceStatedClockStands('startDate', outside, calendarObject, outside), null);
 });
+
+test('refused fold: a reading the hard-fact gate holds away from a saved record carries that record on its analysis and on its card; a reading that folds carries nothing', async () => {
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] } }, { eventSchema: EventSchema });
+  const { saved, fresh } = buildDaySpanContestPair();
+  // The same stored key on a saved record of ANOTHER night (a timed one,
+  // no day span): two events, and the reading leaves as new.
+  const otherNight = { ...saved, startDate: new Date('2027-01-17T04:00:00.000Z'), endDate: new Date('2027-01-17T10:00:00.000Z') };
+  const refused = captureLog(() => core.analyzeEventAction(fresh, [otherNight]));
+  assert.equal(refused.value.action, 'new');
+  assert.deepEqual(refused.value.refusedFolds, [{
+    identifier: 'cal:6360C508', uid: '6360C508', title: 'EAGLE LA MR LEATHER 2027 CONTEST',
+    startDate: '2027-01-17T04:00:00.000Z', endDate: '2027-01-17T10:00:00.000Z',
+    rung: 'the stored key "eagle-la-mr-leather-2027-contest|2027-01-10|eagle la"', contradiction: 'stated days'
+  }], 'one entry per saved record, the first rung that was refused');
+  assert.equal(core._refusedFoldSink, undefined, 'nothing is recorded outside an analysis');
+  core.noteRefusedFold(otherNight, 'x', 'y');
+
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let prepared;
+  try {
+    prepared = await core.prepareEventsForCalendar([{ ...fresh, _fieldPriorities: core.getResolvedFieldPriorities({}), _parserConfig: { name: 'Eagle LA', dryRun: false } }],
+      { getExistingEvents: async () => [otherNight] }, {});
+  } finally {
+    console.log = original;
+  }
+  assert.equal(prepared[0]._action, 'new');
+  assert.equal(prepared[0]._refusedFolds.length, 1);
+  assert.equal(prepared[0]._refusedFolds[0].uid, '6360C508');
+  assert.equal(prepared[0]._evidenceLines[0],
+    '⚠️ not folded into the saved "EAGLE LA MR LEATHER 2027 CONTEST" (2027-01-17T04:00:00.000Z → 2027-01-17T10:00:00.000Z) — matched by the stored key "eagle-la-mr-leather-2027-contest|2027-01-10|eagle la", but their stated days contradict; it stands beside that one');
+  assert.ok(lines.some((line) => line.startsWith('🛑↔️ FOLD REFUSED: "EAGLE LA MR LEATHER 2027 CONTEST" (new) was held away from 1 saved event(s) — "EAGLE LA MR LEATHER 2027 CONTEST" (stated days)')), JSON.stringify(lines.filter((line) => line.includes('REFUSED'))));
+  assert.ok(SharedCore.getCalendarAnalysisStampKeys().includes('_refusedFolds'), 'stripped before a saved run is analysed afresh');
+});
