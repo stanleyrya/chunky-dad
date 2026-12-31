@@ -27208,3 +27208,135 @@ test('rendition readings: the larger of two renditions wins with no bare origina
   assert.deepEqual(parser.readWidthDescriptorRendition('https://x.example/a.jpg?v=7&format=300w'),
     { original: 'https://x.example/a.jpg?v=7', size: 300 });
 });
+
+// Round three, the quoted-day gate's unverified risk. Replayed over 16,400
+// saved date answers: where the quote names a weekday the year pin ran FIRST,
+// found the model's shifted day on that weekday in some year, and held it, so
+// the gate never fired ("Thursday 1st October" → 2025-10-02; "Fri 20 Nov …
+// 20 Nov 2026" → 2025-11-21); where it did fire, a page with no card date
+// line lost its only date and the record died on the required-start guard.
+test('a start whose own quote names another day takes the quoted day when it reads one way only', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 8, 21, 12, 0, 0)); // 2026-09-21
+  const source = 'Fursday\nThursday 1st October\nDoors 8pm\nThe Eagle';
+  const run = async (startDate, text = source) => {
+    parser.core.callAiGenerate = async () => JSON.stringify({
+      title: { value: 'Fursday', evidence: 'Fursday', confidence: 95 },
+      startDate
+    });
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      const partial = await parser.extractEventWithTwoPassAi(
+        { html: `<p>${text}</p>`, url: 'https://x.example/fursday' },
+        {}, null, {}, ['title', 'startDate'], text, 'test', { dataFlags: { content: true } }
+      );
+      const validated = parser.validateAiEventEvidence(partial, { html: text }, {}, ['title', 'startDate'], {
+        evidenceContext: parser.buildAiEvidenceContextFromText(text),
+        validationContext: { imageEvidenceUrls: new Set() }
+      });
+      return { partial, validated, logs };
+    } finally {
+      console.log = original;
+    }
+  };
+
+  // The model kept the weekday and moved the day: 2 Oct 2025 is a Thursday.
+  const shifted = await run({ value: '2025-10-02', evidence: 'Thursday 1st October', confidence: 90 });
+  assert.equal(shifted.partial.startDate, '2026-10-01');
+  assert.deepEqual(shifted.partial.__weekdayPinnedYears, { start: true });
+  assert.ok(shifted.logs.some(line => line.includes('📅🛟 QUOTED DAY') && line.includes('2026-10-01') && line.includes('Thursday')), shifted.logs.join('\n'));
+  // ...and the gate keeps it, though "1st October" is a spelling its
+  // substring variants do not contain.
+  assert.equal(shifted.validated.event.startDate, '2026-10-01', JSON.stringify(shifted.validated.report && shifted.validated.report.dropped));
+  const normalized = parser.normalizeAiEvent(shifted.validated.event, {}, { html: source }, null, null);
+  assert.ok(normalized);
+  assert.equal(normalized.startDate.toISOString().slice(0, 10), '2026-10-01');
+
+  // The quote prints weekday, day and year, and the source prints them too.
+  const yearText = 'Mancsbound\nFri 20 Nov\n20 Nov 2026, 18:30 – 22:30\nClublocked\nSATURDAY 21 NOVEMBER';
+  const printedYear = await run({ value: '2026-11-21', evidence: 'Fri 20 Nov — Mancsbound: 20 Nov 2026, 18:30 – 22:30', confidence: 90 }, yearText);
+  assert.equal(printedYear.partial.startDate, '2026-11-20');
+
+  // Not read one way: no rescue, the value is left for the gate.
+  assert.equal(parser.rescueStartFromQuotedDay('2025-12-03', 'DEC 2', 'DEC 2\nMidweek Hump'), null, 'no weekday, no year');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"', 'DEVIANT\nSun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null,
+    "a neighbour's row: the model's date is not on the weekday that row states");
+  assert.equal(parser.rescueStartFromQuotedDay('2026-12-28', '27 Dec 2026, 15:00 – 20:00', 'Sun 27 Dec\nSunday Service\n27 Dec 2026, 15:00 – 20:00'), null, 'a printed year with no weekday in the quote');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', 'Fursday\nEvery Thursday'), null, 'the source never prints the day');
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October and Thursday 8th October', source), null, 'two days quoted');
+  assert.equal(parser.rescueStartFromQuotedDay('2026-10-01', 'Thursday 1st October', source), null, 'the value already is the quoted day');
+  assert.equal(parser.rescueStartFromQuotedDay('2024-11-03', 'NOV 1 → Sunday (Nov 1, 2024 is Sunday)', 'NOV 1\nSLUTTY BBQ COOKOUT\nSunday Doors 3PM'), null, "the model's own arithmetic is not a printed year");
+  // Past its night: no coming reading, nothing rescued.
+  parser.now = () => new Date(Date.UTC(2026, 10, 15, 12, 0, 0));
+  assert.equal(parser.rescueStartFromQuotedDay('2025-10-02', 'Thursday 1st October', source), null);
+});
+
+// ...and what the gate's drop leaves behind. An about page with no night of
+// its own ("DEVIANT", FREQUENCY: TBC) has nothing else to date it: the record
+// is left out, and one line names it and its page.
+test('a record left undated by the quoted-day gate is named in the log, never lost in silence', async () => {
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(Date.UTC(2026, 11, 26, 12, 0, 0));
+  const text = ['DEVIANT', 'ABOUT THE EVENT', 'A dark night for the Rubber and Leather lovers.', 'FREQUENCY', 'TBC',
+    'UPCOMING EVENTS', 'Sat 26 Dec', 'BOXING DAY 2026', '26 Dec 2026, 23:00 – 28 Dec 2026, 05:00',
+    'Sun 27 Dec', 'Sunday Service', '27 Dec 2026, 15:00 – 20:00'];
+  const html = `<html><body>${text.map(line => `<p>${line}</p>`).join('')}</body></html>`;
+  const quote = 'OCR_IMAGE_TEXT: "27 Dec... 19:00 – 23:00"';
+  parser.core.callAiGenerate = async () => JSON.stringify({
+    title: { value: 'DEVIANT', evidence: 'DEVIANT', confidence: 95 },
+    startDate: { value: '2024-12-28', evidence: quote, confidence: 80 },
+    startdate: { value: '2024-12-28', evidence: quote, confidence: 80 }
+  });
+  const logs = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = (...args) => logs.push(args.join(' '));
+  console.warn = console.log;
+  let event;
+  try {
+    event = await parser.extractSingleEvent({ html, url: 'https://venue.example/event-details-2/deviant' }, { ai: { enabled: true } }, null, ['title', 'startDate', 'startTime', 'cover']);
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+  assert.equal(event, null, 'no dated record');
+  assert.ok(logs.some(line => line.includes('📅🚫 QUOTED DAY: "DEVIANT" on https://venue.example/event-details-2/deviant has no start date left')), logs.filter(line => line.includes('QUOTED DAY')).join('\n'));
+});
+
+// Round three: a festival's ticket page lists the weekend pass beside its
+// parts and extras, all in one category; the cover read "$25-$800".
+test('a festival priced by the ticket that carries its own name, not by its parts and extras', () => {
+  const parser = createParser();
+  const offers = [
+    { '@type': 'AggregateOffer', name: 'Bear Jamboree Weekend Pass', lowPrice: 60, highPrice: 140, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Friday Bear Jamboree Hotel Pool Cabana', price: 800, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'AggregateOffer', name: 'Friday Disco Ballz Pool Party', lowPrice: 25, highPrice: 50, priceCurrency: 'USD', category: 'PRIMARY' },
+    { '@type': 'Offer', name: 'Saturday Studio FF Dance Party (Please RSVP)', price: 0, priceCurrency: 'USD', category: 'PRIMARY' }
+  ];
+  const festival = { eventName: 'Bear Jamboree 2027', startDate: '2027-06-03T16:00:00-04:00', endDate: '2027-06-07T12:00:00-04:00' };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    assert.equal(parser.formatJsonLdOffersCover(offers, festival), '$60-$140');
+    assert.ok(logs.some(line => line.includes('🎟️ PASS, NOT ITS PARTS') && line.includes('Bear Jamboree Weekend Pass')), logs.join('\n'));
+    // One night: every ticket is a way in.
+    assert.equal(parser.formatJsonLdOffersCover(offers, { ...festival, endDate: '2027-06-04T02:00:00-04:00' }), '$25-$800');
+    // No ticket named after the event, or all of them: the whole list.
+    assert.equal(parser.formatJsonLdOffersCover(offers.slice(1), festival), '$25-$800');
+    assert.equal(parser.formatJsonLdOffersCover([
+      { name: 'Bear Jamboree Weekend Pass', price: 100, priceCurrency: 'USD' },
+      { name: 'Bear Jamboree VIP Pass', price: 250, priceCurrency: 'USD' }
+    ], festival), '$100-$250');
+    // An unnamed ticket says nothing about what it is.
+    assert.equal(parser.formatJsonLdOffersCover([...offers.slice(0, 2), { price: 10, priceCurrency: 'USD' }], festival), '$10-$800');
+    // No context: as before.
+    assert.equal(parser.formatJsonLdOffersCover(offers), '$25-$800');
+  } finally {
+    console.log = original;
+  }
+});
