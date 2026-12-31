@@ -3397,6 +3397,14 @@ class SharedCore {
             const last = path.split('/').filter(Boolean).pop() || '';
             return Boolean(last) && /^[a-f0-9-]{8,}$/i.test(last) && !/[a-z]{3,}/i.test(last.replace(/[0-9-]/g, '')) ;
         };
+        const displacedDay = (record, timezone) => {
+            // Its own zone: the one its notes state, else the city's.
+            const ownZone = this.getEventZone({ notes: record.notes }) || timezone || '';
+            const span = this.getDisplacedDaySpan({ startDate: record.startDate, endDate: record.endDate, isAllDay: record.isAllDay, timezone: ownZone });
+            if (!span) return '';
+            if (span.startDay >= todayKey) console.log(`🗓️ DAY SPAN: saved "${record.title || 'event'}" is whole days on another clock (${new Date(span.startMs).toISOString()} → ${new Date(span.endMs).toISOString()}) — paired for twins on ${span.startDay}, the first day it covers`);
+            return span.startDay;
+        };
         const shape = (record, city, timezone) => {
             const fields = this.parseNotesIntoFields(String(record.notes || ''));
             const title = String(record.title || '');
@@ -3409,7 +3417,13 @@ class SharedCore {
                 titleFold: fold(title), tokens: tokensOf(title),
                 // An all-day record's start is a date, not an instant: its day
                 // is the date it carries, whatever zone the reader sits in.
-                day: record.isAllDay === true ? this.normalizeEventDate(record.startDate) : this.normalizeEventDateLocal(record.startDate, timezone),
+                // A day span on another clock (getDisplacedDaySpan) is on
+                // the first day IT covers — read in the city's zone its
+                // start is the evening before, and it paired with whatever
+                // was saved that day ("EAGLE LA MR LEATHER 2027 CONTEST",
+                // Saturday, with Friday's "… MEET AND GREET").
+                day: record.isAllDay === true ? this.normalizeEventDate(record.startDate)
+                    : (displacedDay(record, timezone) || this.normalizeEventDateLocal(record.startDate, timezone)),
                 bar, barFold: fold(bar), address, number: streetNumber(address),
                 pin: coords(record), ticketUrl, url,
                 ticketKey: this.normalizeTicketUrlForIdentity(ticketUrl) || this.normalizeTicketUrlForIdentity(url),
@@ -24936,10 +24950,18 @@ Rules:
             : { ...calendarObject, timezone: scraperObject.timezone, city: calendarObject.city || scraperObject.city };
         if (this.isAllDayShapedRecord(scraperObject) || this.isAllDayShapedRecord(calendarView)) return null;
         if (SharedCore.isWholeDayEvent(scraperObject) || SharedCore.isWholeDayEvent(calendarView)) return null;
+        const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
+        // A saved day span on another clock (getDisplacedDaySpan) states
+        // days and no time at all: the stated clock that starts inside it
+        // is the event's, and both ends of the saved span go with it.
+        const savedDaySpan = this.getDisplacedDaySpan(calendarView);
+        if (savedDaySpan) {
+            if (scrapedStartMs < savedDaySpan.startMs || scrapedStartMs > savedDaySpan.endMs) return null;
+            return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; the saved record is whole days on another clock (${savedDaySpan.startDay}${savedDaySpan.endDay !== savedDaySpan.startDay ? ` to ${savedDaySpan.endDay}` : ''}) and states no time`;
+        }
         const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
         const calendarLocal = this.getMergeLocalStartParts(calendarView);
         if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
-        const pathway = String(scraperObject._extractionSource || '').trim().toLowerCase();
         return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
     }
 
@@ -27019,6 +27041,45 @@ Rules:
         }
         const timezone = this.getEventZone(record);
         return Boolean(timezone) && this.isAllDaySpan(record.startDate, record.endDate, timezone);
+    }
+
+    // A DAY SPAN ON ANOTHER CLOCK. A record whose start and end are whole
+    // days apart, to the second — midnight through 23:59:59 — but NOT at
+    // its own zone's midnight: the days of an all-day event as some other
+    // clock wrote them (the device's), on a record that is not marked
+    // all-day. An old write left two such records on the Los Angeles
+    // calendar: "EAGLE LA MR LEATHER 2027 CONTEST", a Saturday 8 PM to
+    // 2 AM party, saved as 2027-01-09T05:00:00Z → 2027-01-11T04:59:59Z
+    // (two days, midnight to midnight in New York). Read in its own zone
+    // that record "starts" at 9 PM the evening BEFORE — a day nobody ever
+    // stated. It states days and no clock time: the days are the ones the
+    // span covers on the clock whose midnight it starts at (the fixed
+    // offset that puts the start on 00:00 — at most twelve hours either
+    // side of UTC).
+    // Returns { startMs, endMs, startDay, endDay }, or null for anything
+    // else: a timed record, a record in the all-day shape of its own zone
+    // (isAllDayShapedRecord — that one is read by the all-day rules), a
+    // stored all-day record (its view is already in its own zone), a
+    // record with no resolvable zone.
+    getDisplacedDaySpan(record) {
+        if (!record || typeof record !== 'object' || record.isAllDay === true || record._timezoneUnresolved) return null;
+        const startMs = SharedCore.toEpochMillis(record.startDate);
+        const endMs = SharedCore.toEpochMillis(record.endDate);
+        if (startMs === null || endMs === null || endMs <= startMs) return null;
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const QUARTER_MS = 15 * 60 * 1000;
+        // Midnight on some clock (every zone sits on a quarter hour), and
+        // whole days long less the closing second (a stored 23:59:00 counts,
+        // as in allDayDaysInZone).
+        if (startMs % QUARTER_MS !== 0) return null;
+        const span = endMs - startMs;
+        if ((span + 1000) % DAY_MS !== 0 && (span + 60 * 1000) % DAY_MS !== 0) return null;
+        const timezone = this.getEventZone(record);
+        if (!timezone || this.isAllDaySpan(record.startDate, record.endDate, timezone)) return null;
+        const intoDay = ((startMs % DAY_MS) + DAY_MS) % DAY_MS;
+        const offsetMs = intoDay <= DAY_MS / 2 ? -intoDay : DAY_MS - intoDay;
+        const dayOf = (ms) => new Date(ms + offsetMs).toISOString().slice(0, 10);
+        return { startMs, endMs, startDay: dayOf(startMs), endDay: dayOf(endMs) };
     }
 
     // Does the record's start carry a clock time of its own — anything but
@@ -36874,6 +36935,33 @@ Rules:
             }
             return parts.localDay;
         };
+        // A day span on another clock (getDisplacedDaySpan) states days,
+        // not a night: its own-zone "start" is an artefact of the clock
+        // that wrote it. A reading that starts inside the span is on a day
+        // the span covers and contradicts nothing; one outside it does.
+        // Two such spans contradict when they share no instant. Only the
+        // days are settled here — place, event pages and destinations
+        // still veto, and a rung still has to say "same event" first.
+        const spanA = this.getDisplacedDaySpan(eventA);
+        const spanB = this.getDisplacedDaySpan(eventB);
+        if (spanA || spanB) {
+            if (spanA && spanB) return spanA.endMs < spanB.startMs || spanB.endMs < spanA.startMs;
+            const span = spanA || spanB;
+            const spanned = spanA ? eventA : eventB;
+            const other = spanA ? eventB : eventA;
+            const otherMs = SharedCore.toEpochMillis(other.startDate);
+            if (otherMs === null) return false;
+            const inside = otherMs >= span.startMs && otherMs <= span.endMs;
+            if (inside) {
+                if (!this._daySpanLogged) this._daySpanLogged = new Set();
+                const logKey = `${span.startMs}|${span.endMs}|${otherMs}|${spanned.title || spanned.name || ''}`;
+                if (!this._daySpanLogged.has(logKey)) {
+                    this._daySpanLogged.add(logKey);
+                    console.log(`🗓️ DAY SPAN: "${spanned.title || spanned.name || 'event'}" is saved as whole days on another clock (${new Date(span.startMs).toISOString()} → ${new Date(span.endMs).toISOString()}: ${span.startDay}${span.endDay !== span.startDay ? ` to ${span.endDay}` : ''}, no time stated) — "${other.title || other.name || 'event'}" starts inside it (${new Date(otherMs).toISOString()}); the days do not contradict`);
+                }
+            }
+            return !inside;
+        }
         const nightA = nightOf(eventA);
         const nightB = nightOf(eventB);
         return Boolean(nightA && nightB) && nightA !== nightB;

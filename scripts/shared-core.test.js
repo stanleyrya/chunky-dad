@@ -37978,3 +37978,99 @@ test('image merge: the dated-file rung decides nothing for two old dated files, 
   assert.equal(core.readImageFilenameDateMillis('https://x.example/2026/01/flyer.webp'), null, 'an upload folder is not a filename');
   assert.equal(core.readImageFilenameDateMillis('https://x.example/u/2027_01_01-Gear-Night-791x1024.webp'), Date.UTC(2027, 0, 1));
 });
+
+// ---------------------------------------------------------------------------
+// A day span on another clock (SharedCore.getDisplacedDaySpan). Run
+// 20261230-220920: the Los Angeles calendar held "EAGLE LA MR LEATHER 2027
+// CONTEST" as 2027-01-09T05:00:00Z → 2027-01-11T04:59:59Z — two whole days,
+// midnight to midnight in New York, on a record that is not all-day. The
+// source's own row is Saturday 8 PM to 2 AM Pacific. Read in its own zone
+// the saved record "starts" Friday 9 PM, the identity gate called the days
+// contradictory, the reading left as new, and the twin check offered the
+// saved copy for removal.
+// ---------------------------------------------------------------------------
+function buildDaySpanContestPair() {
+  const savedNotes = 'bar: Eagle LA\naddress: 4219 Santa Monica Blvd, Los Angeles, CA 90029\ntimezone: America/Los_Angeles\n'
+    + 'ticketUrl: https://eaglela.com/events/agle-la-mr-leather-2027-contest/\n'
+    + 'website: https://eaglela.com/events/agle-la-mr-leather-2027-contest/?occurrence=2027-01-09\n'
+    + 'key: eagle-la-mr-leather-2027-contest|2027-01-10|eagle la';
+  const saved = {
+    identifier: 'cal:6360C508', title: 'EAGLE LA MR LEATHER 2027 CONTEST',
+    startDate: new Date('2027-01-09T05:00:00.000Z'), endDate: new Date('2027-01-11T04:59:59.000Z'),
+    location: '34.0912127, -118.2840632', notes: savedNotes, url: '', isAllDay: false
+  };
+  const fresh = {
+    title: 'EAGLE LA MR LEATHER 2027 CONTEST',
+    startDate: new Date('2027-01-10T04:00:00.000Z'), endDate: new Date('2027-01-10T10:00:00.000Z'),
+    bar: 'Eagle LA', address: '4219 Santa Monica Blvd, Los Angeles, CA 90029', city: 'la', timezone: 'America/Los_Angeles',
+    website: 'https://eaglela.com/events/agle-la-mr-leather-2027-contest/', location: '34.0912127, -118.2840632',
+    key: 'eagle-la-mr-leather-2027-contest|2027-01-10|eagle la', source: 'ai-web', _extractionSource: 'mec'
+  };
+  return { saved, fresh };
+}
+
+function captureLog(run) {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try { return { value: run(), lines }; } finally { console.log = original; }
+}
+
+test('day span on another clock: a saved record that is whole days, midnight to midnight on a clock that is not its own, states days and no night — a timed reading that starts inside it folds, one outside it does not', () => {
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] }, sitges: { timezone: 'Europe/Madrid', patterns: ['sitges'] } }, { eventSchema: EventSchema });
+  const { saved, fresh } = buildDaySpanContestPair();
+
+  assert.deepEqual(core.getDisplacedDaySpan(saved), {
+    startMs: Date.parse('2027-01-09T05:00:00.000Z'), endMs: Date.parse('2027-01-11T04:59:59.000Z'), startDay: '2027-01-09', endDay: '2027-01-10'
+  }, 'the days are the ones the span covers on the clock whose midnight it starts at');
+  // Not such a span: a timed party, the all-day shape of the record's OWN
+  // zone, a stored all-day record, a span that is not whole days, no zone.
+  assert.equal(core.getDisplacedDaySpan(fresh), null);
+  assert.equal(core.getDisplacedDaySpan({ startDate: new Date('2027-01-09T08:00:00.000Z'), endDate: new Date('2027-01-11T07:59:59.000Z'), timezone: 'America/Los_Angeles' }), null, 'its own zone\'s midnight: the all-day rules read it');
+  assert.equal(core.getDisplacedDaySpan({ ...saved, isAllDay: true }), null);
+  assert.equal(core.getDisplacedDaySpan({ ...saved, endDate: new Date('2027-01-11T04:00:00.000Z') }), null);
+  assert.equal(core.getDisplacedDaySpan({ startDate: saved.startDate, endDate: saved.endDate }), null, 'no zone, nothing concluded');
+  assert.deepEqual(core.getDisplacedDaySpan({ startDate: new Date('2027-01-08T16:00:00.000Z'), endDate: new Date('2027-01-09T15:59:59.000Z'), timezone: 'America/Los_Angeles' }),
+    { startMs: Date.parse('2027-01-08T16:00:00.000Z'), endMs: Date.parse('2027-01-09T15:59:59.000Z'), startDay: '2027-01-09', endDay: '2027-01-09' }, 'a clock east of UTC: the day that starts there');
+
+  const gate = captureLog(() => core.getIdentityContradiction(fresh, saved));
+  assert.equal(gate.value, null, 'the reading starts inside the span: the days do not contradict');
+  assert.equal(gate.lines.filter((line) => line.startsWith('🗓️ DAY SPAN: "EAGLE LA MR LEATHER 2027 CONTEST" is saved as whole days on another clock (2027-01-09T05:00:00.000Z → 2027-01-11T04:59:59.000Z: 2027-01-09 to 2027-01-10, no time stated)')).length, 1, JSON.stringify(gate.lines));
+  assert.equal(captureLog(() => core.haveContradictingStatedDays(saved, fresh)).value, false, 'either order');
+  // A reading outside the span is another day.
+  const nextWeek = { ...fresh, startDate: new Date('2027-01-17T04:00:00.000Z'), endDate: new Date('2027-01-17T10:00:00.000Z') };
+  assert.equal(core.getIdentityContradiction(nextWeek, saved), 'stated days');
+  const dayAfter = { ...fresh, startDate: new Date('2027-01-11T05:00:00.000Z'), endDate: new Date('2027-01-11T10:00:00.000Z') };
+  assert.equal(core.getIdentityContradiction(dayAfter, saved), 'stated days', 'the first second after the span is outside it');
+  // Only the days are settled: a different numbered street still vetoes.
+  assert.equal(captureLog(() => core.getIdentityContradiction({ ...fresh, bar: '', address: '900 Other St, Los Angeles, CA 90012', location: '', website: '' }, saved)).value, 'place');
+
+  // The calendar match: by the stored key, as a merge.
+  const analysis = captureLog(() => core.analyzeEventAction(fresh, [saved])).value;
+  assert.equal(analysis.action, 'merge');
+  assert.equal(analysis.reason, 'Key match found');
+  assert.equal(analysis.existingEvent, saved);
+  assert.equal(analysis.refusedFolds, undefined);
+
+  // A festival that truly spans days in ITS OWN zone is not such a span:
+  // a one-night party inside it still states another night than the
+  // festival's first (run 20261230: the "BEEFMINCE" umbrella, Sep 11–14 in
+  // Sitges, stayed apart from the saved "BEEFMINCE Sitges - Sports Zone").
+  const festival = { title: 'BEEFMINCE', startDate: new Date('2026-09-10T22:00:00.000Z'), endDate: new Date('2026-09-14T21:59:59.000Z'), city: 'sitges', timezone: 'Europe/Madrid' };
+  const night = { identifier: 'cal:SZ', title: 'BEEFMINCE Sitges - Sports Zone', startDate: new Date('2026-09-12T20:00:00.000Z'), endDate: new Date('2026-09-13T01:00:00.000Z'), notes: 'timezone: Europe/Madrid', location: '', url: '' };
+  assert.equal(core.getDisplacedDaySpan(festival), null);
+  assert.equal(core.haveContradictingStatedDays(festival, night), true);
+});
+
+test('day span on another clock: the source\'s own stated clock replaces both ends of the saved span without arbitration; an AI read and a clock outside the span do not', () => {
+  const core = new SharedCore({ la: { timezone: 'America/Los_Angeles', patterns: ['la'] } }, { eventSchema: EventSchema });
+  const { saved, fresh } = buildDaySpanContestPair();
+  const calendarObject = { ...saved, timezone: 'America/Los_Angeles' };
+  assert.equal(core.sourceStatedClockStands('startDate', fresh, calendarObject, fresh),
+    'the source\'s own data (mec) states this start; the saved record is whole days on another clock (2027-01-09 to 2027-01-10) and states no time');
+  assert.equal(core.sourceStatedClockStands('endDate', fresh, calendarObject, fresh),
+    'the source\'s own data (mec) states this end; the saved record is whole days on another clock (2027-01-09 to 2027-01-10) and states no time');
+  assert.equal(core.sourceStatedClockStands('startDate', { ...fresh, _extractionSource: 'ai' }, calendarObject, fresh), null, 'an AI read goes to the rules and the arbiter as before');
+  const outside = { ...fresh, startDate: new Date('2027-01-17T04:00:00.000Z'), endDate: new Date('2027-01-17T10:00:00.000Z') };
+  assert.equal(core.sourceStatedClockStands('startDate', outside, calendarObject, outside), null);
+});
