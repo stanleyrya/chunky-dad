@@ -2923,6 +2923,19 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
         return '';
     }
 
+    // The map's own word for what a place is, from the tag pair both
+    // geocoders return (Nominatim class/type, Photon osm_key/osm_value):
+    // amenity=restaurant → "restaurant", leisure=bowling_alley → "bowling
+    // alley", building=yes → "building". '' when the answer carries none.
+    // Reported as the map states it — no list of kinds lives here.
+    describeMapPlaceKind(tagKey, tagValue) {
+        const clean = value => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+        const key = clean(tagKey);
+        const value = clean(tagValue);
+        const word = value && value !== 'yes' && value !== 'unclassified' ? value : key;
+        return /^[a-z][a-z_:-]*$/.test(word) ? word.replace(/[_:]+/g, ' ') : '';
+    }
+
     // POI names from an Apple reverse placemark the cross-check already
     // fetched: `name` plus any `areasOfInterest` entries. Apple sets `name`
     // to the street address line when it knows no POI at the point — leading-
@@ -2966,7 +2979,12 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
     // normalization spirit as shared-core's findCuratedBarByName, kept
     // token-shaped so the generic-suffix rule can demand full-token alignment.
     tokenizePoiBarName(name) {
-        const tokens = String(name || '')
+        // Accents folded first: the letter class below is plain a-z, so
+        // "Club Café" lost its last letter ("club caf") and read as another
+        // name than the page's "Club Cafe" — a "differs from bar" warning on
+        // nine Boston cards (run 20261231) for one accent.
+        const tokens = this.foldDiacritics(String(name || ''))
+            .replace(/ß/g, 'ss')
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, ' ')
             .split(/\s+/)
@@ -3668,6 +3686,9 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
             // POI names harvested from the responses that produced/verified the
             // accepted pin (geo-POI bar corroboration; empty when unpinned).
             let resolvedPoiNames = [];
+            // What the map files the picked place as (describeMapPlaceKind),
+            // beside the forward POI name it belongs to. Display only.
+            let resolvedPoiKind = null;
             // Whether the Nominatim venue+city rescue rung produced ANY usable
             // (non-coarse, gate-passing) candidate. When it did not — the
             // venue simply isn't on OSM under that name — the Photon rescue
@@ -3831,6 +3852,10 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
                                         : (pickedCandidate.grade === 'exact' ? this.extractNominatimPoiName(pickedResult) : ''),
                                     confirmed
                                 );
+                                resolvedPoiKind = pickedResult ? {
+                                    name: adoption ? venuePoiPick.poiName : this.extractNominatimPoiName(pickedResult),
+                                    kind: this.describeMapPlaceKind(pickedResult.class || pickedResult.category, pickedResult.type)
+                                } : null;
                                 if (adoption && adoption.address) {
                                     event.address = adoption.address;
                                     event.addressSource = 'geo-poi';
@@ -4030,6 +4055,10 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
                                             : (grade === 'exact' ? this.extractNominatimPoiName({ name: props.name }) : ''),
                                         confirmed
                                     );
+                                    resolvedPoiKind = {
+                                        name: adoption ? adoption.poiName : this.extractNominatimPoiName({ name: props.name }),
+                                        kind: this.describeMapPlaceKind(props.osm_key, props.osm_value)
+                                    };
                                     if (adoption && adoption.address) {
                                         event.address = adoption.address;
                                         event.addressSource = 'geo-poi';
@@ -4111,6 +4140,15 @@ class OpenStreetMapNormalizer extends BaseNormalizer {
                         : undefined;
                     event._geoPoiName = matchedPoiName || resolvedPoiNames[0];
                     if (poiBar) event._geoPoiBarMatch = Boolean(matchedPoiName);
+                    // WHAT KIND OF PLACE THE MAP SAYS IT IS, kept beside the
+                    // name it belongs to (never beside a name the reverse
+                    // lookup supplied). A new-bar card shows it: a
+                    // restaurant, a fountain and a community hall were all
+                    // offered as bars with nothing on the card saying so.
+                    if (resolvedPoiKind && resolvedPoiKind.kind && resolvedPoiKind.name === event._geoPoiName) {
+                        event._geoPoiKind = resolvedPoiKind.kind;
+                        console.log(`🏷️ MAP PLACE KIND: "${title}" — the map files "${event._geoPoiName}" as ${resolvedPoiKind.kind}`);
+                    }
                 }
                 // Geo-POI bar corroboration: the map names harvested from the
                 // accepted pin's own responses vouch for (or question) the bar.

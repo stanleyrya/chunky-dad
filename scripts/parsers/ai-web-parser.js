@@ -164,6 +164,27 @@ const START_MARKER_END_FIELDS = new Set(['enddate', 'endtime']);
 // rather than a verbatim copy.
 const RRULE_SCHEDULE_REASON = 'rrule-schedule-evidence';
 
+// HTML's named character references beyond the handful decodeBasicEntities
+// spells out: punctuation, symbols and the Latin-1 letters, from the HTML
+// standard's table. Never &amp;, &lt; or &gt; — those stay with the callers
+// that decide when markup characters may appear.
+const HTML_NAMED_ENTITIES = {
+    middot: '·', bull: '•', copy: '©', reg: '®', trade: '™', deg: '°', sect: '§', para: '¶',
+    laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›', sbquo: '‚', bdquo: '„', prime: '′', Prime: '″',
+    times: '×', divide: '÷', plusmn: '±', frac12: '½', frac14: '¼', frac34: '¾', sup2: '²', sup3: '³',
+    euro: '€', pound: '£', cent: '¢', yen: '¥', curren: '¤', iexcl: '¡', iquest: '¿', dagger: '†', Dagger: '‡',
+    larr: '←', rarr: '→', uarr: '↑', darr: '↓', hearts: '♥', star: '☆', starf: '★', check: '✓',
+    ensp: ' ', emsp: ' ', thinsp: ' ', shy: '', zwj: '', zwnj: '',
+    Agrave: 'À', Aacute: 'Á', Acirc: 'Â', Atilde: 'Ã', Auml: 'Ä', Aring: 'Å', AElig: 'Æ', Ccedil: 'Ç',
+    Egrave: 'È', Eacute: 'É', Ecirc: 'Ê', Euml: 'Ë', Igrave: 'Ì', Iacute: 'Í', Icirc: 'Î', Iuml: 'Ï',
+    Ntilde: 'Ñ', Ograve: 'Ò', Oacute: 'Ó', Ocirc: 'Ô', Otilde: 'Õ', Ouml: 'Ö', Oslash: 'Ø',
+    Ugrave: 'Ù', Uacute: 'Ú', Ucirc: 'Û', Uuml: 'Ü', Yacute: 'Ý', szlig: 'ß',
+    agrave: 'à', aacute: 'á', acirc: 'â', atilde: 'ã', auml: 'ä', aring: 'å', aelig: 'æ', ccedil: 'ç',
+    egrave: 'è', eacute: 'é', ecirc: 'ê', euml: 'ë', igrave: 'ì', iacute: 'í', icirc: 'î', iuml: 'ï',
+    ntilde: 'ñ', ograve: 'ò', oacute: 'ó', ocirc: 'ô', otilde: 'õ', ouml: 'ö', oslash: 'ø',
+    ugrave: 'ù', uacute: 'ú', ucirc: 'û', uuml: 'ü', yacute: 'ý', yuml: 'ÿ', oelig: 'œ', OElig: 'Œ'
+};
+
 // Weekday named in schedule evidence, per BYDAY code — abbreviations and
 // plurals included ("FRI", "Fridays"), linguistic-generic (no per-site
 // vocabulary).
@@ -2659,6 +2680,8 @@ class AiWebParser {
                         text: this.trimToMaxLength(segment.lines.join(' \u2022 '), 600)
                     };
                     this.applyCardStatedDateOverFlyerDate(event, segment.lines, pageDateContext);
+                    this.applyCardDateLineClockOverPoster(event, segment.lines);
+                    this.stampCardDateLineClock(event, segment.lines);
                     // A card whose own lines state no date was dated by
                     // something else in its window — a poster. See
                     // dropMentionsOfSiblingEvents.
@@ -17103,8 +17126,24 @@ class AiWebParser {
         // The JSON-LD address carries the locality (e.g. "Portland, OR") — resolve city
         // and timezone from it directly so nothing downstream has to guess. Address only:
         // bar names produce false city matches ("Brooklyn Bowl" in Vegas).
+        // THE LOCALITY FIELD IS WHERE THE PAGE WRITES ITS TOWN. A
+        // PostalAddress with streetAddress "New York New York, 94-98 Bloom
+        // Street" and addressLocality "Manchester" (outsavvy.com, deck audit
+        // 2026-12-31: the venue is named after another city) names two
+        // configured cities in the joined string, and the first one in the
+        // config won — nyc, with New York's clock. The field the page fills
+        // for the town is asked first; the whole string only answers when
+        // that field is absent or names no configured city.
         if (address && cityConfig) {
-            const cityKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const postal = place && place.address && typeof place.address === 'object'
+                ? (Array.isArray(place.address) ? place.address[0] : place.address) : null;
+            const locality = postal && typeof postal.addressLocality === 'string' ? clean(postal.addressLocality) : '';
+            const localityKey = locality ? this.findCityKeyInText(locality, cityConfig, { placeName: true }) : '';
+            const wholeKey = this.findCityKeyInText(address, cityConfig, { placeName: true });
+            const cityKey = localityKey || wholeKey;
+            if (localityKey && wholeKey && localityKey !== wholeKey) {
+                console.log(`🧭 LOCALITY: "${title}" — JSON-LD address "${address}" spells ${wholeKey} in its street or venue name, and its addressLocality "${locality}" names ${localityKey} — the locality field decides`);
+            }
             if (cityKey) {
                 event.city = cityKey;
                 const timezone = this.getTimezoneForCity(cityKey, cityConfig);
@@ -17148,6 +17187,13 @@ class AiWebParser {
                     console.log(`🤖 AI Web: JSON-LD endDate offset ${endReanchor.claimedOffsetText} disagrees with ${event.timezone} (${endReanchor.zoneOffsetText} on that date) — kept wall clock ${endReanchor.wallClockText}: ${event.endDate.toISOString()} → ${endReanchor.date.toISOString()}`);
                     event.endDate = endReanchor.date;
                 }
+            }
+            // The start is now this zone's reading of the page's wall
+            // clock, not the instant the page stated: marked, so a later
+            // change of city reads the same clock in the right zone
+            // (SharedCore.rereadWallClockInZone).
+            if (startReanchor) {
+                event._wallClockZone = { zone: event.timezone, start: event.startDate.getTime(), end: event.endDate ? event.endDate.getTime() : null };
             }
         }
         // Dates without an explicit offset are wall-clock times anchored as UTC;
@@ -19439,19 +19485,50 @@ class AiWebParser {
             return 0;
         }
         const counts = new Map();
+        // One title however it is punctuated: "b/w 7th & 8th Avenues" and
+        // "b/w 7th and 8th Avenues" are one party's two rows.
+        const titleKeyOf = (event) => this.normalizeDescriptionChunkKey(event && event.title)
+            .replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : [];
-            const titleKey = this.normalizeDescriptionChunkKey(event && event.title);
+            const titleKey = titleKeyOf(event);
             for (const chunk of new Set(chunks.map(chunk => this.normalizeDescriptionChunkKey(chunk)))) {
                 if (!counts.has(chunk)) counts.set(chunk, new Set());
                 counts.get(chunk).add(titleKey);
             }
         }
+        // …and an EDITION of a party is that party: a row whose title
+        // carries the party's name beside a guest's ("Bear Party + Bear
+        // Milk") repeats the party's own paragraph under a second title,
+        // and the rule above then took the paragraph away from every row
+        // of the party (deck audit 2026-12-31: the Friday and Sunday rows
+        // lost theirs and borrowed the Wednesday row's). Told from
+        // furniture by the feed itself: every title that carries the
+        // chunk shares a word that no other title of the feed has, and
+        // the feed does have other titles. A plugin's block sits under
+        // unrelated titles, or under all of them.
+        const wordsOf = (titleKey) => new Set(String(titleKey || '').split(/[^\p{L}\p{N}]+/u)
+            .filter(word => word.length >= 3 && /\p{L}/u.test(word) && !['the', 'and', 'for', 'with'].includes(word)));
+        const allTitles = new Set(events.map(titleKeyOf).filter(Boolean));
+        const familyWordCache = new Map();
+        const familyWord = (chunkKey, titles) => {
+            if (familyWordCache.has(chunkKey)) return familyWordCache.get(chunkKey);
+            let word = '';
+            const others = [...allTitles].filter(title => !titles.has(title));
+            if (titles.size >= 2 && others.length > 0) {
+                const otherWords = new Set(others.flatMap(title => [...wordsOf(title)]));
+                const [first, ...rest] = [...titles].map(wordsOf);
+                word = [...first].find(candidate => !otherWords.has(candidate) && rest.every(set => set.has(candidate))) || '';
+            }
+            familyWordCache.set(chunkKey, word);
+            if (word) console.log(`🧽👪 OWN PARAGRAPH: a description block repeats under ${titles.size} titles of the feed that all carry "${word}", a word no other title has (${[...titles].slice(0, 3).map(title => `"${title}"`).join(', ')}) — one party and its editions, not the feed's furniture; kept`);
+            return word;
+        };
         let strippedRows = 0;
         for (const event of events) {
             const chunks = event && Array.isArray(event._descriptionChunks) ? event._descriptionChunks : null;
             if (!chunks) continue;
-            const kept = chunks.filter(chunk => { const titles = counts.get(this.normalizeDescriptionChunkKey(chunk)); return !titles || titles.size < 2; });
+            const kept = chunks.filter(chunk => { const key = this.normalizeDescriptionChunkKey(chunk); const titles = counts.get(key); return !titles || titles.size < 2 || Boolean(familyWord(key, titles)); });
             delete event._descriptionChunks;
             if (kept.length === chunks.length) continue;
             const rebuilt = kept.join(' ').trim();
@@ -26100,6 +26177,32 @@ class AiWebParser {
         return this.getPageCollectionNames(htmlData).some(name => normalize(name) === normalizedTitle);
     }
 
+    // True when the page's own <title> or og:title, in one of its
+    // separator-delimited segments, is exactly the given event title
+    // followed by "ticket(s)" ("First Friday Tickets – Atlanta Eagle").
+    pageTitlesItselfTicketsFor(title, htmlData) {
+        const normalize = (value) => String(value || '')
+            .toLowerCase()
+            .replace(/&[a-z0-9#]+;/gi, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const normalizedTitle = normalize(title);
+        if (!normalizedTitle) return false;
+        const pageTitles = [
+            this.getPageOgTitle(htmlData),
+            this.extractTitlePart(htmlData && typeof htmlData.html === 'string' ? htmlData.html : '')
+        ];
+        for (const pageTitle of pageTitles) {
+            if (!pageTitle) continue;
+            for (const segment of String(pageTitle).split(/\s[|–—-]\s|&#8211;|&ndash;|&mdash;|\|/)) {
+                const normalizedSegment = normalize(segment);
+                if (normalizedSegment === `${normalizedTitle} tickets` || normalizedSegment === `${normalizedTitle} ticket`) return true;
+            }
+        }
+        return false;
+    }
+
     titleEchoesPageTitleSegment(title, htmlData) {
         const normalize = (value) => String(value || '')
             .toLowerCase()
@@ -30400,11 +30503,50 @@ TEXT:
         // shipping the event with no recurrence at all.
         this.recoverScheduleMismatchedRrules(validated, report, aiEvent);
 
+        // === STEP 3.7: An end on the start's own day claims no new day ===
+        this.keepSameDayEndDate(validated, report, aiEvent);
+
         // === STEP 4: Return Result ===
         if (report.dropped.length > 0) {
             console.warn(`🤖 AI Web: Dropped ${report.dropped.length} field(s) lacking source evidence: ${report.dropped.map(entry => entry.key).join(', ')}`);
         }
         return { event: validated, report };
+    }
+
+    // AN END DATE THAT IS THE START'S OWN DAY CLAIMS NO NEW DAY. A row
+    // reading "March 5 / 6:30 pm - 9:00 pm" was answered endDate
+    // "2026-03-05" with the quote "6:30 pm - 9:00 pm" (norwaybears.com, deck
+    // audit 2026-12-31). The dateless-quote gate dropped it — rightly for a
+    // date the quote would have to prove, but this one only repeats the
+    // start, which was kept on its own quote. The drop left the field open,
+    // the retry pass was asked for an end date again, and answered the NEXT
+    // row's day ("March 6", cited from the helper data): the card ran 26.5
+    // hours. Dropped only for a dateless quote, and equal to the start date
+    // that passed: the value is put back, so nothing re-asks it. Any other
+    // drop reason, another day, or a start that did not pass: stays dropped.
+    keepSameDayEndDate(validated, report, aiEvent) {
+        try {
+            if (!validated || !report || !Array.isArray(report.dropped) || !aiEvent) return;
+            const dayOf = (value) => {
+                const match = typeof value === 'string' ? value.trim().match(/^(\d{4}-\d{2}-\d{2})(?:$|[T ])/) : null;
+                return match ? match[1] : '';
+            };
+            const startKey = Object.keys(validated).find(key => this.normalizePromptFieldName(key) === 'startdate');
+            const startDay = startKey ? dayOf(validated[startKey]) : '';
+            if (!startDay) return;
+            for (let index = report.dropped.length - 1; index >= 0; index--) {
+                const entry = report.dropped[index];
+                if (!entry || entry.field !== 'enddate' || entry.reason !== 'dateless-cited-evidence') continue;
+                const value = aiEvent[entry.key];
+                if (dayOf(value) !== startDay || Object.prototype.hasOwnProperty.call(validated, entry.key)) continue;
+                validated[entry.key] = value;
+                report.dropped.splice(index, 1);
+                if (Array.isArray(report.kept)) report.kept.push({ field: entry.field, key: entry.key, mode: entry.mode, reason: 'same-day-end' });
+                console.log(`📅 SAME-DAY END: kept enddate "${value}" — it is the start's own day (${startDay}), which passed on its own quote; an end on that day states no new date and is not asked again`);
+            }
+        } catch (_) {
+            // Never breaks validation: the drop stands.
+        }
     }
 
     // Apply the end-marker reassignment candidates collected by
@@ -31460,6 +31602,114 @@ TEXT:
         }
         event.startDate = keep(event.startDate, newStartMs);
         console.log(`🕒 AI Web: Card clock wins over artwork for "${event.title || 'Unknown'}" — the card's date line "${card.line}" states ${show(card.startMinutes)}, the record read ${recordClock[0]} off another edition's artwork`);
+        return true;
+    }
+
+    // THE CARD'S OWN DATE LINE STATES THE CLOCK; ITS POSTER DOES NOT.
+    // A listing card prints "January 2, 2027 9:00 pm – January 3, 2027
+    // 3:00 am" over a poster that reads "$8 COVER AT 8PM / $10 COVER AT
+    // 10PM"; the model quoted the poster's price line as the start and the
+    // card shipped at 8 (run 20261231; the event's own page says 9:00 pm
+    // too, and the arbiter then preferred "the earlier time"). Other cards
+    // of the same shape: "DOORS OPEN AT 1 PM" (the bar's) under a card
+    // that says 4:00 pm – 8:00 pm; a poster's "2PM - 3AM" under "10:00 PM".
+    // The card's own date line is the page's statement about this event,
+    // so its clock ships — same doctrine as applyCardStatedDateOverFlyerDate.
+    // Fails closed: the card must state its clock on the line that states
+    // its date (readCardDateLineClock), that line must name the record's
+    // own local day, and the record's clock must be one the card's own
+    // lines never print (a card that says "Jan 2 • 9 PM" and "show at 10
+    // PM" has stated both; the model's choice between them stands); a
+    // date line whose range runs longer than twelve hours is a typo and
+    // decides nothing.
+    // The end is the card's range end when the line states one; else it
+    // is kept when it still follows the start, and dropped when it does
+    // not (no end stated = no end).
+    applyCardDateLineClockOverPoster(event, segmentLines) {
+        if (!event || !event.startDate || !this.core || typeof this.core.toEpochMillis !== 'function') return false;
+        const card = this.readCardDateLineClock(segmentLines);
+        if (!card) return false;
+        const timezone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        if (!timezone && !event._timezoneUnresolved) return false;
+        const recordClock = /^(\d{2}):(\d{2})$/.exec(this.readStatedClockTime(event, timezone) || '');
+        if (!recordClock) return false;
+        const recordMinutes = (Number(recordClock[1]) * 60) + Number(recordClock[2]);
+        if (recordMinutes === card.startMinutes) return false;
+        // A range of more than twelve hours on the date line is a slip of
+        // the site's own ("12AM–7PM" for a pool party that starts at noon,
+        // "8:00 pm – 11:59 am"): such a line decides nothing.
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes
+            && (((card.endMinutes - card.startMinutes) + 1440) % 1440) > 720) return false;
+        const local = this.getFlyerLocalDateCandidates(event);
+        if (!local || !local[0]) return false;
+        if (!this.collectCardStatedDates([card.line]).some(date => date.month === local[0].month && date.day === local[0].day)) return false;
+        // Every clock the card's own lines print, 12-hour or 24-hour.
+        const printed = new Set();
+        const twelve = /(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b|\b(noon|midnight)\b/gi;
+        const twentyFour = /\b([01]?\d|2[0-3])[:h.]([0-5]\d)\b(?!\s*[ap]\.?m\b)/gi;
+        for (const rawLine of (Array.isArray(segmentLines) ? segmentLines : [])) {
+            const line = this.foldDiacritics(this.normalizeWhitespace(String(rawLine || '')));
+            let match;
+            twelve.lastIndex = 0;
+            while ((match = twelve.exec(line)) !== null) {
+                if (match[4]) { printed.add(/noon/i.test(match[4]) ? 720 : 0); continue; }
+                const hour = Number(match[1]);
+                const minute = Number(match[2] || 0);
+                if (hour >= 1 && hour <= 12 && minute <= 59) printed.add((((hour % 12) + (/p/i.test(match[3]) ? 12 : 0)) * 60) + minute);
+            }
+            twentyFour.lastIndex = 0;
+            while ((match = twentyFour.exec(line)) !== null) printed.add((Number(match[1]) * 60) + Number(match[2]));
+        }
+        if (printed.has(recordMinutes)) return false;
+        const startMs = this.core.toEpochMillis(event.startDate);
+        if (startMs === null) return false;
+        const keep = (value, millis) => this.core.isDateLike(value) ? new Date(millis) : new Date(millis).toISOString();
+        const newStartMs = startMs + ((card.startMinutes - recordMinutes) * 60000);
+        const endMs = event.endDate ? this.core.toEpochMillis(event.endDate) : null;
+        let endNote = '';
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes) {
+            const lengthMinutes = ((card.endMinutes - card.startMinutes) + 1440) % 1440;
+            event.endDate = keep(event.endDate || event.startDate, newStartMs + (lengthMinutes * 60000));
+        } else if (endMs !== null && endMs <= newStartMs) {
+            delete event.endDate;
+            endNote = '; the end it read no longer follows the start and is dropped';
+        }
+        event.startDate = keep(event.startDate, newStartMs);
+        const pad = (value) => String(value).padStart(2, '0');
+        const show = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+        console.log(`🕒 CARD CLOCK: "${event.title || 'Unknown'}" — the card's own date line "${card.line}" states ${show(card.startMinutes)}; the record read ${recordClock[0]}, a clock the card's lines never print (its poster's) — the card's clock ships${endNote}`);
+        return true;
+    }
+
+    // WHERE THE CLOCK WAS STATED. A record read by the model carries no
+    // word on whether its clock is the page's or a guess, so the calendar
+    // merge sent every "page says noon, calendar says 11" to the arbiter,
+    // which kept the saved hour as "more plausible" (run 20261231, a
+    // festival programme: noon and 9 PM on the cards, 11 AM and 8 PM kept;
+    // a "Noon – 6 PM" pool party kept its saved 5 AM end). When the card's
+    // own date line names the record's day and states the very clock the
+    // record carries, that line rides along (underscore field, never
+    // serialized) and the merge reads it (SharedCore.sourceStatedClockStands).
+    // Same fail-closed reading as applyCardDateLineClockOverPoster.
+    stampCardDateLineClock(event, segmentLines) {
+        if (!event || !event.startDate || !this.core || typeof this.core.toEpochMillis !== 'function') return false;
+        delete event._cardDateLineClock;
+        const card = this.readCardDateLineClock(segmentLines);
+        if (!card) return false;
+        if (Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes
+            && (((card.endMinutes - card.startMinutes) + 1440) % 1440) > 720) return false;
+        const timezone = typeof event.timezone === 'string' ? event.timezone.trim() : '';
+        if (!timezone && !event._timezoneUnresolved) return false;
+        const recordClock = /^(\d{2}):(\d{2})$/.exec(this.readStatedClockTime(event, timezone) || '');
+        if (!recordClock || ((Number(recordClock[1]) * 60) + Number(recordClock[2])) !== card.startMinutes) return false;
+        const local = this.getFlyerLocalDateCandidates(event);
+        if (!local || !local[0]) return false;
+        if (!this.collectCardStatedDates([card.line]).some(date => date.month === local[0].month && date.day === local[0].day)) return false;
+        event._cardDateLineClock = {
+            startMinutes: card.startMinutes,
+            endMinutes: Number.isFinite(card.endMinutes) && card.endMinutes !== card.startMinutes ? card.endMinutes : null,
+            line: card.line
+        };
         return true;
     }
 
@@ -32565,8 +32815,19 @@ TEXT:
         // recurring-withhold machinery (never a calendar write; ICS export
         // only). Multiple distinct patterns with no clear association →
         // fail closed, event dies on the required-startDate guard as today.
+        // A TICKET PAGE STATES NO SCHEDULE. A page whose own title is the
+        // event's name followed by "Tickets" sells admission to one dated
+        // night; a rule the model read off it rests on the product's name
+        // ("First Friday Tickets" → every first Friday), and the series card
+        // built from it wears that month's flyer, price and blurb (deck
+        // audit 2026-12-31). The dated night stays; the rule is dropped.
+        const ticketPageRuleDropped = Boolean(recurrenceRule && title && this.pageTitlesItselfTicketsFor(title, htmlData));
+        if (ticketPageRuleDropped) {
+            console.log(`🎟️ TICKET PAGE: dropped rule ${recurrenceRule} for "${title}" — the page titles itself "${title} Tickets": a ticket page sells one dated night, it states no schedule`);
+            recurrenceRule = '';
+        }
         let dayPhraseSynthesis = null;
-        if (!startDate && title && !recurrenceRule) {
+        if (!startDate && title && !recurrenceRule && !ticketPageRuleDropped) {
             const dayPhraseSource = htmlData && typeof htmlData.segmentText === 'string' && htmlData.segmentText.trim()
                 ? htmlData.segmentText
                 : (htmlData && typeof htmlData.html === 'string' ? htmlData.html : '');
@@ -34691,9 +34952,13 @@ TEXT:
             }
             if (!chosen) continue;
             const day = event.startDate;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(
                 day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), chosen.clock.hour, chosen.clock.minute));
-            if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
+            if (dayEdgeEnd) {
+                event.endDate = null;
+                console.log(`🕒 DAY EDGE: "${event.title}" — its 23:59 end was the edge of the all-day row, not a stated end; with a clock read from ${chosen.source.label}, no end kept`);
+            } else if (event.endDate instanceof Date && event.endDate.getTime() <= event.startDate.getTime()) {
                 event.endDate = new Date(event.startDate);
             }
             if (chosen.source.kind === 'title') event._startTimeFromTitle = true;
@@ -34702,6 +34967,24 @@ TEXT:
             console.log(`🕒 ${chosen.source.kind === 'title' ? 'TITLE' : 'CAPTION'} CLOCK: "${event.title}" listed with no time — ${chosen.source.label} states ${chosen.clock.raw}; start set to ${String(chosen.clock.hour).padStart(2, '0')}:${String(chosen.clock.minute).padStart(2, '0')} wall clock`);
         }
         return adopted;
+    }
+
+    // THE EDGE OF AN ALL-DAY ROW IS NOT AN END. A feed row flagged all-day
+    // is shaped midnight → 23:59:59 of its day. When the party's own
+    // poster, title or caption then gives the night its clock ("9PM -
+    // CLOSE": The Bear Calendar's CUM 2 DADDY, deck audit 2026-12-31) the
+    // start moves to 21:00 and the row's 23:59:59 stayed behind as the end
+    // — a 2 h 59 min party that nobody stated. On the start's own day that
+    // end is the day's edge: with a clock adopted and no end read, there
+    // is no end (the one end contract). A later day's edge is a span of
+    // days and is kept.
+    isAllDayEdgeEnd(endDate, dayStart) {
+        if (!(endDate instanceof Date) || Number.isNaN(endDate.getTime())) return false;
+        if (!(dayStart instanceof Date) || Number.isNaN(dayStart.getTime())) return false;
+        return endDate.getUTCHours() === 23 && endDate.getUTCMinutes() === 59
+            && endDate.getUTCFullYear() === dayStart.getUTCFullYear()
+            && endDate.getUTCMonth() === dayStart.getUTCMonth()
+            && endDate.getUTCDate() === dayStart.getUTCDate();
     }
 
     adoptFlyerClockForPlaceholderTimes(events) {
@@ -34724,15 +35007,18 @@ TEXT:
             const anyDatePattern = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?!\d)|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i;
             const namesThisDate = datePattern.test(text);
             if (!namesThisDate && anyDatePattern.test(text)) continue;
+            const dayEdgeEnd = this.isAllDayEdgeEnd(event.endDate, day);
             event.startDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.start.hour, clock.start.minute));
             if (clock.end) {
                 let endDate = new Date(Date.UTC(day.getUTCFullYear(), month, date, clock.end.hour, clock.end.minute));
                 if (endDate.getTime() <= event.startDate.getTime()) endDate = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
                 event.endDate = endDate;
+            } else if (dayEdgeEnd) {
+                event.endDate = null;
             }
             event._startTimeFromFlyer = true;
             adopted++;
-            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock`);
+            console.log(`🕒 FLYER CLOCK: "${event.title}" listed with no time — its poster says ${clock.text}${namesThisDate ? ' for this date' : ''}; start set to ${String(clock.start.hour).padStart(2, '0')}:${String(clock.start.minute).padStart(2, '0')} wall clock${!clock.end && dayEdgeEnd ? '; its 23:59 end was the edge of the all-day row, not a stated end — no end kept' : ''}`);
         }
         return adopted;
     }
@@ -36059,7 +36345,39 @@ TEXT:
     // A picture hosted by Instagram or Facebook is never downloaded for this:
     // those hosts are off limits, and a missing poster only means the check
     // reads the page text as it always did.
+    //
+    // THE WHOLE PICTURE SPEAKS FOR ITS CUT. An image address with a query
+    // is a rendition of the picture its bare address names — resized, or
+    // cut to a rectangle. When the bare picture itself has been read (this
+    // run's verdict store or the disk cache; never a new download), its
+    // reading is the poster's text and the rendition's is not asked: a
+    // landscape cut of a portrait poster (…jpg?rect=0,510,2550,1530) was
+    // read as "ANTIGUA BEAR WEEK" where both whole readings said
+    // "ANTHOLOGY: Doja Cat", and those invented words made a drag tribute
+    // night a bear event (deck audit 2026-12-31).
     async getFlyerEvidenceForImage(imageUrl, httpAdapter = null) {
+        const whole = await this.getWholePictureFlyerEvidence(imageUrl);
+        if (whole) return whole;
+        return this.getFlyerEvidenceForOneAddress(imageUrl, httpAdapter);
+    }
+
+    async getWholePictureFlyerEvidence(imageUrl) {
+        const url = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+        const queryIndex = url.indexOf('?');
+        if (!/^https?:\/\//i.test(url) || queryIndex < 0) return null;
+        const bare = url.slice(0, queryIndex);
+        if (!/\.(?:jpe?g|png|webp|gif|avif)$/i.test(bare)) return null;
+        const evidence = await this.getFlyerEvidenceForOneAddress(bare, null);
+        if (!evidence) return null;
+        if (!this._wholePictureLogged) this._wholePictureLogged = new Set();
+        if (!this._wholePictureLogged.has(url)) {
+            this._wholePictureLogged.add(url);
+            console.log(`🖼️🧩 WHOLE PICTURE: flyer text for ${url} is read from ${bare} — the address is a cut or a resize of that picture, and the picture itself has been read`);
+        }
+        return evidence;
+    }
+
+    async getFlyerEvidenceForOneAddress(imageUrl, httpAdapter = null) {
         const verdict = this.getOcrImageVerdict(imageUrl);
         if (verdict && typeof verdict.text === 'string' && verdict.text.trim()) {
             return { text: verdict.text, classification: String(verdict.classification || '') };
@@ -36821,7 +37139,18 @@ TEXT:
         if (/(?:^|[^a-z])(?:tba|tbc|tbd)(?:[^a-z]|$)/i.test(text)) return true;
         if (/\bto\s+be\s+(?:announced|confirmed|advised)\b/i.test(text)) return true;
         if (/^(?:venue|location|address|secret\s+(?:venue|location))$/i.test(text)) return true;
+        if (this.isSeveralPlacesVenueName(text)) return true;
         return false;
+    }
+
+    // "Multiple venues throughout Berlin", "Various locations": a count of
+    // places, not a place. A festival row on an aggregator carried the first
+    // as its venue (deck audit 2026-12-31) and the card's map link searched
+    // for it. The value opens with the quantifier and its plural noun — a
+    // bar that merely has such a word in its name ("Several Sins") is not
+    // this shape.
+    isSeveralPlacesVenueName(name) {
+        return /^(?:multiple|various|several|many|different)\s+(?:venues|locations|places|bars|clubs|sites)\b/i.test(String(name || '').trim());
     }
 
     // Coordinate candidates from the Google Maps links a ticketing page embeds
@@ -37320,8 +37649,26 @@ TEXT:
             return 0;
         }
         const timezone = typeof this.core.getCityTimezone === 'function' ? this.core.getCityTimezone(city) : '';
+        // …AND ONLY FOR THE DAYS THE SENTENCE SPEAKS OF. "Every Sunday at
+        // Lumberyard from 2p-7p" places the Sunday cards; it says nothing
+        // about a Friday welcome party or a Saturday "Beachside Beer Bust"
+        // on the same page (deck audit 2026-12-31: both were filed at the
+        // bar, 2 of the page's 55 cards). When every piece of the page's
+        // text that names the bar also states a weekly day ("every
+        // Sunday", "Sundays"), a card on another weekday is left without
+        // a venue — flagged here, never dropped. A sentence that names the
+        // bar and no day places every card, as before.
+        const statedWeekdays = this.getPageProseVenueWeekdays(html, city, bar);
+        const outOfCadence = [];
         let placed = 0;
         for (const event of unplaced) {
+            if (statedWeekdays) {
+                const weekday = this.getPageProseCardWeekday(event, timezone);
+                if (weekday !== null && !statedWeekdays.has(weekday)) {
+                    outOfCadence.push(event);
+                    continue;
+                }
+            }
             event.bar = bar.name;
             event.barSource = 'page-prose';
             event._barFromPageProse = true;
@@ -37337,7 +37684,53 @@ TEXT:
             placed++;
         }
         console.log(`🏠 PAGE VENUE: ${pageUrl} names one curated bar in its own words — "${bar.name}" (${city}); ${placed} card(s) stating no venue placed there`);
+        if (outOfCadence.length > 0) {
+            const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            console.log(`🏠📅 PAGE VENUE DAY: ${pageUrl} names "${bar.name}" for ${[...statedWeekdays].sort().map(day => `every ${dayNames[day]}`).join(' and ')} only — ${outOfCadence.length} card(s) on another weekday keep no venue: ${outOfCadence.slice(0, 6).map(event => `"${event.title || 'event'}"`).join(', ')}`);
+        }
         return placed;
+    }
+
+    // The weekdays (0 = Sunday) the page's prose ties the bar to, or null
+    // when any piece of text naming the bar states no weekly day — then the
+    // sentence is about the page, not about one cadence. A piece is the
+    // text between two tags of the page's own content.
+    getPageProseVenueWeekdays(html, city, bar) {
+        if (!this.core || typeof this.core.findCuratedBarsNamedInText !== 'function') return null;
+        const body = this.splitPageChrome(String(html || '')).body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+        const pieces = body.split(/<[^>]+>/).map(piece => this.normalizeWhitespace(this.decodeBasicEntities(piece))).filter(Boolean);
+        const words = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+        const cadence = new RegExp(`\\bevery\\s+(${words.join('|')})s?\\b|\\b(${words.join('|')})s\\b`, 'gi');
+        const days = new Set();
+        let naming = 0;
+        for (const piece of pieces) {
+            if (!this.core.findCuratedBarsNamedInText(piece).some(hit => hit.city === city && hit.bar.name === bar.name)) continue;
+            naming++;
+            const found = [...piece.matchAll(cadence)].map(match => words.indexOf(String(match[1] || match[2]).toLowerCase()));
+            if (found.length === 0) return null;
+            for (const day of found) days.add(day);
+        }
+        return naming > 0 && days.size > 0 ? days : null;
+    }
+
+    // The weekday of a card's start where the bar is: the wall clock itself
+    // while the zone is still unresolved, the bar's (or the card's own)
+    // zone otherwise. null when there is no readable start.
+    getPageProseCardWeekday(event, barTimezone) {
+        const ms = this.core && this.core.constructor && typeof this.core.constructor.toEpochMillis === 'function'
+            ? this.core.constructor.toEpochMillis(event && event.startDate)
+            : new Date(event && event.startDate).getTime();
+        if (!Number.isFinite(ms)) return null;
+        const date = new Date(ms);
+        if (event._timezoneUnresolved === true) return date.getUTCDay();
+        const zone = (typeof event.timezone === 'string' && event.timezone.trim()) || barTimezone || 'UTC';
+        try {
+            const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'long' }).format(date).toLowerCase();
+            const index = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(name);
+            return index >= 0 ? index : null;
+        } catch (error) {
+            return date.getUTCDay();
+        }
     }
 
     // Stamp each produced event with its page's registrable host (internal
@@ -38678,6 +39071,7 @@ TEXT:
         let reason = '';
         if (this.looksLikeMarkupFragment(bar)) reason = 'markup fragment — not a venue name';
         else if (this.isAddressShapedBarValue(bar)) reason = 'address-shaped';
+        else if (this.isSeveralPlacesVenueName(bar)) reason = 'several places — a count of venues is not a venue';
         else if (this.isPlaceholderVenueName(bar)) reason = 'placeholder — venue not announced';
         else if (this.isDomainShapedBarValue(bar)) reason = 'website domain — not a venue name';
         else reason = this.getCityShapedBarRejection(bar, event, cityConfig);
@@ -39802,6 +40196,12 @@ TEXT:
             .replace(/&ndash;/gi, '–')
             .replace(/&mdash;/gi, '—')
             .replace(/&hellip;/gi, '…')
+            // The rest of HTML's named punctuation, symbols and Latin-1
+            // letters (HTML_NAMED_ENTITIES): "The SoFo Tap &middot;
+            // Andersonville" and "Fridays &bull; 9PM" reached descriptions
+            // as typed (deck audit 2026-12-31). Case matters for letters
+            // (&Eacute; / &eacute;), so the name is looked up as written.
+            .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (entity, name) => (Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, name) ? HTML_NAMED_ENTITIES[name] : entity))
             .replace(/&#(\d{1,7});/g, (entity, dec) => this.decodeNumericEntity(Number(dec), entity))
             .replace(/&#x([0-9a-f]{1,6});/gi, (entity, hex) => this.decodeNumericEntity(parseInt(hex, 16), entity));
     }

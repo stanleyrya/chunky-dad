@@ -8400,7 +8400,7 @@ test('mergeParsedEvents: _coverFromJsonLdOffers follows the winning cover, never
     cover: { pick: 'existing', value: '$15-$30', reason: 'door price range' }
   });
   const droppedStamp = await core.mergeParsedEvents(pricedExisting, stampedIncoming, { httpAdapter: adapter });
-  assert.equal(adapter.calls.length, 1, 'price-vs-price covers still arbitrate');
+  assert.equal(adapter.calls.length, 0, 'a stated price stands over the vendor\'s computed one without arbitration');
   assert.equal(droppedStamp.cover, '$15-$30');
   assert.equal(droppedStamp._coverFromJsonLdOffers, undefined,
     'a stamp for the losing cover must not shadow the winning one');
@@ -23767,6 +23767,26 @@ test('an evening start running into the next afternoon flags as a likely AM/PM t
   assert.match(flag.detail, /AM\/PM/);
 });
 
+// Deck audit 2026-12-31: whereto.party's row { start_date 2026-12-29, end_date
+// 2027-01-02, 21:00–03:00 } — five nights on the ticket page, one 78h card.
+test('w7 time: a span of a day or more from an evening start is flagged as several nights or a span of days, not an AM/PM slip', () => {
+  const core = new SharedCore({}, { eventSchema: EventSchema });
+  const event = {
+    title: 'BEEF. Brotherhood - New Year\'s Celebration Party',
+    startDate: new Date('2026-12-29T14:00:00.000Z'),   // Tue 9PM Bangkok
+    endDate: new Date('2027-01-01T20:00:00.000Z'),     // Sat 3AM Bangkok — 78h
+    timezone: 'Asia/Bangkok'
+  };
+  const flag = core.getEventSanityFlags(event).find(f => f.code === 'improbable-overnight-span');
+  assert.ok(flag);
+  assert.match(flag.detail, /starts 9PM local and runs 78h, to 03:00 4 day\(s\) later — more than one night/);
+  assert.doesNotMatch(flag.detail, /AM\/PM/);
+  // Never "corrected" by twelve hours.
+  const analyzed = { ...event, _sanityFlags: [flag] };
+  assert.equal(core.applyOvernightSpanCorrection(analyzed), false);
+  assert.equal(analyzed.endDate.toISOString(), '2027-01-01T20:00:00.000Z');
+});
+
 test('a genuine 10PM-8AM circuit party never flags improbable-overnight-span', () => {
   const core = new SharedCore({}, { eventSchema: EventSchema });
   const flags = core.getEventSanityFlags({
@@ -29881,6 +29901,157 @@ function bearCalendarCopy(overrides = {}) {
   };
 }
 
+test('parser merge: a description cut off inside a word yields to the whole text, whatever the source priority', async () => {
+  // Deck audit 2026-12-31: the ticket vendor's meta description stops at
+  // "…jockstrap in your co"; the venue's own listing has the paragraph.
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc'] } }, { eventSchema: EventSchema });
+  const full = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your coat pocket. Don’t go home now, filthy. Pull over.';
+  const cut = 'Hungover. Still horny. Broke. Last night was a blur. You’ve got one sock, no cash and somebody’s jockstrap in your co';
+  assert.equal(core.pickUncutDescription(full, cut), 'a');
+  assert.equal(core.pickUncutDescription(`${cut}…`, full), 'b');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still horny. Broke. Last night was a blur.'), '', 'a copy that stops at the end of a word or a sentence is a shorter text, not a cut one');
+  assert.equal(core.pickUncutDescription(full, 'Another party entirely, cut in the mid'), '');
+  assert.equal(core.pickUncutDescription(full, 'Hungover. Still'), '', 'too short to call');
+  assert.equal(core.pickUncutDescription(`GET TICKETS NOW!!! ${full}`, cut), 'a', 'the whole text may open with a label the cut copy never had');
+  assert.equal(core.pickUncutDescription(`${'Intro line. '.repeat(10)}${full}`, cut), '', 'a passage from deep inside another text is not its opening');
+  const priorities = core.getResolvedFieldPriorities({});
+  const base = { startDate: new Date('2027-01-01T21:00:00.000Z'), bar: '3 Dollar Bill', city: 'nyc', timezone: 'America/New_York', _fieldPriorities: priorities };
+  const listing = () => ({ ...base, title: 'URBAN BEAR PRESENTS: TRUCK STOP', description: full, source: 'squarespace', _pageOrigin: 'listing' });
+  const crawl = () => ({ ...base, title: 'TRUCK STOP', description: cut, source: 'ai-web', _pageOrigin: 'crawl' });
+  for (const [a, b] of [[listing(), crawl()], [crawl(), listing()]]) {
+    const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+    let merged;
+    try { merged = await core.mergeParsedEvents(a, b, {}); } finally { console.log = original; }
+    assert.equal(merged.description, full, lines.join('\n'));
+    assert.ok(lines.some(line => line.startsWith('🔒✂️ MERGE DESCRIPTION:') && line.includes('in your co')), lines.join('\n'));
+  }
+});
+
+test('parser merge: a stated cover stands over a ticket vendor\'s computed tier price, in either order, with no arbitration', async () => {
+  const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
+  const base = { startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', source: 'ai-web', _fieldPriorities: { cover: { priority: ['ai-web'], merge: 'ai' } } };
+  const stated = () => ({ ...base, title: 'ONYX Gear Night', cover: '$25' });
+  const computed = () => ({ ...base, title: 'First Friday: Express Entry - January', cover: '$20', _coverFromJsonLdOffers: true });
+  core.arbitrateFieldConflictsWithAi = async () => { throw new Error('the cover must not reach arbitration'); };
+  for (const [a, b] of [[stated(), computed()], [computed(), stated()]]) {
+    const { result: merged, logs } = await (async () => {
+      const lines = []; const original = console.log; console.log = (...args) => lines.push(args.join(' '));
+      try { return { result: await core.mergeParsedEvents(a, b, {}), logs: lines }; } finally { console.log = original; }
+    })();
+    assert.equal(merged.cover, '$25', logs.join('\n'));
+    assert.ok(!merged._coverFromJsonLdOffers, 'the stamp describes the kept cover');
+    assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('"$25"') && line.includes('"$20"')), logs.join('\n'));
+  }
+});
+
+test('link year: a ticket link whose own address dates another edition is dropped; a bare year in a slug is a name', () => {
+  const core = createCore();
+  const cruise = { title: 'New Year BearCruise', startDate: new Date('2027-12-30T05:00:00.000Z'), endDate: new Date('2028-01-03T05:00:00.000Z') };
+  const search = 'https://www.virginvoyages.com/book/voyage-planner/find-a-voyage?dateFrom=2025-12-01&dateTo=2026-01-31&packageCode=5NSNY';
+  assert.deepEqual(core.getLinkOtherEditionYears(search, cruise), { stated: ['2025-12-01', '2026-01-31'], eventYears: [2027, 2028] });
+  const weekend = { title: 'FIRE ISLAND BEAR WEEKEND', startDate: new Date('2027-06-11T00:00:00.000Z'), endDate: new Date('2027-06-15T03:59:00.000Z') };
+  const lastYear = 'https://www.eventbrite.com/e/fire-island-bear-weekend-june-11-15-2026-tickets-1984483605886';
+  assert.deepEqual(core.getLinkOtherEditionYears(lastYear, weekend).stated, ['june-11-15-2026']);
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/fire-island-bear-weekend-june-10-14-2027-tickets-1', weekend), null, 'its own year');
+  assert.equal(core.getLinkOtherEditionYears('https://www.eventbrite.com/e/1984483605886', weekend), null, 'no date stated');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/bear-week-2026/tickets', weekend), null, 'a bare year is a name');
+  assert.equal(core.getLinkOtherEditionYears('https://example.com/e/12345-2026-06-1', weekend), null, 'not a full date');
+  // New Year's Eve: a night that starts after midnight still belongs to the year its link names.
+  const nye = { title: 'NYE', startDate: new Date('2027-01-01T05:30:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z') };
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye-dec-31-2026', nye), null);
+  assert.equal(core.getLinkOtherEditionYears('https://tix.example/e/nye?date=2026-12-31', nye), null);
+
+  const record = { ...cruise, ticketUrl: search, website: 'https://bearcruise.com/valiant' };
+  const { logs } = withLogs(() => core.canonicalizeIdentityLinks([record]));
+  assert.equal(record.ticketUrl, undefined);
+  assert.equal(record.website, 'https://bearcruise.com/valiant');
+  assert.ok(logs.some(line => line.startsWith('🔗📅 LINK YEAR: dropped ticketUrl https://www.virginvoyages.com/')), logs.join('\n'));
+  const kept = { ...weekend, ticketUrl: 'https://www.eventbrite.com/e/1984483605886' };
+  core.canonicalizeIdentityLinks([kept]);
+  assert.equal(kept.ticketUrl, 'https://www.eventbrite.com/e/1984483605886');
+});
+
+test('one-night name: a dated night that folds with a rule copy under another name and keeps its own name is one night, not a series', async () => {
+  // Deck audit 2026-12-31: one feed's dated row "New Years Eve at
+  // Bareburger HK" folded with another feed's weekly "Bears 4 Bareburger"
+  // copy for that Thursday and was offered as a WEEKLY series "New Years Eve".
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['nyc', 'new york'] } }, { eventSchema: EventSchema });
+  const night = () => ({ title: 'New Years Eve at Bareburger HK', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T09:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', _sourceRowId: '48368', _sourceRowFeed: 'tockify.com/api/ngevent' });
+  const copy = (overrides = {}) => ({ title: 'Bears 4 Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), endDate: new Date('2027-01-01T06:00:00.000Z'), bar: 'Bareburger', city: 'nyc', timezone: 'America/New_York', source: 'ai-web', recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH', _cadenceGroup: 'cadence-3:FREQ=WEEKLY;BYDAY=TH', _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@2026-06-04T21:00:00.000Z##Bears 4 Bareburger', ...overrides });
+
+  const merged = { ...copy(), ...night() };
+  const { result: fired, logs } = withLogs(() => core.dropRuleFromOneNightName(merged, night(), copy()));
+  assert.equal(fired, true);
+  assert.equal(merged.title, 'New Years Eve at Bareburger HK');
+  assert.equal(merged.recurrenceRule, undefined);
+  assert.equal(merged._seriesRowExpansion, undefined);
+  assert.equal(merged._cadenceGroup, undefined);
+  assert.deepEqual(merged._specialEditionOf, { title: 'Bears 4 Bareburger', cadence: 'FREQ=WEEKLY;BYDAY=TH', tookClock: false });
+  assert.ok(logs.some(line => line.startsWith('🎗️ ONE-NIGHT NAME: "New Years Eve at Bareburger HK" folded with a rule copy of "Bears 4 Bareburger" (FREQ=WEEKLY;BYDAY=TH)')), logs.join('\n'));
+
+  // The whole fold, both orders.
+  for (const [a, b] of [[night(), copy()], [copy(), night()]]) {
+    const folded = await core.mergeParsedEvents(a, b, {});
+    if (folded.title === 'New Years Eve at Bareburger HK') assert.equal(folded.recurrenceRule, undefined, 'the kept one-night name carries no rule');
+    else assert.equal(folded.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH', 'the row\'s own name keeps its rule');
+  }
+
+  // The same party under a longer spelling keeps the rule.
+  const longer = { ...copy(), title: 'Bears 4 Bareburger at Bareburger HK' };
+  assert.equal(core.dropRuleFromOneNightName(longer, { ...night(), title: 'Bears 4 Bareburger at Bareburger HK' }, copy()), false);
+  assert.equal(longer.recurrenceRule, 'FREQ=WEEKLY;BYDAY=TH');
+  // A themed night that prints the row's name is the series' own night.
+  const themed = { ...copy(), title: 'Bears 4 Bareburger: New Years Eve' };
+  assert.equal(core.dropRuleFromOneNightName(themed, { ...night(), title: 'Bears 4 Bareburger: New Years Eve' }, copy()), false);
+  // The fold kept the row's name: nothing to do.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy() }, night(), copy()), false);
+  // A night that states a rule itself, or two rule copies: left alone.
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), recurrenceRule: 'FREQ=WEEKLY;BYDAY=TH' }, copy()), false);
+  assert.equal(core.dropRuleFromOneNightName({ ...copy(), ...night() }, { ...night(), _seriesRowExpansion: 'FREQ=WEEKLY;BYDAY=TH@x##New Years Eve' }, copy()), false);
+});
+
+test('aggregator pointers: a pointed page the site answers "not found" for is taken down, not unread — the copy is withheld, with or without the link still on the record', () => {
+  // Deck audit 2026-12-31: The Bear Calendar's "The Belly Party" (Jan 9)
+  // pointed at a promoter page answering 404; the promoter's list, read in
+  // the same run, no longer carried the night. The link was dropped as
+  // dead (`_deadLinkKeys`) and the copy was proposed as found.
+  const core = createCore();
+  const eagle = [eagleSiteEvent(), eagleSiteEvent({ title: 'First Friday Express Lane', startDate: '2026-11-07T03:00:00.000Z', url: 'https://atlantaeagle.com/event/first-friday-express-lane/' })];
+  const results = { parserResults: [
+    { name: 'Atlanta Eagle', config: ATLANTA_EAGLE, events: eagle },
+    { name: 'The Bear Calendar', config: BEAR_CALENDAR, events: [] }
+  ] };
+  const gonePage = 'https://atlantaeagle.com/event/southern-bears-bar-night/';
+  const store = { [core.getUrlDedupeKey(gonePage)]: { firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString(), lastStatus: 404, misses: 1 } };
+  core.deadLinkKnowledge = { store, retryDays: 30 };
+  const coverage = core.buildFirstPartySiteCoverage(results.parserResults);
+
+  const linked = bearCalendarCopy();
+  assert.equal(core.getAggregatorPointerTarget(linked, coverage).pageGone, true);
+  const first = withLogs(() => core.reconcileAggregatorPointers([...eagle, linked], results));
+  assert.equal(first.result.withheld, 1);
+  assert.equal(first.result.pageUnread, 0);
+  assert.equal(linked._aggregatorUnbackedWithheld.pageGone, true);
+  assert.match(linked._aggregatorUnbackedWithheld.reason, /a page atlantaeagle\.com now answers "not found" for; Atlanta Eagle read the site this run \(2 events\) and lists no event that night/);
+  assert.ok(first.logs.some(line => line.startsWith('🧭🪦 AGGREGATOR GONE PAGE: "Southern Bears Bar Night" (The Bear Calendar, 2026-11-14)')), first.logs.join('\n'));
+
+  // The link already dropped as dead: the stamp still says where it pointed.
+  const stripped = bearCalendarCopy({ url: '', website: '', _deadLinkKeys: [core.getHubLinkKey(gonePage)] });
+  const second = withLogs(() => core.reconcileAggregatorPointers([...eagle, stripped], results));
+  assert.equal(second.result.withheld, 1, second.logs.join('\n'));
+  assert.equal(stripped._aggregatorUnbackedWithheld.pageGone, true);
+
+  // A 403 is a wall, not an absence; and no store, no statement.
+  store[core.getUrlDedupeKey(gonePage)].lastStatus = 403;
+  const walled = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, walled], results).pageUnread, 1);
+  assert.equal(walled._aggregatorUnbackedWithheld, undefined);
+  core.deadLinkKnowledge = null;
+  const unknown = bearCalendarCopy();
+  assert.equal(core.reconcileAggregatorPointers([...eagle, unknown], results).pageUnread, 1);
+  assert.equal(unknown._aggregatorUnbackedWithheld, undefined);
+});
+
 test('aggregator pointers: a read vouches only for the pages it reached — a copy pointing at a page the source never read stands as found; the listing itself and a page a kept or dropped record carries count as read', () => {
   const core = createCore();
   // Run 20261012-180543: Atlanta Eagle's listing reached Nov 7; The Bear
@@ -35226,6 +35397,42 @@ test('crawl-out: a line the map lent the record is not the town it named, and a 
   assert.equal(byTitle['Other Bear Party'].address, '12 Illinois St, IL, Springfield', 'a stated town still joins, without the part the page already says');
 });
 
+test('crawl-out: a ticket vendor\'s computed price never replaces a cover the row states; with nothing stated it fills the blank and keeps its stamp', async () => {
+  const core = crawlOutCore();
+  const night = new Date(Date.now() + 7 * DAY_MS);
+  const own = 'https://tickets.example/e/cheers';
+  const second = 'https://tickets.example/e/other';
+  const third = 'https://tickets.example/e/third';
+  const row = (title, days, website, extra = {}) => ({ title, startDate: new Date(night.getTime() + days * DAY_MS), bar: 'Bi Nuu', address: 'Berlin', website, isBearEvent: true, bearSource: 'keyword', ...extra });
+  const pages = {
+    'https://agg.example/events/': { events: [
+      row('Cheers Bear Party', 0, own, { cover: '25-30 €' }),
+      row('Other Bear Party', 1, second),
+      row('Third Bear Party', 2, third, { cover: '10 €' })
+    ] },
+    [own]: { events: [{ title: 'Cheers Bear Party', startDate: night, bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '26.64 EUR', _coverFromJsonLdOffers: true }] },
+    [second]: { events: [{ title: 'Other Bear Party', startDate: new Date(night.getTime() + DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '12.50 EUR', _coverFromJsonLdOffers: true }] },
+    [third]: { events: [{ title: 'Third Bear Party', startDate: new Date(night.getTime() + 2 * DAY_MS), bar: 'Bi Nuu', address: 'Bi Nuu, 10997 Berlin, BE', cover: '15 € at the door' }] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [{ name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }] };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try {
+    results = await core.processEvents(config, httpAdapter, createDisplayAdapterStub(), parsers);
+  } finally {
+    console.log = originalLog;
+  }
+  const byTitle = Object.fromEntries(results.parserResults[0].events.map(event => [event.title, event]));
+  assert.equal(byTitle['Cheers Bear Party'].cover, '25-30 €', logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.startsWith('🔒💶 MERGE COVER:') && line.includes('26.64 EUR') && line.includes('25-30 €')), logs.filter(line => line.includes('COVER')).join('\n'));
+  assert.equal(byTitle['Other Bear Party'].cover, '12.50 EUR', 'nothing stated: the computed price fills the blank');
+  assert.equal(byTitle['Other Bear Party']._coverFromJsonLdOffers, true, 'and stays marked as computed');
+  assert.equal(byTitle['Third Bear Party'].cover, '15 € at the door', 'a cover the page states in words still wins over the row');
+});
+
 test('crawl-out: a record its own source gave this run is not followed, a page already read is not read twice, and a social link is never opened', async () => {
   const core = crawlOutCore();
   const display = createDisplayAdapterStub();
@@ -36658,6 +36865,123 @@ test('new venue candidates: a name-only lookup and finished-only events are said
   assert.equal(SharedCore.isSelfFoundBarPlace(buildNameOnlyBarEvent({ _geocodeQueryHadAddress: true })), false);
 });
 
+test('new venue candidates: the card leads with what it rests on (nights, upcoming, how they were judged bear)', () => {
+  const core = createCityNameCore();
+  const now = Date.parse('2026-12-31T23:00:00Z');
+  const aggregator = { _parserConfig: { name: 'whereto.party', siteRole: 'aggregator' } };
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let thin, wide;
+  try {
+    // One finished aggregator night, judged bear on the word "thick".
+    thin = core.buildNewVenueCandidates([buildNameOnlyBarEvent({
+      ...aggregator, title: 'AZYR (UK) | Revolver Upstairs pres. by Thick as Thieves', bar: 'Revolver Upstairs',
+      startDate: new Date('2026-12-29T10:00:00.000Z'), isBearEvent: true, bearSource: 'keyword', _bearKeywords: ['thick'],
+      _geoPoiName: 'Revolver Upstairs'
+    })], { now });
+    // One vouching night plus three first-party nights that spell the hotel
+    // another way and carry no pin: all four are counted, the copy once.
+    const vouching = buildNameOnlyBarEvent({
+      ...aggregator, title: 'Tropical Bear Week', bar: 'The Grand Resort and Spa', startDate: new Date('2027-03-23T16:00:00.000Z'),
+      isBearEvent: true, bearSource: 'keyword', _bearKeywords: ['bear'], _geoPoiName: 'The Grand Resort and Spa'
+    });
+    const firstParty = (title, day) => ({ title, bar: 'Grand Resort & Spa', city: 'nyc', startDate: new Date(`2027-03-${day}T18:00:00.000Z`), isBearEvent: true, bearSource: 'ai' });
+    wide = core.buildNewVenueCandidates([vouching, { ...vouching }, firstParty('Cook-out', 24), firstParty('Bear-e-oke', 25), firstParty('Pool Party', 26)], { now });
+  } finally { restore(); }
+  assert.equal(thin.length, 1, 'report only: still raised');
+  assert.equal(thin[0].evidence[0], '📊 named by 1 night this run: 0 upcoming, 1 over · bear verdict: keyword "thick" · aggregator rows only');
+  assert.ok(thin[0].evidence.includes('⚠️ named only by events that are already over'), 'the weakness notes stay');
+  assert.ok(thin[0].evidence.some(line => line.startsWith('map POI at pin:')), 'the panel lines follow');
+  assert.equal(wide.length, 1);
+  assert.equal(wide[0].name, 'The Grand Resort and Spa', 'the name approval writes is untouched');
+  assert.equal(wide[0].evidence[0], '📊 named by 4 nights this run: 4 upcoming, 0 over · bear verdict: ai ×3; keyword "bear" ×1');
+  assert.ok(wide[0].evidence.includes('✏️ also written "Grand Resort & Spa" (3) this run'), JSON.stringify(wide[0].evidence));
+  assert.ok(lines.some(line => line.startsWith('🧾 NEW VENUE FACTS (report only): "Revolver Upstairs" (nyc) — 📊 named by 1 night')), lines.join('\n'));
+  assert.deepEqual(Object.keys(wide[0]).sort(), ['address', 'city', 'coordinates', 'evidence', 'key', 'name', 'runId', 'signals', 'sourceEvents'], 'no new field reaches the queue file');
+});
+
+test('new venue candidates: an aggregator shorthand is said beside the map\'s fuller name, never renamed', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let short, same, longer;
+  try {
+    short = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'DNA', _geoPoiName: 'DNA Lounge' })]);
+    same = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'The WoRKS', _geoPoiName: 'The Works' })]);
+    longer = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Gretchen Club', _geoPoiName: 'Gretchen' })]);
+  } finally { restore(); }
+  assert.equal(short[0].name, 'DNA');
+  assert.ok(short[0].evidence.includes('✏️ the map\'s name for this door is longer: "DNA Lounge" — "DNA" may be shorthand'), JSON.stringify(short[0].evidence));
+  assert.ok(!same[0].evidence.some(line => line.startsWith('✏️')), JSON.stringify(same[0].evidence));
+  assert.ok(!longer[0].evidence.some(line => line.startsWith('✏️')), JSON.stringify(longer[0].evidence));
+});
+
+test('new venue candidates: a street a page printed outranks the map\'s answer to a name-only search', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let candidates, mapOnly;
+  try {
+    // The map's street has more parts ("…, Oslo") and used to win on that.
+    const mapNight = buildNameOnlyBarEvent({ bar: 'Ophelia Bar', address: 'Sven Bruns gate, New York', _geoPoiName: 'Ophelia' });
+    const pageNight = buildNameOnlyBarEvent({
+      bar: 'Ophelia Bar', title: 'Bear Pub', startDate: new Date('2027-02-26T19:00:00.000Z'), address: 'Holbergs gate 19',
+      addressSource: 'page', barSource: 'page-adjacent', _geocodeQuery: 'Holbergs gate 19, new york', _geocodeQueryHadAddress: true
+    });
+    candidates = core.buildNewVenueCandidates([mapNight, pageNight]);
+    mapOnly = core.buildNewVenueCandidates([mapNight]);
+  } finally { restore(); }
+  assert.equal(candidates[0].address, 'Holbergs gate 19');
+  assert.ok(lines.includes('📄 NEW VENUE ADDRESS: "Ophelia Bar" (nyc) states "Holbergs gate 19" (printed on a page) over "Sven Bruns gate, New York" (the map\'s own)'), lines.join('\n'));
+  assert.equal(mapOnly[0].address, 'Sven Bruns gate, New York', 'with no page street the map\'s still shows');
+  assert.equal(SharedCore.rankVenueCandidateAddress({ address: 'Sven Bruns gate, Oslo', addressSource: 'page', _geocodeQueryHadAddress: false }), 1);
+  assert.equal(SharedCore.rankVenueCandidateAddress({ address: '' }), -1);
+});
+
+test('new venue candidates: the card says where its address came from and when it has no street number', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  const address = (candidates) => candidates[0].evidence.filter(line => line.includes('address'));
+  let merged, mapNoNumber, mapNumbered, printed;
+  try {
+    // The Oslo shape: the record says "page" but its pin came from the name.
+    merged = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Ophelia Bar', address: 'Sven Bruns gate, Oslo', addressSource: 'page', _geoPoiName: 'Ophelia' })]);
+    mapNoNumber = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'SLM Oslo', address: 'Nedre Slottsgate, Oslo', _geoPoiName: 'SLM Oslo' })]);
+    mapNumbered = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge' })]);
+    printed = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Parkside Lounge', address: '317 E Houston St, New York, NY 10002', addressSource: 'page', barSource: 'page-adjacent', _geocodeQueryHadAddress: true })]);
+  } finally { restore(); }
+  assert.deepEqual(address(merged), ['⚠️ address not verified: the pin came from a name-only map search, not from this address · no street number']);
+  assert.equal(merged[0].address, 'Sven Bruns gate, Oslo', 'the address itself is not touched');
+  assert.deepEqual(address(mapNoNumber), ['⚠️ the map\'s address has no street number']);
+  assert.deepEqual(address(mapNumbered), [], 'the name-only note already says whose address it is');
+  assert.deepEqual(address(printed), ['📄 address as a page printed it', 'provenance: bar=page-adjacent, pin=geocoded-exact'].filter(line => line.includes('address')));
+  assert.equal(SharedCore.addressStatesStreetNumber('Bi Nuu, 10997 Berlin, BE'), false, 'a postal code is not a street number');
+  assert.equal(SharedCore.addressStatesStreetNumber('Torggata 16, 0181 Oslo, Norge'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('0181 Oslo'), false);
+  assert.equal(SharedCore.addressStatesStreetNumber('3-6 Kleiststraße, Berlin'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('Osterhaus’ gate 3D, Oslo'), true);
+  assert.equal(SharedCore.addressStatesStreetNumber('North Birch Road, Fort Lauderdale, Florida'), false);
+});
+
+test('new venue candidates: the kind of place the map reports is shown on the card, and the card is still raised', () => {
+  const core = createCityNameCore();
+  const lines = [];
+  const restore = captureFinalBuildLogs(lines);
+  let labelled, plain, mismatch;
+  try {
+    labelled = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', _geoPoiName: 'Nosh Box', _geoPoiKind: 'restaurant' })]);
+    plain = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', _geoPoiName: 'Nosh Box' })]);
+    mismatch = core.buildNewVenueCandidates([buildNameOnlyBarEvent({ bar: 'Nosh Box', barSource: 'page-adjacent', _geoPoiName: 'Folsom Street', _geoPoiBarMatch: undefined, _geoPoiKind: 'residential' })]);
+  } finally { restore(); }
+  assert.equal(labelled.length, 1, 'labelled, never hidden');
+  assert.ok(labelled[0].evidence.includes('🏷️ the map files this place as: restaurant'), JSON.stringify(labelled[0].evidence));
+  assert.ok(lines.some(line => line.startsWith('🧾 NEW VENUE FACTS (report only): "Nosh Box" (nyc)') && line.includes('🏷️ the map files this place as: restaurant')));
+  assert.ok(!plain[0].evidence.some(line => line.startsWith('🏷️')), 'no stamp, no line');
+  assert.ok(!mismatch[0].evidence.some(line => line.startsWith('🏷️')), 'a kind that belongs to another name is not the bar\'s');
+  assert.ok(!('_geoPoiKind' in labelled[0]), 'the stamp never reaches the queue file');
+});
+
 test('merge bar rule: the curated spelling still beats a city-suffixed variant of the same bar', () => {
   const core = createCityNameCore();
   const context = { cityKey: 'nyc' };
@@ -37709,6 +38033,61 @@ test('w1211d city: a city label the model read is not a place — the venue on i
   assert.deepEqual(core.readCityPlaceFacts({ title: 'x', bar: 'The Cuff Complex', city: 'nyc', website: 'https://thebearcalendar.example/e/1' }), []);
 });
 
+// Deck audit 2026-12-31: outsavvy.com's Manchester page, venue "New York New
+// York", JSON-LD "2027-03-26T21:00:00+00:00". Filed under nyc, the 21:00 was
+// anchored as New York time; the page pin moved the record to manchester and
+// the instant was kept: the card read Saturday 1:00 AM.
+test('w7 time: a wall clock read in the wrong city\'s zone is read again when the place moves the record', () => {
+  const cities = { ...W1211D_CITY_CITIES, manchester: { calendar: 'chunky-dad-manchester', timezone: 'Europe/London', patterns: ['manchester'], coordinates: { lat: 53.4808, lng: -2.2426 } } };
+  const core = new SharedCore(cities, { eventSchema: EventSchema, bars: W1211D_CITY_BARS });
+  const record = () => ({ title: 'Two Tons of Fun', bar: 'New York New York', address: 'New York New York, 94-98 Bloom Street, Manchester, England M1 3LY', location: '53.47689, -2.238043', pinSource: 'page', city: 'nyc', timezone: 'America/New_York',
+    startDate: new Date('2027-03-27T01:00:00.000Z'), endDate: new Date('2027-03-27T07:00:00.000Z') });
+  // Stamped by the reader that anchored the clock: the wall clock moves with the place.
+  const stamped = record();
+  SharedCore.stampWallClockZone(stamped, 'America/New_York');
+  const { result, lines } = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(stamped));
+  assert.equal(result, 'moved');
+  assert.equal(stamped.city, 'manchester');
+  assert.equal(stamped.timezone, 'Europe/London');
+  assert.equal(stamped.startDate.toISOString(), '2027-03-26T21:00:00.000Z', 'Friday 9:00 PM in Manchester');
+  assert.equal(stamped.endDate.toISOString(), '2027-03-27T03:00:00.000Z', '3:00 AM');
+  assert.deepEqual(stamped._wallClockZone, { zone: 'Europe/London', start: Date.parse('2027-03-26T21:00:00.000Z'), end: Date.parse('2027-03-27T03:00:00.000Z') });
+  assert.equal(lines.filter(line => line.startsWith('🕰️ WALL CLOCK:')).length, 1);
+  assert.doesNotMatch(lines.find(line => line.startsWith('🧭 CITY:')), /the instant it was read as/);
+  // Summer: the two zones are five hours apart both ways, and the day is kept.
+  const summer = { ...record(), startDate: new Date('2026-10-18T01:00:00.000Z'), endDate: new Date('2026-10-18T07:00:00.000Z') };
+  SharedCore.stampWallClockZone(summer, 'America/New_York');
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(summer));
+  assert.equal(summer.startDate.toISOString(), '2026-10-17T20:00:00.000Z', '21:00 BST');
+  assert.equal(summer.endDate.toISOString(), '2026-10-18T02:00:00.000Z');
+  // No stamp (an instant the source stated): the instant stands, as before.
+  const instant = record();
+  const quiet = w1211dCityQuiet(() => core.settleCityFromPlaceFacts(instant));
+  assert.equal(instant.timezone, 'Europe/London');
+  assert.equal(instant.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  assert.match(quiet.lines.find(line => line.startsWith('🧭 CITY:')), /the start is the instant it was read as/);
+  // A stamp that describes another start (a merge took the start from another record): not moved.
+  const stale = record();
+  stale._wallClockZone = { zone: 'America/New_York', start: Date.parse('2027-03-27T02:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(stale));
+  assert.equal(stale.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  // A stamp of another zone than the one being left: not moved.
+  const otherZone = record();
+  otherZone._wallClockZone = { zone: 'America/Los_Angeles', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(otherZone));
+  assert.equal(otherZone.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  // An end that is not the stamped one keeps its distance from the start; ISO strings stay strings.
+  const strings = { ...record(), startDate: '2027-03-27T01:00:00.000Z', endDate: '2027-03-27T04:00:00.000Z' };
+  strings._wallClockZone = { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null };
+  w1211dCityQuiet(() => core.settleCityFromPlaceFacts(strings));
+  assert.equal(strings.startDate, '2027-03-26T21:00:00.000Z');
+  assert.equal(strings.endDate, '2027-03-27T00:00:00.000Z');
+  // The zone-less clock the normalizer anchors is stamped where it is anchored.
+  const wall = { title: 'x', city: 'nyc', startDate: new Date('2027-03-26T21:00:00.000Z'), endDate: null, _timezoneUnresolved: true };
+  w1211dCityQuiet(() => core.resolveWallClockDates(wall));
+  assert.deepEqual(wall._wallClockZone, { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: null });
+});
+
 // A followed link that answers with a file is not a page (run
 // 20261225-155805: an avatar JPEG was read as page text). Feeds, data and
 // unlabelled answers are still read.
@@ -38141,4 +38520,315 @@ test('calendar twins: a day span on another clock is paired on the first day it 
   assert.equal(withheld.value.summary.foldRefused, 1);
   assert.ok(withheld.lines.some((line) => line.startsWith('🛑👯 TWIN WITHHELD: saved "EAGLE LA MR LEATHER 2027 CONTEST" (la, 2027-01-09) pairs with the saved "EAGLE LA MR LEATHER 2027 CONTEST"')
     && line.includes('was refused the fold into it (their stated days contradict)') && line.endsWith('no removal card')), JSON.stringify(withheld.lines));
+});
+
+test('contradiction gate: one slug name under two separator spellings is one destination (BLUFSF: HARD, run 20261231)', () => {
+  const core = createGateCore();
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  let reSlugged; let otherParty; let twoIds;
+  try {
+    // The venue re-slugged the page: the saved copy carries the old slug
+    // (with the platform's id), today's listing the new one. The record
+    // buys its ticket on its own page, so the host counts as a vendor.
+    const saved = { title: 'BLUFSF:HARD', url: 'https://www.sf-eagle.com/events/blufsfhard-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/blufsfhard-10002689/' };
+    const listed = { title: 'BLUFSF: HARD', website: 'https://www.sf-eagle.com/events/blufsf-hard-5/', ticketUrl: 'https://www.sf-eagle.com/events/blufsf-hard-5/' };
+    reSlugged = core.getContradictingDestinations(listed, saved);
+    core.getContradictingDestinations(listed, saved);
+    // Another name on the same host is still another destination…
+    otherParty = core.getContradictingDestinations(listed, { ...saved, url: 'https://www.sf-eagle.com/events/frolic-10002689/', ticketUrl: 'https://www.sf-eagle.com/events/frolic-10002689/' });
+    // …and two platform ids still decide before any spelling does.
+    twoIds = core.getContradictingDestinations(
+      { ticketUrl: 'https://www.eventim.us/event/pool-party-696752' },
+      { ticketUrl: 'https://www.eventim.us/event/poolparty-700051' });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(reSlugged, null);
+  // The same slug with the platform's id appended is the same page too.
+  assert.equal(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2-10025317/' }), null);
+  assert.ok(core.getContradictingDestinations(
+    { ticketUrl: 'https://www.sf-eagle.com/events/beer-bust-3-34-2/' },
+    { ticketUrl: 'https://www.sf-eagle.com/events/frolic-3-34-2-10025317/' }), 'another name with an id appended is another page');
+  assert.ok(otherParty, 'two names stay two destinations');
+  assert.ok(twoIds, 'two ids stay two destinations');
+  const logged = lines.filter((line) => line.startsWith('🔤 SAME SLUG NAME: '));
+  assert.equal(logged.length, 1, 'one line per pair');
+  assert.ok(logged[0].includes('sf-eagle.com/events/blufsf-hard-5') && logged[0].includes('sf-eagle.com/events/blufsfhard-10002689') && logged[0].includes('"blufsfhard"'), logged[0]);
+});
+
+test('one night, one verdict: a stored not-bear on a listing row follows the row\'s own link to the page read from it (First Friday Express Lane, run 20261231)', () => {
+  const core = new SharedCore({ atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } }, { eventSchema: EventSchema });
+  const rowPage = 'https://atlantaeagle.com/event/first-friday-express-lane/';
+  const row = (overrides = {}) => ({
+    title: 'First Friday Express Lane', startDate: new Date('2027-01-02T01:00:00.000Z'), endDate: new Date('2027-01-02T07:00:00.000Z'),
+    bar: 'Atlanta Eagle', address: '1492 Piedmont Avenue Northeast, Atlanta', city: 'atlanta', timezone: 'America/New_York',
+    website: rowPage, ticketUrl: rowPage, ...overrides
+  });
+  const pageRecord = (overrides = {}) => ({
+    title: 'First Friday', startDate: new Date('2027-01-02T02:00:00.000Z'), endDate: new Date('2027-01-02T05:00:00.000Z'),
+    bar: 'Atlanta Eagle', address: '1492 PIEDMONT AVE, ATLANTA GA 30309', city: 'atlanta', timezone: 'America/New_York',
+    website: 'https://atlantaeagle.com/first-friday/tickets/', recurrenceRule: 'FREQ=MONTHLY;BYDAY=1FR', bearSource: 'tagged', _sourcePageUrl: rowPage, ...overrides
+  });
+  const judged = (event = row()) => [{ title: event.title, startDate: event.startDate, venue: event.bar, reason: 'manual store: not_bear (verdict stamped 2026-10-01)', host: 'atlantaeagle.com', event }];
+  const quiet = (fn) => {
+    const logs = [];
+    const original = console.log;
+    console.log = (...args) => { logs.push(args.join(' ')); };
+    try { return { result: fn(), logs }; } finally { console.log = original; }
+  };
+  const neighbour = { title: 'ONYX Gear Night', startDate: new Date('2027-01-02T02:00:00.000Z'), bar: 'Atlanta Eagle', city: 'atlanta', timezone: 'America/New_York', website: 'https://atlantaeagle.com/event/onyx-gear-night/', _sourcePageUrl: 'https://atlantaeagle.com/events/' };
+  const kept = [pageRecord(), neighbour];
+  const { result, logs } = quiet(() => core.carryOwnerVerdictsAcrossCopies(kept, judged()));
+  assert.deepEqual(kept, [neighbour], 'the page copy leaves the plan; the neighbour of the same slot stays');
+  assert.equal(result.demoted.length, 1);
+  assert.equal(result.demoted[0].title, 'First Friday');
+  assert.equal(result.demoted[0].ownerVerdictVia.signal, 'row-link-page');
+  assert.equal(result.demoted[0].reason, 'manual store: not_bear (verdict stamped 2026-10-01) — the same night as "First Friday Express Lane", by row-link-page (read from atlantaeagle.com/event/first-friday-express-lane, the page the judged row\'s own link opens)');
+  assert.ok(logs.some((line) => line.startsWith('🧷 ONE NIGHT: "First Friday" → DROP — the same night as "First Friday Express Lane", by row-link-page')), logs.join('\n'));
+
+  const carried = (keptList, dropped = judged()) => quiet(() => core.carryOwnerVerdictsAcrossCopies(keptList, dropped)).result.demoted.length;
+  // Fail closed: a page that gave the run two records is a hub…
+  assert.equal(carried([pageRecord(), pageRecord({ title: 'Second Saturday', startDate: new Date('2027-01-02T03:00:00.000Z') })]), 0);
+  // …a page two differently named rows call their own is a hub too…
+  assert.equal(carried([pageRecord()], judged().concat([{ title: 'Second Saturday Express Lane', startDate: new Date('2027-01-10T01:00:00.000Z'), venue: 'Atlanta Eagle', reason: 'ai: no bear wording', host: 'atlantaeagle.com', event: row({ title: 'Second Saturday Express Lane', startDate: new Date('2027-01-10T01:00:00.000Z'), endDate: new Date('2027-01-10T07:00:00.000Z') }) }])), 0);
+  // …a bare root is no page…
+  assert.equal(carried([pageRecord({ _sourcePageUrl: 'https://atlantaeagle.com/' })], judged(row({ website: 'https://atlantaeagle.com/', ticketUrl: '' }))), 0);
+  // …another local day is another night…
+  assert.equal(carried([pageRecord({ startDate: new Date('2027-02-06T02:00:00.000Z'), endDate: new Date('2027-02-06T05:00:00.000Z') })]), 0);
+  // …a record read from some other page is not this row's page…
+  assert.equal(carried([pageRecord({ _sourcePageUrl: 'https://atlantaeagle.com/event/onyx-gear-night/' })]), 0);
+  // …and a machine drop carries nothing.
+  assert.equal(carried([pageRecord()], [{ ...judged()[0], reason: 'ai: no bear wording' }]), 0);
+  // A copy he kept himself is the store holding the night both ways: logged, kept.
+  const ownKept = [pageRecord({ bearSource: 'manual-bear (verdict store 2026-11-01)' })];
+  const both = quiet(() => core.carryOwnerVerdictsAcrossCopies(ownKept, judged())).result;
+  assert.equal(both.demoted.length, 0);
+  assert.equal(both.bothWays, 1);
+  assert.equal(ownKept.length, 1);
+});
+
+// Deck audit 2026-12-31, Oslo: an aggregator's rows said only "Oslo"; the
+// venue+city map lookup lent them a road ("Sven Bruns gate, Oslo",
+// addressSource geo-poi) and the promoter's own page — "Ophelia Bar,
+// Holbergs gate 19" — lost the address arbitration to that road. A series
+// row whose page listed only another night of it kept the map's road too.
+test('crawl-out: a street the row\'s own page states replaces a street the map lent; another night at the same venue gives the venue\'s street', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, 0, 0));
+  const own = 'https://club.example/events/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Sven Bruns gate, Springfield', addressSource: 'geo-poi', location: '59.918974, 10.733822', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bears go Bowling', startDate: at(17, 3), endDate: at(19, 3), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Hammersborggata, Springfield', addressSource: 'geo-poi', location: '59.915776, 10.7507', pinSource: 'geocoded-exact', website: own, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 5), endDate: at(23, 5), timezone: 'UTC', bar: 'The Cellar', address: 'Nedre gate, Springfield', addressSource: 'geo-poi', website: own, isBearEvent: true }
+    ] },
+    [own]: { events: [
+      { title: 'Bear Pub', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'Ophelia Bar', address: 'Holbergs gate 19', addressSource: 'page', location: '59.9185, 10.734', pinSource: 'geocoded-exact' },
+      // The page's only bowling night read is a later one.
+      { title: 'Bears go Bowling', startDate: at(17, 31), endDate: at(19, 31), timezone: 'UTC', bar: 'Bar & Bowling', address: 'Torggata 16, 0181 Springfield', addressSource: 'page', location: '59.9149, 10.7502', pinSource: 'geocoded-exact' },
+      // A page record that names the venue and no street lends nothing.
+      { title: 'Bear Cave', startDate: at(21, 40), endDate: at(23, 40), timezone: 'UTC', bar: 'The Cellar' }
+    ] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const byTitle = (title) => results.parserResults[0].events.find(event => event.title === title);
+
+  const pub = byTitle('Bear Pub');
+  assert.equal(pub.address, 'Holbergs gate 19', logs.filter(line => /MAP LINE|CRAWL-OUT|MERGE/.test(line)).join('\n'));
+  assert.equal(pub.addressSource, 'page', 'the stamp follows the address that won');
+  assert.equal(pub.location, '59.9185, 10.734', 'and so does the pin of the stated street');
+  assert.equal(logs.filter(line => line.includes('🗺️ MAP LINE: "Bear Pub"')).length, 1);
+
+  const bowling = byTitle('Bears go Bowling');
+  assert.equal(SharedCore.toEpochMillis(bowling.startDate), at(17, 3).getTime(), 'the row keeps its night');
+  assert.equal(bowling.address, 'Torggata 16, 0181 Springfield');
+  assert.equal(bowling.addressSource, 'page');
+  assert.equal(bowling.location, '59.9149, 10.7502');
+  assert.equal(logs.filter(line => line.includes('🗺️ VENUE STREET: "Bears go Bowling"')).length, 1);
+
+  const cave = byTitle('Bear Cave');
+  assert.equal(cave.address, 'Nedre gate, Springfield', 'no stated street, the map\'s line stays');
+  assert.equal(cave.addressSource, 'geo-poi');
+});
+
+test('address merge: a map-lent street yields to a stated numbered line on either side; a stated town decides nothing', () => {
+  const core = new SharedCore({ oslo: { timezone: 'Europe/Oslo', patterns: ['oslo'] } }, { eventSchema: EventSchema });
+  const lent = { address: 'Sven Bruns gate, Oslo', addressSource: 'geo-poi' };
+  const stated = { address: 'Holbergs gate 19', addressSource: 'page' };
+  const run = (a, b) => {
+    const original = console.log;
+    console.log = () => {};
+    try { return core.resolveMapLentAddressConflict(a.address, b.address, { eventTitle: 'Bear Pub', records: { a, b } }); } finally { console.log = original; }
+  };
+  assert.equal(run(lent, stated).winner, 'b');
+  assert.equal(run(stated, lent).winner, 'a');
+  // A saved calendar address carries no stamp: it is a stated line.
+  assert.equal(run({ address: 'Holbergs gate 19' }, lent).winner, 'a');
+  assert.equal(run(lent, { address: 'Oslo', addressSource: 'page' }), null, 'a town names no street');
+  assert.equal(run(lent, { address: 'Karl Johans gate 1', addressSource: 'geo-poi' }), null, 'two map lines');
+  assert.equal(run(stated, { address: 'Torggata 16', addressSource: 'page' }), null, 'two stated lines');
+  assert.equal(run(lent, { address: 'Torggata 16', addressSource: 'inferred' }), null);
+});
+
+// Deck audit 2026-12-31, "New Years Eve" (nyc): one feed row said
+// "Bareburger", "366 W 46th St" (listed as "Bareburger Hell's Kitchen"); a
+// second aggregator's bare "Bareburger" had been filled with the listed
+// 2233 Broadway and its pin, and won as "only incoming has a verified pin".
+test('parser merge: a stated street that is the door of a listed sibling branch beats an address filled from the bare name — name, address and pin follow the door', async () => {
+  const bars = { nyc: [
+    { name: 'Bareburger Hell\'s Kitchen', city: 'nyc', address: '366 W 46th St, New York, NY 10036', coordinates: '40.7605691, -73.9903480' },
+    { name: 'Bareburger', city: 'nyc', address: '2233 Broadway, New York, New York', coordinates: '40.7844043, -73.9799172' },
+    { name: '3 Dollar Bill', city: 'nyc', address: '260 Meserole St, Brooklyn, NY 11206', coordinates: '40.7084144, -73.9380583' },
+    { name: 'The Yard at 9 Bob Note', city: 'nyc', address: '270 Meserole St, Brooklyn, NY 11206', coordinates: '40.7085, -73.9378' }
+  ] };
+  const core = new SharedCore({ nyc: { timezone: 'America/New_York', patterns: ['new york'] } }, { eventSchema: EventSchema, bars });
+  core.bars = bars;
+  const base = { city: 'nyc', bar: 'Bareburger', startDate: new Date('2027-01-01T02:00:00.000Z'), source: 'ai-web' };
+  const stated = { ...base, title: 'New Years Eve at Bareburger HK', address: '366 W 46th St, New York, NY 10036, USA', addressSource: 'page', location: '40.7606624, -73.9903131', pinSource: 'page' };
+  const filled = { ...base, title: 'Bears 4 Bareburger', address: '2233 Broadway, New York, New York', addressSource: 'curated', location: '40.7844043, -73.9799172', pinSource: 'curated', barSource: 'curated', _curatedVenueFields: { address: 'Bareburger', location: 'Bareburger' } };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let forward;
+  let backward;
+  let unrelated;
+  try {
+    forward = await core.mergeParsedEvents({ ...stated }, { ...filled }, {});
+    backward = await core.mergeParsedEvents({ ...filled }, { ...stated }, {});
+    // Two listed bars with unrelated names: a contradiction, not a branch —
+    // this rule is silent and the ladder decides as before.
+    unrelated = core.resolveSiblingDoorAddressConflict('270 Meserole Street, Brooklyn, NY, 11206', '260 Meserole St, Brooklyn, NY 11206', {
+      cityKey: 'nyc',
+      records: {
+        a: { bar: '3 Dollar Bill', address: '270 Meserole Street, Brooklyn, NY, 11206', addressSource: 'page' },
+        b: { bar: '3 Dollar Bill', address: '260 Meserole St, Brooklyn, NY 11206', addressSource: 'curated' }
+      }
+    });
+  } finally { console.log = original; }
+  for (const merged of [forward, backward]) {
+    assert.equal(merged.bar, 'Bareburger Hell\'s Kitchen');
+    assert.equal(merged.address, '366 W 46th St, New York, NY 10036');
+    assert.equal(merged.addressSource, 'curated');
+    assert.equal(merged.location, '40.7605691, -73.9903480');
+    assert.equal(merged.pinSource, 'curated');
+    assert.equal(merged.barSource, 'curated');
+  }
+  assert.equal(logs.filter(line => line.includes('🚪 ONE NAME, TWO DOORS')).length, 2);
+  assert.equal(unrelated, null);
+  // Both stated, or the stated street at no listed door: silent.
+  assert.equal(core.resolveSiblingDoorAddressConflict(stated.address, filled.address, { cityKey: 'nyc', records: { a: stated, b: { ...filled, addressSource: 'page' } } }), null);
+  assert.equal(core.resolveSiblingDoorAddressConflict('1 Nowhere St, New York', filled.address, { cityKey: 'nyc', records: { a: { ...stated, address: '1 Nowhere St, New York' }, b: filled } }), null);
+});
+
+test('address: one door, two postcodes — the curated bar\'s own postcode stands; another town or an unknown bar decides nothing', () => {
+  // Run 20261231: the promoter's page and the curated bar said 97214, the
+  // ticket vendor's page 97213, and the pin rung crowned the vendor's.
+  const core = createSeattleCore({ seattle: [{ name: 'Nova', address: '722 East Burnside Street, Portland, Oregon, 97214' }] });
+  const context = { cityKey: 'seattle', barNames: ['NOVA'] };
+  const reason = "one door, two postcodes — the curated bar's own postcode stands (Nova)";
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', context), { winner: 'b', reason });
+  assert.deepEqual(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97214', '722 E Burnside, Portland, OR 97213', context), { winner: 'a', reason });
+  // Neither postcode is the curated bar's: nothing decided here.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97215', context), null);
+  // More than the postcode differs (another town): still two addresses.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Gresham, OR 97030', '722 E Burnside, Portland, OR 97214', context), null);
+  // No curated bar on either record: as before.
+  assert.equal(core.resolveConflictDeterministically('address',
+    '722 E Burnside, Portland, OR 97213', '722 E Burnside, Portland, OR 97214', { cityKey: 'seattle', barNames: ['Elsewhere'] }), null);
+});
+
+// Run 20261231, a festival programme page: its cards print "Tuesday, January
+// 26 • Noon – 7 PM" and "Monday, January 25 • Noon – 6 PM"; the saved nights
+// said 11 AM and an end at 5 the next morning, and the arbiter kept both as
+// "more plausible".
+test('the page\'s own date line states the clock: a model-read record whose clock its card prints replaces the saved one by rule', async () => {
+  const core = w1210Core();
+  const priorities = { endDate: { merge: 'ai' }, startDate: { merge: 'ai' } };
+  const line = 'Tuesday, January 26 • Noon – 7 PM';
+  const saved = (overrides = {}) => buildSavedTysNight({ name: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), ...overrides });
+  const row = (overrides = {}) => buildTysNight({ title: 'SPLASH POOL PARTY', startDate: new Date('2027-01-26T17:00:00.000Z'), endDate: new Date('2027-01-27T00:00:00.000Z'), _extractionSource: 'ai', _fieldPriorities: priorities, _cardDateLineClock: { startMinutes: 720, endMinutes: 1140, line }, ...overrides });
+
+  const { result, logs } = await w1210Quiet(() => core.createFinalEventObject(saved(), row(), {}));
+  assert.equal(new Date(result.startDate).toISOString(), '2027-01-26T17:00:00.000Z', 'noon, as the card says');
+  assert.equal(new Date(result.endDate).toISOString(), '2027-01-27T00:00:00.000Z', '7 PM, as the card says');
+  assert.equal(logs.filter((entry) => /🕰️ MERGE: ".*" field=(startDate|endDate) takes the source's stated clock/.test(entry) && entry.includes(`the page's own date line ("${line}")`)).length, 2, logs.join('\n'));
+  assert.ok(!logs.some((entry) => /AI MERGE/.test(entry)), 'nothing was sent to arbitration');
+
+  const calendarSide = { title: 'Splash Pool Party', startDate: new Date('2027-01-26T16:00:00.000Z'), endDate: new Date('2027-01-27T10:00:00.000Z'), timezone: 'America/New_York', city: 'nyc' };
+  const stands = (overrides = {}, field = 'startDate') => { const record = row(overrides); return core.sourceStatedClockStands(field, record, calendarSide, record); };
+  assert.match(stands(), /the page's own date line/);
+  assert.equal(stands({ _cardDateLineClock: undefined }), null, 'no card line: a model\'s read is an opinion, as before');
+  assert.equal(stands({ startDate: new Date('2027-01-26T18:00:00.000Z') }), null, 'the record no longer carries the clock the line states');
+  assert.equal(stands({ _parserConfig: W1210_THOTYSSEY }), null, 'an aggregator never changes a saved field');
+  assert.equal(stands({ _timezoneUnresolved: true }), null);
+  assert.equal(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }, 'endDate'), null, 'the line states no end');
+  assert.match(stands({ _cardDateLineClock: { startMinutes: 720, endMinutes: null, line: 'Tuesday, January 26 • Noon' } }), /states this start/);
+  assert.equal(stands({ endDate: new Date('2027-01-27T01:00:00.000Z') }, 'endDate'), null, 'the record\'s end is not the one the line states');
+
+  // The stamp follows the start through a parser merge, and dies when the start came from elsewhere.
+  const quiet = await w1210Quiet(() => core.mergeParsedEvents(row({ _cardDateLineClock: undefined, description: 'a' }), row({ description: 'a' }), {}));
+  assert.deepEqual(quiet.result._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line });
+  assert.equal(core.getCardDateLineStatedClock('startDate', { ...row(), startDate: new Date('2027-01-26T19:00:00.000Z') }), null);
+});
+
+// Run 20261231, "Bear Cave" (Oslo): the aggregator's row ended at 3 am and
+// linked the party's own post, which the link budget never reached; the
+// organizer's listing on the same site, opened through other rows' links,
+// said "10:00 pm - 2:00 am" and its record was dropped as a sibling.
+test('crawl-out: a page that is read also answers a record pointing at another page of the same site; siblings nobody listed stay out', async () => {
+  const core = crawlOutCore();
+  const display = createDisplayAdapterStub();
+  const day = new Date(Date.now() + 7 * DAY_MS);
+  const at = (hour, minute = 0, plusDays = 0) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + plusDays, hour, minute, 0));
+  const listing = 'https://club.example/en/events/';
+  const post = 'https://club.example/en/2026/11/bear-cave-8/';
+  const pages = {
+    'https://agg.example/events/': { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', ticketUrl: listing, isBearEvent: true },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(2, 0, 3), timezone: 'UTC', bar: 'The Cellar', website: post, isBearEvent: true }
+    ] },
+    [listing]: { events: [
+      { title: 'Bear Scottish Night', startDate: at(19), endDate: at(23), timezone: 'UTC', bar: 'The Hall', address: '1 Hall St, Springfield' },
+      { title: 'Bear Cave', startDate: at(21, 0, 2), endDate: at(1, 0, 3), timezone: 'UTC', bar: 'The Cellar', address: '2 Cellar St, Springfield' },
+      { title: 'Bear Pub', startDate: at(19, 0, 5), endDate: at(23, 0, 5), timezone: 'UTC', bar: 'The Pub', address: '3 Pub St, Springfield' }
+    ] },
+    [post]: { events: [] }
+  };
+  const { httpAdapter, parsers } = createCrawlHarness(pages);
+  const config = { config: {}, parsers: [
+    { name: 'Bear Listing', siteRole: 'aggregator', urls: ['https://agg.example/events/'], maxAdditionalUrls: 1, ai: CRAWL_AI }
+  ] };
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let results;
+  try { results = await core.processEvents(config, httpAdapter, display, parsers); } finally { console.log = original; }
+  const events = results.parserResults[0].events;
+  const ms = (value) => SharedCore.toEpochMillis(value);
+  const cave = events.find(event => event.title === 'Bear Cave');
+  assert.ok(cave, events.map(event => event.title).join(', '));
+  assert.equal(ms(cave.endDate), at(1, 0, 3).getTime(), 'the end the site\'s own listing states');
+  assert.equal(cave.address, '2 Cellar St, Springfield');
+  assert.equal(cave.website, post, 'the record keeps its own link');
+  assert.ok(!events.some(event => event.title === 'Bear Pub'), 'a sibling no record points at is never added');
+  assert.ok(logs.some(line => line.startsWith('🧭🏠 CRAWL-OUT SAME SITE: Bear Listing — 1 record(s)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
+  assert.ok(logs.some(line => line.includes('🧭 CRAWL-OUT: "Bear Cave" ← ' + listing + ' (another page of the site its link points into)')), logs.filter(line => line.includes('CRAWL-OUT')).join('\n'));
 });

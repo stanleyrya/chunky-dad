@@ -998,6 +998,168 @@ function clearBearVerdict(verdicts, core, identity) {
 // (or hand-curated) must not come back as cards.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// PLACE CHECK: what a card can say about WHERE, from the record alone.
+// The route line prints the venue, the street and the pin; none of them says
+// whether the three agree, or where the pin came from. This reads the
+// record's own stamps (pinSource, _geoPoiName, _geoPoiBarMatch), data/bars
+// and the city config, and returns one line with a level for the card:
+//   ok    — the pin stands on a bar of the owner's list, under its name
+//   note  — nothing to compare the pin with; says where the pin came from
+//   check — two place facts do not agree, or the pin is approximate / absent
+//   warn  — the pin is far from the listed bar it is named for, or outside
+//           the city
+// A report, never a decision: nothing is withheld or rewritten by it, and it
+// makes no lookup. Returns null when the record states no place at all.
+// ---------------------------------------------------------------------------
+const PLACE_CHECK_SAME_KM = 0.15;
+const PLACE_CHECK_FAR_KM = 1;
+const PLACE_CHECK_CENTRE_KM = 0.05;
+const PLACE_CHECK_CITY_FLOOR_KM = 40;
+// Words a venue name carries that name no venue ("The Eagle Bar" / "Eagle").
+const PLACE_NAME_FILLER = new Set(['the', 'a', 'at', 'and', 'of', 'by', 'in', 'on', 'le', 'la', 'el', 'bar', 'club', 'pub', 'lounge', 'hotel', 'resort', 'house', 'nightclub', 'cafe', 'restaurant', 'saloon', 'tavern', 'room']);
+
+function placeNameTokens(name, core, cityKey) {
+    const folded = (typeof core.foldDiacritics === 'function' ? core.foldDiacritics(String(name || '')) : String(name || '')).toLowerCase();
+    const cityConfig = cityKey && core.cities ? core.cities[cityKey] : null;
+    const cityWords = new Set([String(cityKey || '').replace(/-/g, ' '), ...((cityConfig && Array.isArray(cityConfig.patterns)) ? cityConfig.patterns : [])]
+        .join(' ').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+    const all = folded.replace(/['’`]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+    const named = all.filter((token) => !PLACE_NAME_FILLER.has(token) && !cityWords.has(token));
+    // A name made of filler alone ("Club Cafe") is still a name.
+    return named.length > 0 ? named : all;
+}
+
+// Two spellings of one venue: one name inside the other once filler words
+// and the city's own name are set aside ("Lumberyard" / "The Lumber Yard
+// Bar"), or a distinctive word in common ("Wilde Playhouse at the Gifford
+// House" / "Purgatory Gifford House").
+function isSamePlaceName(nameA, nameB, core, cityKey) {
+    const a = placeNameTokens(nameA, core, cityKey);
+    const b = placeNameTokens(nameB, core, cityKey);
+    if (a.length === 0 || b.length === 0) return false;
+    const squashA = a.join('');
+    const squashB = b.join('');
+    if (squashA.length >= 3 && squashB.length >= 3 && (squashA.includes(squashB) || squashB.includes(squashA))) return true;
+    return a.some((token) => token.length >= 6 && b.includes(token));
+}
+
+// The door numbers an address states: the digit runs of its first
+// comma-part that holds one ("12 Old Quebec Street", "Fuggerstraße 37").
+function placeDoorNumbers(address) {
+    const part = String(address || '').split(',').map((piece) => piece.trim()).find((piece) => /\d/.test(piece)) || '';
+    const range = part.match(/\b(\d{1,5})\s*[-–]\s*(\d{1,5})\b/);
+    const numbers = (part.match(/\b\d{1,5}\b/g) || []).map(Number);
+    if (range) {
+        const low = Math.min(Number(range[1]), Number(range[2]));
+        const high = Math.max(Number(range[1]), Number(range[2]));
+        if (high - low <= 40) for (let n = low; n <= high; n++) numbers.push(n);
+    }
+    return [...new Set(numbers)];
+}
+
+// What kind of thing the saved maps link is: the listed place itself, the
+// pin, or a search for words (which a map may answer with another door).
+function classifyMapsLink(url, core) {
+    const text = typeof url === 'string' ? url.trim() : '';
+    if (!text) return '';
+    if (/place_id[:=]/i.test(text)) return 'place';
+    if (/(?:goo\.gl|maps\.app)/i.test(text)) return 'short';
+    const match = /[?&](?:query|q|destination)=([^&#]*)/.exec(text);
+    if (!match) return 'other';
+    let query = match[1].replace(/\+/g, ' ');
+    try { query = decodeURIComponent(query); } catch (_) { /* keep raw */ }
+    return core && typeof core.isCoordinatePair === 'function' && core.isCoordinatePair(query.trim()) ? 'pin' : 'search';
+}
+
+function buildPlaceCheck(event, core) {
+    if (!event || typeof event !== 'object' || !core) return null;
+    const text = (value) => (typeof value === 'string' ? value.trim() : '');
+    const bar = text(event.bar) || text(event.venue);
+    const address = text(event.address);
+    const pin = text(event.location) && core.isCoordinatePair(text(event.location)) ? text(event.location) : '';
+    const cityKey = text(event.city).toLowerCase();
+    const mapsLink = classifyMapsLink(event.gmaps, core);
+    if (!bar && !address && !pin) return null;
+    const distance = (km) => core.formatEvidenceDistance(km);
+    const rank = { ok: 0, note: 1, check: 2, warn: 3 };
+    let level = 'note';
+    const lines = [];
+    const say = (lineLevel, line) => { lines.push({ level: lineLevel, text: line }); if (rank[lineLevel] > rank[level]) level = lineLevel; };
+    const facts = { pinSource: text(event.pinSource), mapsLink };
+    if (!pin) {
+        level = 'check';
+        say('check', bar && address ? 'No map pin: the venue and street are words only, nothing placed them'
+            : bar ? 'No map pin and no street: the venue is a name only'
+                : 'No map pin: the street was not placed');
+        return { level, text: lines[0].text, lines, facts };
+    }
+    const cityBars = cityKey ? core.getCuratedCityBars(cityKey) : null;
+    const named = cityBars && bar ? core.findCuratedBarByName(cityBars, bar) : null;
+    const atDoor = !named && cityBars ? core.findCuratedBarByPlace(cityBars, pin, address) : null;
+    if (named) {
+        facts.listedBar = named.name;
+        const km = typeof named.coordinates === 'string' ? core.coordinatePairDistanceKm(pin, named.coordinates) : null;
+        if (km === null) {
+            say('note', `${named.name} is on your bars list without a pin of its own`);
+        } else {
+            facts.listedBarKm = km;
+            if (km <= PLACE_CHECK_SAME_KM) { level = 'ok'; lines.push({ level: 'ok', text: `Pin is on your listed bar (${distance(km)} off)` }); }
+            else say(km > PLACE_CHECK_FAR_KM ? 'warn' : 'check', `Pin is ${distance(km)} from your listed bar ${named.name}`);
+        }
+        const pageDoors = placeDoorNumbers(address);
+        const listedDoors = placeDoorNumbers(named.address);
+        if (text(event.addressSource) !== 'curated' && pageDoors.length > 0 && listedDoors.length > 0 && !pageDoors.some((n) => listedDoors.includes(n))) {
+            say('check', `The street on the card (${address.split(',')[0].trim()}) is not the listed door of ${named.name} (${String(named.address).split(',')[0].trim()})`);
+        }
+    } else if (atDoor) {
+        facts.listedBar = atDoor.name;
+        const km = typeof atDoor.coordinates === 'string' ? core.coordinatePairDistanceKm(pin, atDoor.coordinates) : null;
+        if (km !== null) facts.listedBarKm = km;
+        if (!bar || isSamePlaceName(bar, atDoor.name, core, cityKey)) {
+            level = 'ok';
+            lines.push({ level: 'ok', text: `Pin is on your listed bar ${atDoor.name}${km !== null ? ` (${distance(km)} off)` : ''}` });
+        } else {
+            say('check', `Pin is at the door of your listed bar ${atDoor.name}, but the card names “${bar}”`);
+        }
+    } else {
+        const source = facts.pinSource;
+        const poi = text(event._geoPoiName);
+        const where = source === 'page' ? 'pin stated by the page'
+            : source === 'geocoded-exact' ? 'pin looked up from the street'
+                : source === 'geocoded-approx' ? 'approximate pin, looked up from the area and not a street door'
+                    : source === 'maps-link' ? 'pin read from the page’s map link'
+                        : source === 'curated' || source === 'curated-geocoded' ? 'pin from your curated data'
+                            : 'where the pin came from was not recorded';
+        say(source === 'geocoded-approx' ? 'check' : 'note', `Not a bar on your list; ${where}`);
+        if (poi && bar && event._geoPoiBarMatch === false && !isSamePlaceName(bar, poi, core, cityKey)) {
+            say('check', `The map names that spot “${poi}”, the card says “${bar}”`);
+        } else if (poi && bar && isSamePlaceName(bar, poi, core, cityKey)) {
+            lines.push({ level: 'ok', text: `The map names that spot “${poi}”` });
+        }
+    }
+    // The pin against the city the card is filed under: its centre point
+    // itself (a lookup that fell back to the city), or farther out than
+    // anything the city's own bars list reaches.
+    const centre = cityKey ? core.getCityCenterCoordinatePair(cityKey) : null;
+    const centreKm = centre ? core.coordinatePairDistanceKm(pin, centre) : null;
+    if (centreKm !== null) {
+        facts.cityKm = centreKm;
+        const cityName = cityKey.replace(/-/g, ' ');
+        let reach = 0;
+        for (const listed of (cityBars || [])) {
+            const km = listed && typeof listed.coordinates === 'string' ? core.coordinatePairDistanceKm(listed.coordinates, centre) : null;
+            if (km !== null && km > reach) reach = km;
+        }
+        const limit = Math.max(PLACE_CHECK_CITY_FLOOR_KM, reach * 1.5);
+        if (centreKm <= PLACE_CHECK_CENTRE_KM && !named && !atDoor) say('check', `Pin is the centre point of ${cityName}, not a venue`);
+        else if (centreKm > limit) say('warn', `Pin is ${distance(centreKm)} from the centre of ${cityName}`);
+    }
+    if (mapsLink === 'search' && level !== 'ok') lines.push({ level: 'note', text: 'The maps link is a search for the words, not this pin' });
+    const worst = lines.filter((line) => line.level === level);
+    return { level, text: (worst[0] || lines[0]).text, lines, facts };
+}
+
 function loadCuratedBars(root = repoRoot) {
     const barsDir = path.join(root, 'data', 'bars');
     const bars = {};
@@ -1225,6 +1387,8 @@ function buildReviewDisplayContext(event, payload, core, extras = {}) {
         bearIdentity: buildBearCardIdentity(event, core),
         isBearEvent: event.isBearEvent === true,
         barSource: typeof event.barSource === 'string' ? event.barSource : '',
+        // What the place facts say about each other (buildPlaceCheck).
+        placeCheck: buildPlaceCheck(event, core),
         favicon: typeof event.favicon === 'string' ? event.favicon : '',
         changeContext,
         notesChanges,
@@ -1267,6 +1431,17 @@ function buildReviewDisplayContext(event, payload, core, extras = {}) {
         slotWins: Array.isArray(event._slotWins) ? event._slotWins.map((entry) => entry && entry.from ? `${entry.from} (${entry.fromCadence || 'unknown'})` : '').filter(Boolean).slice(0, 3) : [],
         slotTakeover: event._slotTakeover && typeof event._slotTakeover === 'object' ? { from: String(event._slotTakeover.from || ''), fromCadence: String(event._slotTakeover.fromCadence || '') } : null,
         venueOverlaps: Array.isArray(event._venueOverlap) ? event._venueOverlap.map((entry) => entry && (entry.withTitle || entry.title)).filter(Boolean).slice(0, 3) : [],
+        // A saved event this reading was held away from (`_refusedFolds`),
+        // or whose slot it sits in while the run matched nothing to it
+        // (`_sameSlotAsSaved`, SharedCore.buildGoneFromSourceCandidates):
+        // approving the card as new leaves both on the calendar, so the
+        // card names the saved one.
+        refusedFolds: Array.isArray(event._refusedFolds)
+            ? event._refusedFolds.filter((fold) => fold && typeof fold === 'object').slice(0, 2).map((fold) => ({ title: String(fold.title || ''), startDate: fold.startDate || null, contradiction: String(fold.contradiction || '') }))
+            : [],
+        sameSlotAsSaved: Array.isArray(event._sameSlotAsSaved)
+            ? event._sameSlotAsSaved.filter((slot) => slot && typeof slot === 'object').slice(0, 2).map((slot) => ({ title: String(slot.title || ''), startDate: slot.startDate || null, endDate: slot.endDate || null, bar: String(slot.bar || ''), place: String(slot.place || ''), hours: String(slot.hours || ''), sameName: slot.sameName === true }))
+            : [],
         image,
         imageOrientation: image ? core.classifyImageOrientation(image) : 'unknown',
         imageDimensions: image ? core.getImageDimensionsFromUrl(image) : null,
@@ -2277,6 +2452,7 @@ function buildDeck(runPayload, store, options = {}) {
         flags: [display.bigDrift && 'a big change', display.aggregatorUnbacked && 'a listing nothing backs', display.loneCrawl && 'a lone page', display.imageReusedFrom && 'a reused picture'].filter(Boolean),
         clashes: [
             Array.isArray(display.venueOverlaps) && display.venueOverlaps.length > 0 && `overlaps ${display.venueOverlaps.join(', ')} at the venue`,
+            Array.isArray(display.sameSlotAsSaved) && display.sameSlotAsSaved.length > 0 && `sits in the slot of the saved ${display.sameSlotAsSaved.map((slot) => slot.title).join(', ')}`,
             Array.isArray(display.slotWins) && display.slotWins.length > 0 && `takes the slot from ${display.slotWins.join(', ')}`,
             display.slotTakeover && display.slotTakeover.from && `takes the slot of the saved ${display.slotTakeover.from}`
         ].filter(Boolean),
@@ -3166,6 +3342,9 @@ function summarizeTaggedDrops(payload, now = Date.now()) {
 }
 
 module.exports = {
+    buildPlaceCheck,
+    classifyMapsLink,
+    isSamePlaceName,
     summarizeTaggedDrops,
     NIGHT_COMPARE_FIELDS,
     FRIEND_ADVICE_FILE_NAME,

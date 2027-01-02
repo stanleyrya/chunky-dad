@@ -1149,7 +1149,7 @@ test('renderReviewCard (new event): whole flyer with a lightbox, zoned date + UT
   assert.ok(html.includes('>📌 40.7331, -74.0055</a>') && html.includes('>🧭 Route</a>'));
   assert.ok(html.includes('Furball · from furball.nyc · 📱 chunky-dad-nyc'), 'parser name, page host and target calendar');
   assert.ok(html.includes('>Rockbar</a> <span class="curated" title="curated bar">✓</span>') === false, 'no curated tick without a curated barSource');
-  assert.ok(html.includes('>🔗 furball.nyc/events/x</a>') && html.includes('>🎟 tickets.example/x</a>') && html.includes('>📸 @furballnyc</a>') && html.includes('>🗺 maps</a>'), 'links keep their path; only handles and the maps link get short labels');
+  assert.ok(html.includes('>🔗 furball.nyc/events/x</a>') && html.includes('>🎟 tickets.example/x</a>') && html.includes('>📸 @furballnyc</a>') && html.includes('>🗺 maps <span class="muted">· word search</span></a>'), 'links keep their path; only handles and the maps link get short labels');
   assert.ok(html.includes('💵 $20'));
   assert.ok(html.includes('class="thumb portrait"') && !html.includes('onclick=') && html.includes('src="https://furball.nyc/flyer-portrait.jpg"') && html.includes('aspect-ratio:800/1000'), 'portrait asset, whole, no inline handlers (the page wires taps)');
   assert.ok(!html.includes('class="evidence"') && !html.includes('provenance:'), 'no evidence blurb on the face');
@@ -1272,7 +1272,7 @@ test('renderReviewCard (bar): route line, distance from the city center, labelle
   assert.ok(html.includes('>🔗 thewoods.example/</a>') && !html.includes('📸'), 'blank links render no chip');
   assert.ok(html.includes('openstreetmap.org/export/embed.html'), 'inline map');
   assert.ok(html.includes('<li>BEAR NIGHT <span class="muted">— Sat, Feb 2</span></li>'));
-  assert.ok(html.includes('<li>pin is 4.1 km from nyc center</li>'));
+  assert.ok(!html.includes('<li>pin is 4.1 km from nyc center</li>'), 'the distance on the face is not repeated as evidence');
 });
 
 test('renderReviewCard: the brand site leads the links, a curated bar gets its tick, a stored verdict shows as the active button', () => {
@@ -1285,7 +1285,7 @@ test('renderReviewCard: the brand site leads the links, a curated bar gets its t
   const pageAt = html.indexOf('>🔗 redeyeny.com/</a>');
   assert.ok(brandAt !== -1 && pageAt !== -1 && brandAt < pageAt, 'the favicon (brand) site leads, the venue page follows');
   assert.ok(html.includes('>Red Eye</a> <span class="curated" title="curated bar">✓</span>'), 'curated bar tick');
-  assert.ok(html.includes('🐻 bear: the AI read it as bear') && html.includes('you said: 🐻 bear (2030-01-02)'), 'run verdict and the stored verdict both visible');
+  assert.ok(html.includes('🐻 bear: the AI read it as bear') && /you said: 🐻 bear \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\)/.test(html), 'run verdict and the stored verdict both visible');
   const same = renderReviewCard({ kind: 'new', key: 'k', proposal: { title: 'X', timezone: 'UTC', url: 'https://bearracuda.com/', changes: {} }, display: { favicon: 'https://www.bearracuda.com/' } }, ctx);
   assert.ok(!same.includes('🏷'), 'no brand chip when it is the same site as the event page');
 });
@@ -1305,7 +1305,7 @@ test('renderReviewBearRow: a maybe is said as a hold, never as a verdict; the ba
   const dropped = (reason) => ({ kind: 'dropped', title: 'Disco Night', dropReason: reason });
   const parked = { maybe: { stampedAt: '2030-01-02T03:04:05.000Z', on: '' } };
   const held = renderReviewBearRow(parked, dropped('manual store: maybe (parked 2030-01-02)'));
-  assert.ok(held.includes('🤔 held out of the calendar — your maybe') && held.includes('you parked this as a maybe (2030-01-02)'));
+  assert.ok(held.includes('🤔 held out of the calendar — your maybe') && /you parked this as a maybe \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\)/.test(held));
   assert.ok(!held.includes('dropped as not bear'), 'a maybe is not a not-bear');
   // Parked today, the run read it before: the drop reason still stands and the parking is said next to it.
   const fresh = renderReviewBearRow(parked, dropped('ai: no bear language'));
@@ -1600,8 +1600,8 @@ test('renderReviewCard: a card back for a second look shows the earlier verdict,
   }, display: {} };
   const html = renderReviewCard({ ...base, prior: { verdict: 'reject', stampedAt: '2026-09-16T12:13:11.506Z', reason: { tags: [], text: 'Image seems wrong?' }, drift: ['image', 'url'] } }, ctx);
   assert.ok(html.includes('class="prior"'));
-  assert.ok(html.includes('You rejected this on 2026-09-16 — “Image seems wrong?”'));
-  assert.ok(html.includes('changed since: image, url'));
+  assert.match(html, /You rejected this on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})? — “Image seems wrong\?”/);
+  assert.ok(html.includes('changed since: picture, event page'));
   assert.ok(!renderReviewCard(base, ctx).includes('class="prior"'), 'no prior, no row');
 });
 
@@ -1626,7 +1626,7 @@ test('renderReviewCard: a night back because it differs from a decided sibling n
     bar: 'Eagle Wilton Manors', address: '2209 Wilton Dr', city: 'fort-lauderdale', location: '', source: 'ai-web', url: '', ticketUrl: '', image: '', cover: '', description: '', changes: {}
   }, display: {} };
   const html = renderReviewCard({ ...base, prior: { verdict: 'approve', stampedAt: '2026-09-18T13:42:00.000Z', reason: null, drift: ['image'], night: '2026-11-06' } }, ctx);
-  assert.ok(html.includes("You approved this party's 2026-11-06 night on 2026-09-18. This night differs: image."), html);
+  assert.match(html, /You approved this party's Fri, Nov 6(?:, 2026)? night on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\. This night differs: picture\./);
 
   const merge = { kind: 'merge', key: 'event|bear happy hour|rawhide|2027-01-30', proposal: { ...base.proposal, title: 'Bear Happy Hour at Rawhide', bar: 'Rawhide', existingTitle: 'Bear Happy Hour',
     changes: { title: { from: 'Bear Happy Hour', to: 'Bear Happy Hour at Rawhide' }, bar: { from: 'Check instagram for this week’s location.', to: 'Rawhide' } } },
@@ -1759,10 +1759,10 @@ test('renderReviewCard: a verdict that reached the card through the party fold n
   };
   const folded = renderReviewCard({ kind: 'dropped', key: 'dropped|jockstrap|eaglenyc', proposal,
     display: { bearVerdict: 'not_bear', bearVerdictStampedAt: '2026-09-20T14:44:19.000Z', bearVerdictOn: '🩲 JOCKSTRAP WEDNESDAY | 🎧 DJ <MITCH> | $20 CASH COVER' } }, ctx);
-  assert.ok(folded.includes('you said: 🚫 not bear (2026-09-20) — on the same party, listed as “🩲 JOCKSTRAP WEDNESDAY | 🎧 DJ &lt;MITCH&gt; | $20 CASH COVER”'), folded.match(/bear-stored[^<]*/));
+  assert.ok(/you said: 🚫 not bear \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\) — on the same party/.test(folded) && folded.includes('— on the same party, listed as “🩲 JOCKSTRAP WEDNESDAY | 🎧 DJ &lt;MITCH&gt; | $20 CASH COVER”'), folded.match(/bear-stored[^<]*/));
   const exact = renderReviewCard({ kind: 'dropped', key: 'dropped|jockstrap|eaglenyc', proposal,
     display: { bearVerdict: 'not_bear', bearVerdictStampedAt: '2026-09-20T14:44:19.000Z', bearVerdictOn: '' } }, ctx);
-  assert.ok(exact.includes('you said: 🚫 not bear (2026-09-20)</span>'), 'a verdict on this very title says nothing more');
+  assert.match(exact, /you said: 🚫 not bear \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\)<\/span>/, 'a verdict on this very title says nothing more');
 });
 
 test('the review page offers the three left-swipe answers, a one-tap Not bear, and the Waiting section — and its scripts parse', () => {
@@ -2295,8 +2295,8 @@ test('renderReviewCard (verdict-conflict): both verdicts side by side with their
   }, display: {} }, ctx);
   assert.ok(html.includes('⚖️ You said both') && html.includes('→ bear · ← not bear · 2 rows this run'));
   assert.ok(html.includes('<h2>Underwear Night and Contest</h2>') && html.includes('Dallas Eagle') && html.includes('525 S Riverfront Blvd'));
-  assert.ok(html.includes('class="verdict is-bear"><b>🐻 bear</b><small>you said on 2026-10-06<br>as “Underwear Night and Contest 2026”</small>'), html);
-  assert.ok(html.includes('class="verdict is-not-bear"><b>🚫 not bear</b><small>you said on 2026-09-21<br>on this title</small>'), html);
+  assert.match(html, /class="verdict is-bear"><b>🐻 bear<\/b><small>you said on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?<br>as “Underwear Night and Contest 2026”<\/small>/);
+  assert.match(html, /class="verdict is-not-bear"><b>🚫 not bear<\/b><small>you said on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?<br>on this title<\/small>/);
   assert.ok(html.includes('the same title at this place') && html.includes('(dropped — manual store: not_bear (verdict stamped 2026-09-21))'));
   assert.ok(html.includes('src="https://x/underwear.jpg"'));
   assert.ok(!html.includes('<button'), 'the swipe is the verdict — no buttons');
@@ -2819,7 +2819,7 @@ test('gone card and audit page: the proof the card rests on has its own line; a 
     proof: { kind: 'listing-covers', at: '2030-11-09T12:40:00.000Z', detail: 'the site\'s listing covers 2030-11-20 and does not carry it (checked 2030-11-09)' }
   }), display: {} }, ctx);
   assert.ok(listing.includes('🧾 Proof: the site\'s listing covers 2030-11-20 and does not carry it (checked 2030-11-09)'), listing);
-  assert.ok(listing.includes('🔎 deep check (2030-11-09): the site removed it'));
+  assert.match(listing, /🔎 deep check \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\): the site removed it/);
   const page = renderReviewCard({ kind: 'gone', key: 'gone|la|UID1', proposal: proposal({
     proof: { kind: 'page-gone', url: 'https://eaglela.com/events/calf-night/', status: 404, at: '2030-11-09T12:00:00.000Z', detail: 'its own page answers HTTP 404 (https://eaglela.com/events/calf-night/, 2030-11-09)' }
   }), display: {} }, ctx);
@@ -2827,7 +2827,7 @@ test('gone card and audit page: the proof the card rests on has its own line; a 
   assert.ok(!page.includes('🔎 deep check'), 'no listing check ran: no line for one');
   // A card from a run saved before the rule (the deck re-renders saved runs): the old stamp is not dressed up as proof.
   const old = renderReviewCard({ kind: 'gone', key: 'gone|la|UID1', proposal: proposal({ deepCheck: { verdict: 'site-removed', at: '2030-11-09T12:40:00.000Z' } }), display: {} }, ctx);
-  assert.ok(old.includes('🔎 deep check (2030-11-09): not found in the text read (no proof by itself)'));
+  assert.match(old, /🔎 deep check \([A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?\): not found in the text read \(no proof by itself\)/);
   assert.ok(!old.includes('the site removed it') && !old.includes('🧾 Proof:'));
 
   const audit = renderSourceAuditPage({ version: 1, runs: [], hosts: {
@@ -3007,8 +3007,14 @@ test('describeBearSource / describeEventTags: why it is on the site and what app
   assert.strictEqual(describeBearSource('keyword'), '🐻 bear: a bear word in its name or description');
   assert.strictEqual(describeEventTags([], false), '');
   const line = describeEventTags(['leather', 'kink'], false);
-  assert.ok(line.includes('Approving also saves the tags') && line.includes('<b>Leather</b>') && !line.includes('<b>Kink</b>') && line.includes('bold keeps'), line);
-  assert.ok(describeEventTags(['kink'], true).includes('Tags it would carry') && !describeEventTags(['kink'], true).includes('bold keeps'));
+  assert.ok(line.includes('Approving saves:') && line.includes('<span class="tag-chip keeps" data-tag="leather">Leather<span class="by">AI</span></span>') && line.includes('<span class="tag-chip" data-tag="kink">Kink') && line.includes('orange keeps a not-bear night'), line);
+  assert.ok(describeEventTags(['kink'], true).includes('Tags it would carry') && !describeEventTags(['kink'], true).includes('orange keeps'));
+  // Who gave each tag: your stored verdict, a festival's dates, a rule on the bar's mark, or the AI.
+  const by = describeEventTags(['kink', 'bear-crowd', 'bear-run', 'leather'], false, false, { ownerTags: ['kink'], bearSource: 'tagged (bear-crowd: a beer bust at Lone Star Saloon, a bear bar)' });
+  assert.ok(by.includes('>Kink<span class="by">you</span>') && by.includes('>Bear crowd<span class="by">rule</span>') && by.includes('>Bear run<span class="by">festival</span>') && by.includes('>Leather<span class="by">AI</span>'), by);
+  assert.ok(describeEventTags(['bear-crowd'], false, false, { bearSource: 'manual-tagged (verdict store 2026-11-18)' }).includes('>Bear crowd<span class="by">you</span>'), 'a tag only you give, with no rule named, is yours');
+  const onBear = describeEventTags(['leather'], false, true);
+  assert.ok(onBear.includes('🏷 Approving saves:') && onBear.includes('class="tag-chip"') && !onBear.includes('keeps'), 'on a bear night a tag only describes');
 });
 
 test('party card: a saved party shown whole — flyer, night, why it is on the site, its tags, every night it covers (owner 2026-11-14)', () => {
@@ -3099,13 +3105,13 @@ test('review cards: a removed night says so — the dropped row names the remova
 
   const card = renderReviewCard({ kind: 'new', key: 'k', proposal: { kind: 'new', key: 'k', title: 'UNDERBEAR PARTY', startDate: '2030-10-04T02:00:00.000Z', endDate: '2030-10-04T06:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', changes: {} },
     display: { removedNight: { removedAt: '2026-12-11T17:42:39.961Z', title: 'Underbear Party', reason: 'date-moved', proof: '', statedBy: 'Furball', broughtBackAt: '' } } }, buildReviewCtx());
-  assert.match(card, /🕳️ you removed this night on 2026-12-11 — Furball states it again/);
+  assert.match(card, /🕳️ you removed this night on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})? — Furball states it again/);
   const back = renderReviewCard({ kind: 'new', key: 'k', proposal: { kind: 'new', key: 'k', title: 'Underbear Party', startDate: '2030-10-04T02:00:00.000Z', endDate: '2030-10-04T06:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', changes: {} },
     display: { removedNight: { removedAt: '2026-12-11T17:42:39.961Z', statedBy: 'Thotyssey', broughtBackAt: '2026-12-12T09:00:00.000Z' } } }, buildReviewCtx());
-  assert.match(back, /🕳️ you removed this night on 2026-12-11 and brought it back on 2026-12-12/);
+  assert.match(back, /🕳️ you removed this night on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})? and brought it back on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{4})?/);
 
   const viaRow = renderReviewBearRow({ bearVerdict: 'not_bear', bearVerdictStampedAt: '2026-12-11', bearVerdictVia: { title: 'Bear It Zine – GO DEEPER Magazine Tour', source: 'Red Eye NY', signal: 'place-exact-start' } }, { kind: 'dropped', dropReason: 'manual store: not_bear (verdict stamped 2026-12-11) — the same night as "Bear It Zine – GO DEEPER Magazine Tour" (Red Eye NY), by place-exact-start' });
-  assert.match(viaRow, /you said: 🚫 not bear \(2026-12-11\) — on the same night, listed by Red Eye NY as “Bear It Zine – GO DEEPER Magazine Tour”/);
+  assert.match(viaRow, /you said: 🚫 not bear \(Fri, Dec 11\) — on the same night, listed by Red Eye NY as “Bear It Zine – GO DEEPER Magazine Tour”/);
 });
 
 // ---------------------------------------------------------------------------
@@ -3190,4 +3196,168 @@ test('series save: the deck page carries the waiting list, the mode and a card t
   const enforcedDeck = reviewQueue.buildDeck(enforced, reviewQueue.emptyDecisionStore(), { curatedBars: {} });
   const enforcedHtml = renderReviewPage(enforcedDeck, { runs: [], scriptName: 'display-saved-run', ctx: { ...buildReviewCtx(), seriesSaveMode: enforcedDeck.seriesSave.mode } });
   assert.ok(enforcedHtml.includes('recurring — the phone writes it once approved') && enforcedHtml.includes('"seriesSaveMode":"enforce"'));
+});
+
+test('the route line carries the place check under it: an all-clear is one green line, a disagreement leads in its colour, and the maps chip says what the link is', () => {
+  const { renderReviewRouteLine, renderReviewPlaceCheck } = require('../tools/serve-results');
+  const ctx = buildReviewCtx();
+  const ok = renderReviewPlaceCheck({ level: 'ok', lines: [{ level: 'ok', text: 'Pin is on your listed bar (4 m off)' }, { level: 'note', text: 'extra' }] });
+  assert.equal(ok, '<div class="place-check pc-ok"><div class="pc-line pc-ok"><span class="pc-mark">✓</span> Pin is on your listed bar (4 m off)</div></div>');
+  const check = renderReviewPlaceCheck({ level: 'check', lines: [{ level: 'note', text: 'Not a bar on your list; pin looked up from the street' }, { level: 'check', text: 'The map names that spot “<b>”, the card says “X”' }] });
+  assert.ok(check.indexOf('pc-line pc-check') < check.indexOf('pc-line pc-note'), 'the worst line leads');
+  assert.ok(check.includes('&lt;b&gt;'), 'page words are escaped');
+  assert.equal(renderReviewPlaceCheck(null), '');
+  const line = renderReviewRouteLine(ctx, { bar: 'Rockbar', address: '185 Christopher St', city: 'nyc', coordinates: '40.7327, -74.0097', check: { level: 'warn', lines: [{ level: 'warn', text: 'Pin is 4.2 km from your listed bar Rockbar' }] } });
+  assert.match(line, /<div class="line route">.*<\/div><div class="place-check pc-warn">.*Pin is 4\.2 km from your listed bar Rockbar/);
+  const base = { title: 'T', startDate: '2030-10-04T02:00:00.000Z', timezone: 'America/New_York', bar: 'Rockbar', city: 'nyc', location: '40.7327, -74.0097' };
+  const html = renderReviewCard({ kind: 'new', key: 'k', proposal: base, display: { gmaps: 'https://www.google.com/maps/search/?api=1&query=Rockbar%2C%20185%20Christopher%20St', placeCheck: { level: 'ok', lines: [{ level: 'ok', text: 'Pin is on your listed bar (0 m off)' }] } } }, ctx);
+  assert.ok(html.includes('Pin is on your listed bar (0 m off)'));
+  assert.ok(html.includes('· word search</span></a>'), 'a maps link that searches for words says so');
+  const pinned = renderReviewCard({ kind: 'new', key: 'k', proposal: base, display: { gmaps: 'https://www.google.com/maps/search/?api=1&query=40.7327%2C-74.0097' } }, ctx);
+  assert.ok(pinned.includes('· the pin</span></a>'));
+});
+
+test('the twin card keeps both copies inside the card: its columns may shrink below their longest link', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('.twin-pair { display:grid; grid-template-columns:minmax(0, 1fr);'), 'a plain 1fr column grows to its longest unbreakable line');
+  assert.match(html, /\.twin-side \{[^}]*min-width:0;[^}]*overflow-wrap:anywhere;/);
+});
+
+test('the second-look row names what changed in words, never in field code names', () => {
+  const { renderReviewPriorRow } = require('../tools/serve-results');
+  const html = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T10:00:00.000Z', drift: ['startDate', 'endDate', 'location', 'shortName', 'ticketUrl'] });
+  assert.ok(html.includes('Back for a second look: changed since: start, end, pin, short name, tickets.'), html);
+  assert.ok(!/startDate|endDate|shortName/.test(html));
+});
+
+test('notes change rows read in words: the bear verdict as the bear row says it, a yes/no line as yes or no, one picture once', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'merge', key: 'k', proposal: {
+    kind: 'merge', title: 'T', startDate: '2030-10-04T02:00:00.000Z', timezone: 'America/New_York', city: 'nyc', changes: {}
+  }, display: { notesChanges: [
+    { key: 'bearSource', from: 'manual-bear (verdict store 2026-10-06)', to: 'manual-tagged (verdict store 2026-11-18)' },
+    { key: 'timeUnknown', from: 'true', to: '' },
+    { key: 'image', from: 'https://a.example/old.png', to: 'https://a.example/new.png' },
+    { key: 'imageVertical', from: 'https://a.example/old.png', to: 'https://a.example/new.png' },
+    { key: 'imageHorizontal', from: '', to: 'https://a.example/wide.png' }
+  ] } }, ctx);
+  assert.ok(html.includes('🐻 bear, because you said so on Oct 6') && html.includes('🏷 not bear, kept because you tagged it on Nov 18'), 'the verdict is worded, not coded');
+  assert.ok(!html.includes('manual-bear (verdict store'));
+  assert.match(html, /data-field="timeUnknown">.*?<span class="was">yes<\/span><span class="arrow">→<\/span><span class="now">no<\/span>/);
+  assert.ok(html.includes('data-field="image"') && !html.includes('data-field="imageVertical"'), 'the portrait row that repeats the image row is left out');
+  assert.ok(html.includes('data-field="imageHorizontal"'), 'a picture row with values of its own stays');
+});
+
+test('the series correction card says which way each swipe goes', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'series-change', key: 'series-change|beer blast|eaglenyc|uid', proposal: {
+    kind: 'series-change', title: 'Beer Blast', existingTitle: 'Beer Blast', startDate: '2030-10-06T21:00:00.000Z', endDate: '2030-10-07T08:00:00.000Z',
+    timezone: 'America/New_York', bar: 'Eagle NYC', city: 'nyc', source: 'Eagle NYC', seriesUid: 'uid', seriesNights: ['2030-10-06'],
+    changes: { endDate: { from: '04:00', to: '22:00' } }
+  }, display: {} }, ctx);
+  assert.ok(html.includes('→ Approve = you will correct the series yourself') && html.includes('← Not yet = not a correction'), html);
+  assert.ok(!/\bYes = |\bNo = /.test(html), 'the buttons are Approve and Not yet, not Yes and No');
+});
+
+test('the new-bar card says each fact once: one line per night, and the distance from the centre only on the face', () => {
+  const ctx = buildReviewCtx();
+  const html = renderReviewCard({ kind: 'bar', key: 'bar|nyc|some hall', proposal: {
+    kind: 'bar', name: 'Some Hall', city: 'nyc', address: '1 Main St', coordinates: '40.7200, -74.0000', signals: ['geo-poi'],
+    sourceEvents: [{ title: 'Bear Tea', date: '2030-10-04T02:00:00.000Z' }, { title: 'Bear Tea', date: '2030-10-04T02:00:00.000Z' }, { title: 'Bear Tea', date: '2030-10-11T02:00:00.000Z' }],
+    evidence: ['pin is 0.9 km from nyc center', 'bar corroborated: geo-poi', '⚠️ pin is 61.0 km from nyc center']
+  }, display: {} }, ctx);
+  assert.equal(html.split('<li>Bear Tea').length - 1, 2, 'the same night twice is one line; another night stays');
+  assert.ok(/\d+ m from new york center/.test(html), 'the distance is on the face');
+  assert.ok(!html.includes('pin is 0.9 km from nyc center'), 'and not again in the evidence');
+  assert.ok(html.includes('bar corroborated: geo-poi') && html.includes('pin is 61.0 km from nyc center'), 'other evidence, and a warned distance, stay');
+});
+
+test('the filter tabs are one row that scrolls sideways, fades at a cut edge and keeps the tab in use on screen', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.match(html, /#filters \{[^}]*flex-wrap:nowrap;[^}]*overflow-x:auto;/, 'wrapped tabs pushed the Approve row below the fold at 664px');
+  assert.ok(html.includes('#filters .pill { flex:0 0 auto; white-space:nowrap; }'));
+  assert.ok(html.includes('#filters.cut-r {') && html.includes('#filters.cut-l {') && html.includes('#filters.cut-l.cut-r {'), 'a fade on each edge that hides tabs');
+  assert.ok(html.includes("row.classList.toggle('cut-r', row.scrollLeft + row.clientWidth < row.scrollWidth - 2)"));
+  assert.ok(html.includes("var on = row.querySelector('.pill.on');") && html.includes('row.scrollLeft = '), 'the row, not the page, scrolls to the tab in use');
+});
+
+test('tabs, link chips and route links take a 40px tap: an invisible box centred on each, and route lines far enough apart to keep the boxes off each other\'s words', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('.pill, a.chip, .route a { position:relative; }'));
+  assert.match(html, /\.pill::after, a\.chip::after, \.route a::after \{[^}]*position:absolute;[^}]*height:40px;[^}]*min-width:40px;/);
+  assert.ok(html.includes('.line.route { line-height:29px; }'), '18px of words + 11px: the box of the line below stops at this line\'s words');
+  assert.match(html, /#filters \{[^}]*padding:8px 0; margin:-8px 0;/, 'the tab row leaves its tap boxes room inside its own scroll box');
+});
+
+test('a day inside a sentence is worded in the event\'s own zone: "Sat, Nov 14", never "2026-11-14"; the deep check answers in words', () => {
+  const { reviewProseDay } = require('../tools/serve-results');
+  assert.equal(reviewProseDay('2026-12-05'), 'Sat, Dec 5', 'a bare day is that calendar day');
+  assert.equal(reviewProseDay('2026-11-15T03:30:00.000Z', 'America/Los_Angeles'), 'Sat, Nov 14', 'a timestamp is read in the event\'s zone');
+  assert.equal(reviewProseDay('2026-11-15T03:30:00.000Z', null), 'Sun, Nov 15', 'UTC without one');
+  assert.equal(reviewProseDay('2026-11-14T12:00:00.000Z', 'America/New_York', '2027-01-17T22:00:00.000Z'), 'Sat, Nov 14, 2026', 'the year shows only when it is not the event\'s own');
+  assert.equal(reviewProseDay('2026-11-14T12:00:00.000Z', 'Not/AZone'), 'Sat, Nov 14');
+  assert.equal(reviewProseDay(''), '');
+  assert.equal(reviewProseDay('garbage'), 'garbage');
+  const { renderReviewPriorRow } = require('../tools/serve-results');
+  const prior = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T18:00:00.000Z', night: '2026-12-05', drift: ['title'] }, { timezone: 'America/Chicago', startDate: '2026-12-13T03:00:00.000Z' });
+  assert.ok(prior.includes("You approved this party's Sat, Dec 5 night on Sat, Nov 14. This night differs: title."), prior);
+  const late = renderReviewPriorRow({ verdict: 'approve', stampedAt: '2026-11-14T03:00:00.000Z', drift: ['title'] }, { timezone: 'America/Los_Angeles', startDate: '2026-12-13T03:00:00.000Z' });
+  assert.ok(late.includes('You approved this on Sat, Nov 14.'), 'a swipe keeps its stored day, the one the verdict store lines name');
+  const ctx = buildReviewCtx();
+  const gone = (deepCheck) => renderReviewCard({ kind: 'gone', key: 'g', proposal: { kind: 'gone', reason: 'gone', title: 'T', startDate: '2026-12-31T05:00:00.000Z', timezone: 'America/New_York', city: 'nyc', uid: 'ABCDEFGH1', source: 'S', host: 'h.example', siteEvents: 3, missedRuns: 4, deepCheck } }, ctx);
+  assert.ok(gone({ verdict: 'unknown', at: '2026-12-30T10:00:00.000Z' }).includes('🔎 deep check (Wed, Dec 30): could not tell — the site’s own pages did not settle it either way'));
+  assert.ok(gone({ verdict: 'still-listed', at: '2026-12-30T10:00:00.000Z' }).includes('🔎 deep check (Wed, Dec 30): the site still lists it'));
+});
+
+test('an update whose new end is the 3 h default says so in the Ends row, as the date line does', () => {
+  const ctx = buildReviewCtx();
+  const card = (display) => renderReviewCard({ kind: 'merge', key: 'k', proposal: {
+    kind: 'merge', title: 'T', startDate: '2030-10-03T18:00:00.000Z', endDate: '2030-10-03T21:00:00.000Z', timezone: 'America/New_York', city: 'nyc',
+    changes: { startDate: { from: '2030-10-03T04:00:00.000Z', to: '2030-10-03T18:00:00.000Z' }, endDate: { from: '2030-10-04T03:59:00.000Z', to: '2030-10-03T21:00:00.000Z' } }
+  }, display }, ctx);
+  const defaulted = card({ endDefaulted: true });
+  assert.match(defaulted, /data-field="endDate">.*?<span class="now">5:00 PM <span class="chg-default">3 h default — no end listed<\/span><\/span>/);
+  assert.equal(defaulted.split('class="chg-default"').length - 1, 1, 'only the end is a default');
+  assert.ok(!card({}).includes('chg-default'), 'a stated end is printed as it is');
+});
+
+test('the compare-nights table says it scrolls sideways: a line of words and an edge that glows while columns are cut off', () => {
+  const html = renderReviewPage({ runId: 'r', cards: [], decided: [], counts: {} }, { runs: [], ctx: buildReviewCtx() });
+  assert.ok(html.includes('<div class="night-hint">↔ swipe the table sideways for every column</div><div class="night-table"><table>'));
+  assert.match(html, /\.night-table \{ overflow-x:auto;[^}]*no-repeat local,[^}]*no-repeat scroll;/, 'the glow stays, its cover scrolls with the table');
+  assert.ok(html.includes('@media (min-width:700px) { .night-hint { display:none; } }'));
+});
+
+test('renderReviewCard (new event): names the saved event it would stand beside — a refused fold, a taken slot', () => {
+  const ctx = buildReviewCtx();
+  const card = (display) => renderReviewCard({ kind: 'new', key: 'k', proposal: {
+    title: 'SPECIAL EVENT', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', timezone: 'America/Mexico_City',
+    bar: 'CC Slaughters', city: 'pv', source: 'ai-web', changes: {}
+  }, display: { parserName: 'BeefDip', pageHost: 'beefdip.com', ...display } }, ctx);
+  const slot = { title: 'CARNAVAL NIGHT: <MARDI GRAS>', startDate: '2027-01-29T04:00:00.000Z', endDate: '2027-01-29T11:00:00.000Z', bar: 'CC Slaughters', place: 'the same place', hours: 'the identical start and end', sameName: false };
+  const renamed = card({ sameSlotAsSaved: [slot] });
+  assert.ok(renamed.includes('🔁 same slot as the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” at CC Slaughters — the same place, the identical start and end; a rename? · approve = both on the calendar'), renamed.match(/🔁[^<]*/));
+  const again = card({ sameSlotAsSaved: [{ ...slot, title: 'Special Event', sameName: true }] });
+  assert.ok(again.includes('the same name, proposed again as new · approve = both on the calendar'));
+  // A refused fold names the same saved event: one badge, the refusal.
+  const refused = card({ sameSlotAsSaved: [slot], refusedFolds: [{ title: slot.title, startDate: slot.startDate, contradiction: 'destinations (a vs b)' }] });
+  assert.ok(refused.includes('🛑 not folded into the saved “CARNAVAL NIGHT: &lt;MARDI GRAS&gt;” — their destinations (a vs b) contradict · approve = both on the calendar'));
+  assert.ok(!refused.includes('🔁 same slot as the saved'));
+  assert.ok(!card({}).includes('same slot as the saved') && !card({}).includes('not folded into the saved'));
+});
+
+test('renderReviewCard (gone): an extra copy or a moved night does not say the site stopped listing it', () => {
+  const ctx = buildReviewCtx();
+  const card = (extra) => renderReviewCard({ kind: 'gone', key: 'gone|london|U1', proposal: {
+    kind: 'gone', city: 'london', uid: 'U1', title: 'BEEFMINCE: BOATMINCE', startDate: '2027-08-29T11:15:00.000Z', endDate: '2027-08-29T16:00:00.000Z', timezone: 'Europe/London',
+    bar: 'Westminster Pier', host: 'beefmince.com', source: 'BEEFMINCE', siteEvents: 12, horizonDay: '2027-08-29', misses: 66,
+    instead: { sameNight: [], sameTitle: [] }, ...extra
+  } }, ctx);
+  const duplicate = card({ reason: 'duplicate', duplicateOf: { uid: 'U2', title: 'BEEFMINCE: BOATMINCE' } });
+  assert.ok(duplicate.includes('and the run has matched nothing to this saved copy for <b>66 runs</b> in a row'));
+  assert.ok(!duplicate.includes('has not listed this one'));
+  assert.ok(duplicate.includes('The site does list it'));
+  assert.ok(card({ reason: 'moved' }).includes('the run has matched nothing to this saved copy for <b>66 runs</b>'));
+  assert.ok(card({ reason: 'gone' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
+  assert.ok(card({ reason: 'date-moved' }).includes('and has not listed this one for <b>66 runs</b> in a row'));
 });

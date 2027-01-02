@@ -2578,3 +2578,108 @@ test('series save: the exact file the deck hands over, read back as the publishe
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// buildPlaceCheck: what a card says about where — the pin against the listed
+// bar, the venue name against the door, the pin against the city.
+// ---------------------------------------------------------------------------
+const PLACE_CITIES = { nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'], coordinates: { lat: 40.7831, lng: -73.9712 } } };
+const PLACE_BARS = { nyc: [
+  { name: 'Rockbar', city: 'nyc', address: '185 Christopher St, New York, NY 10014', coordinates: '40.7326534, -74.0096996' },
+  { name: 'The Lumber Yard Bar', city: 'nyc', address: '9630 16th Ave SW, New York, NY', coordinates: '40.7400000, -73.9900000' }
+] };
+function placeCore() {
+  return rq.createDeckCore({ config: { cities: PLACE_CITIES } }, { curatedBars: PLACE_BARS });
+}
+
+test('buildPlaceCheck: a pin on the listed bar is an all-clear; a pin away from it is flagged by distance', () => {
+  const core = placeCore();
+  const on = rq.buildPlaceCheck({ bar: 'Rockbar NYC', address: '185 Christopher Street', city: 'nyc', location: '40.7326600, -74.0097000', pinSource: 'curated' }, core);
+  assert.equal(on.level, 'ok');
+  assert.match(on.text, /^Pin is on your listed bar \(\d+ m off\)$/);
+  const near = rq.buildPlaceCheck({ bar: 'Rockbar', city: 'nyc', location: '40.7366534, -74.0096996' }, core);
+  assert.equal(near.level, 'check');
+  assert.match(near.text, /^Pin is 4\d\d m from your listed bar Rockbar$/);
+  const far = rq.buildPlaceCheck({ bar: 'Rockbar', city: 'nyc', location: '40.7726534, -74.0096996' }, core);
+  assert.equal(far.level, 'warn');
+  assert.match(far.text, /^Pin is 4\.\d km from your listed bar Rockbar$/);
+});
+
+test('buildPlaceCheck: the street on the card against the listed door; a curated street is never compared with itself', () => {
+  const core = placeCore();
+  const other = rq.buildPlaceCheck({ bar: 'Rockbar', address: '43 W Washington St, New York', addressSource: 'page', city: 'nyc', location: '40.7326534, -74.0096996' }, core);
+  assert.equal(other.level, 'check');
+  assert.equal(other.text, 'The street on the card (43 W Washington St) is not the listed door of Rockbar (185 Christopher St)');
+  assert.equal(rq.buildPlaceCheck({ bar: 'Rockbar', address: 'New York, NY', city: 'nyc', location: '40.7326534, -74.0096996' }, core).level, 'ok', 'an address with no door number says nothing');
+  assert.equal(rq.buildPlaceCheck({ bar: 'Rockbar', address: 'Christopher St 185, 10014 New York', city: 'nyc', location: '40.7326534, -74.0096996' }, core).level, 'ok', 'the number after the street is the same door');
+});
+
+test('buildPlaceCheck: a pin at a listed door under another name is flagged; a spelling of the same name is not', () => {
+  const core = placeCore();
+  const spelling = rq.buildPlaceCheck({ bar: 'Lumberyard', city: 'nyc', location: '40.7400100, -73.9900000' }, core);
+  assert.equal(spelling.level, 'ok');
+  assert.match(spelling.text, /^Pin is on your listed bar The Lumber Yard Bar/);
+  const stranger = rq.buildPlaceCheck({ bar: '3 Dollar Bill', city: 'nyc', location: '40.7400100, -73.9900000', pinSource: 'geocoded-exact' }, core);
+  assert.equal(stranger.level, 'check');
+  assert.equal(stranger.text, 'Pin is at the door of your listed bar The Lumber Yard Bar, but the card names “3 Dollar Bill”');
+  assert.equal(rq.isSamePlaceName('Club Cafe', 'Club Café', core, 'nyc'), true, 'a name of filler words alone is still compared');
+  assert.equal(rq.isSamePlaceName('Wilde Playhouse at the Gifford House', 'Purgatory Gifford House', core, 'nyc'), true);
+  assert.equal(rq.isSamePlaceName('Radisson Hotel St. Louis Downtown', 'Washington University in St. Louis', core, ''), false);
+});
+
+test('buildPlaceCheck: off the list it says where the pin came from, and flags an approximate pin, a map name that differs, a city-centre pin, a pin outside the city and a missing pin', () => {
+  const core = placeCore();
+  const page = rq.buildPlaceCheck({ bar: 'Some Hall', address: '1 Main St', city: 'nyc', location: '40.7500000, -73.9800000', pinSource: 'page', gmaps: 'https://www.google.com/maps/search/?api=1&query=Some%20Hall%2C%201%20Main%20St' }, core);
+  assert.equal(page.level, 'note');
+  assert.equal(page.text, 'Not a bar on your list; pin stated by the page');
+  assert.ok(page.lines.some((line) => line.text === 'The maps link is a search for the words, not this pin'));
+  assert.equal(rq.buildPlaceCheck({ bar: 'Some Beach', city: 'nyc', location: '40.7500000, -73.9800000', pinSource: 'geocoded-approx' }, core).level, 'check');
+  const poi = rq.buildPlaceCheck({ bar: 'Club Sauna', city: 'nyc', location: '40.7500000, -73.9800000', pinSource: 'geocoded-exact', _geoPoiName: 'From Here with Love', _geoPoiBarMatch: false }, core);
+  assert.equal(poi.text, 'The map names that spot “From Here with Love”, the card says “Club Sauna”');
+  const samePoi = rq.buildPlaceCheck({ bar: 'Club Cafe', city: 'nyc', location: '40.7500000, -73.9800000', pinSource: 'geocoded-exact', _geoPoiName: 'Club Café', _geoPoiBarMatch: false }, core);
+  assert.equal(samePoi.level, 'note', 'an accent is not another place');
+  const centre = rq.buildPlaceCheck({ address: 'Venue TBA, New York', city: 'nyc', location: '40.7831, -73.9712', pinSource: 'page' }, core);
+  assert.equal(centre.text, 'Pin is the centre point of nyc, not a venue');
+  const away = rq.buildPlaceCheck({ bar: 'Some Hall', city: 'nyc', location: '34.0522, -118.2437', pinSource: 'page' }, core);
+  assert.equal(away.level, 'warn');
+  assert.match(away.text, /^Pin is \d+\.\d km from the centre of nyc$/);
+  const none = rq.buildPlaceCheck({ bar: 'Some Hall', address: '1 Main St', city: 'nyc' }, core);
+  assert.equal(none.level, 'check');
+  assert.match(none.text, /^No map pin/);
+  assert.equal(rq.buildPlaceCheck({ title: 'x', city: 'nyc' }, core), null, 'no place stated: the route line already says so');
+});
+
+test('classifyMapsLink: the listed place, the pin, a word search, a short link', () => {
+  const core = placeCore();
+  assert.equal(rq.classifyMapsLink('https://www.google.com/maps/place/?q=place_id:ChIJdaGX6E9ZwokRrcrhq8cMM-8', core), 'place');
+  assert.equal(rq.classifyMapsLink('https://www.google.com/maps/search/?api=1&query=40.7326534%2C%20-74.0096996', core), 'pin');
+  assert.equal(rq.classifyMapsLink('https://www.google.com/maps/search/?api=1&query=Rockbar%2C%20185%20Christopher%20St', core), 'search');
+  assert.equal(rq.classifyMapsLink('https://maps.app.goo.gl/Z2uEKG9jLScvRete8', core), 'short');
+  assert.equal(rq.classifyMapsLink('', core), '');
+});
+
+test('buildDeck: an event card carries its place check', () => {
+  const deck = deckOf(runPayload({ analyzedEvents: [newEvent({ location: '40.7326534, -74.0096996', pinSource: 'curated' })] }), rq.emptyDecisionStore(), { curatedBars: { nyc: PLACE_BARS.nyc } });
+  const card = deck.cards.find((entry) => entry.kind === 'new');
+  assert.ok(card, 'the event is a card');
+  assert.equal(card.display.placeCheck.level, 'ok');
+  assert.match(card.display.placeCheck.text, /^Pin is on your listed bar/);
+});
+
+test('low risk: a card in the slot of a saved event the run matched nothing to stays in the stack and names that event', () => {
+  const store = approvedFirstNight();
+  const slot = { uid: 'U1', identifier: 'cal:U1', title: 'FURBALL: OLD NAME', startDate: '2030-11-01T02:00:00.000Z', endDate: '2030-11-01T06:00:00.000Z', bar: 'Rockbar', place: 'the same place', hours: 'overlapping hours', sameName: false };
+  const refusal = { identifier: 'cal:U2', uid: 'U2', title: 'FURBALL', startDate: '2030-11-01T02:00:00.000Z', endDate: '2030-11-01T06:00:00.000Z', rung: 'place-exact-start', contradiction: 'destinations (a vs b)' };
+  const deck = deckOf(runPayload({ analyzedEvents: [
+    furballNight(21, { _sameSlotAsSaved: [slot], _refusedFolds: [refusal] }),
+    furballNight(28)
+  ] }), store);
+  const [taken, clean] = deck.cards;
+  assert.deepEqual(taken.display.sameSlotAsSaved, [{ title: 'FURBALL: OLD NAME', startDate: slot.startDate, endDate: slot.endDate, bar: 'Rockbar', place: 'the same place', hours: 'overlapping hours', sameName: false }]);
+  assert.deepEqual(taken.display.refusedFolds, [{ title: 'FURBALL', startDate: refusal.startDate, contradiction: 'destinations (a vs b)' }]);
+  assert.deepEqual(taken.shape.failed, ['slot-clash']);
+  assert.equal(taken.lowRisk, undefined);
+  assert.deepEqual(clean.display.sameSlotAsSaved, []);
+  assert.deepEqual(clean.display.refusedFolds, []);
+  assert.equal(clean.lowRisk, 'repeat');
+});

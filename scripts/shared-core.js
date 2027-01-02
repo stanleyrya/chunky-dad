@@ -2602,6 +2602,36 @@ class SharedCore {
             return null;
         };
         const ownerKept = (record) => this.isManualBearSource(record.bearSource);
+        // THE PAGE THE JUDGED ROW'S OWN LINK OPENS. A listing row and the
+        // page its link opens are one listing, whatever each calls it:
+        // Atlanta Eagle's row "First Friday Express Lane" (his not-bear of
+        // 2026-10-01) links to /event/first-friday-express-lane/, and the
+        // crawl read that page as "First Friday" an hour later — no rung
+        // folds the pair (other clock, a shorter name), the store's title
+        // key misses the shorter name, and the page's copy was proposed as
+        // a monthly series (run 20261231). The store keeps no link, so the
+        // verdict follows the link here, inside the run: a kept record
+        // read FROM the page a judged row names as its own (website, url
+        // or ticket link — a bare root is no page), on the row's local
+        // day, with no hard fact against it. Fail closed on a hub: the
+        // page must have given the run this one record, and no other row
+        // may name it as its own.
+        const pageKeyOf = (value) => (typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? this.normalizeTicketUrlForIdentity(value.trim()) : '');
+        const ownLinkKeys = (record) => [record.website, record.url, record.ticketUrl].map(pageKeyOf).filter(Boolean);
+        const readFromRowsOwnPage = (judged, copy) => {
+            const page = pageKeyOf(copy._sourcePageUrl);
+            if (!page || !ownLinkKeys(judged).includes(page)) return '';
+            if (pageKeyOf(judged._sourcePageUrl) === page) return '';
+            if (!this.areIdentityDatesOnSameLocalDay(this.buildIdentityComparisonShape(judged), this.buildIdentityComparisonShape(copy))) return '';
+            if (kept.filter(record => record && typeof record === 'object' && pageKeyOf(record._sourcePageUrl) === page).length !== 1) return '';
+            const fold = (value) => this.normalizeIdentityText(String(value || ''));
+            const naming = new Set();
+            for (const record of kept) if (record && typeof record === 'object' && record !== copy && ownLinkKeys(record).includes(page)) naming.add(fold(record.title));
+            for (const entry of droppedEntries) if (entry && entry.event && typeof entry.event === 'object' && ownLinkKeys(entry.event).includes(page)) naming.add(fold(entry.event.title));
+            if (naming.size !== 1) return '';
+            if (this.getIdentityContradiction(judged, copy, { requireCloseStartTimes: false, softBarNames: true })) return '';
+            return page;
+        };
 
         // Not bear / maybe: every kept copy of the judged night leaves the plan.
         for (const dropped of droppedEntries) {
@@ -2612,7 +2642,11 @@ class SharedCore {
             for (let index = kept.length - 1; index >= 0; index--) {
                 const candidate = kept[index];
                 if (!candidate || typeof candidate !== 'object' || !near(droppedStart, startOf(candidate))) continue;
-                const same = sameNight(droppedEvent, candidate);
+                let same = sameNight(droppedEvent, candidate);
+                if (!same) {
+                    const page = readFromRowsOwnPage(droppedEvent, candidate);
+                    if (page) same = { signal: 'row-link-page', fact: `read from ${page}, the page the judged row's own link opens` };
+                }
                 if (!same) continue;
                 const { signal, fact } = same;
                 const from = sourceOf(droppedEvent);
@@ -4189,6 +4223,9 @@ class SharedCore {
         if (/\b(tba|tbd|to be announced|to be determined|to be confirmed)\b/.test(text)) return true;
         if (/\b(check|see|follow|watch|dm|message)\b[^.]{0,40}\b(instagram|ig|socials?|website|site|page|facebook|twitter|x)\b/.test(text)) return true;
         if (/\b(location|venue|address)\b[^.]{0,30}\b(announced|revealed|shared|dm|day.of|later|soon)\b/.test(text)) return true;
+        // A count of places is not a place ("Multiple venues throughout
+        // Berlin" — see AiWebParser.isSeveralPlacesVenueName).
+        if (/^(?:multiple|various|several|many|different)\s+(?:venues|locations|places|bars|clubs|sites)\b/.test(text)) return true;
         return false;
     }
 
@@ -5840,6 +5877,28 @@ class SharedCore {
             .replace(/&(?:hellip|#8230);/gi, '...');
     }
 
+    // 'a' / 'b' when the other text is that one's opening (within its first
+    // 80 characters) cut off inside a word, else ''. A trailing ellipsis on the cut copy is the cutter's
+    // mark and is ignored; whitespace and entity spellings never matter.
+    pickUncutDescription(valueA, valueB) {
+        const fold = (value) => this.normalizeDescriptionForContainment(value).replace(/(?:\.{3}|\u2026)\s*$/, '').trim();
+        const a = fold(valueA);
+        const b = fold(valueB);
+        if (!a || !b || a === b) return '';
+        // The cut copy starts where the whole text does, or at the start
+        // of a word a little further in (the whole text may open with a
+        // button label the vendor's copy never had).
+        const cutInsideWord = (whole, cut) => {
+            if (cut.length < 40 || whole.length <= cut.length || !/[\p{L}\p{N}]$/u.test(cut)) return false;
+            const at = whole.indexOf(cut);
+            if (at < 0 || at > 80 || (at > 0 && /[\p{L}\p{N}]/u.test(whole[at - 1]))) return false;
+            return /^[\p{L}\p{N}]/u.test(whole.slice(at + cut.length));
+        };
+        if (cutInsideWord(a, b)) return 'a';
+        if (cutInsideWord(b, a)) return 'b';
+        return '';
+    }
+
     // Normalized view of a description for the strict-superset merge rule:
     // lowercased, basic HTML entities decoded, whitespace collapsed. BOTH
     // candidates pass through this, so entity/whitespace differences never
@@ -6649,6 +6708,23 @@ class SharedCore {
         if (localStartHour === 0 && localStartMinute === 0) return '';
         if (localStartHour <= 5 && spanHours > 8) {
             return `starts ${localStartHour}:00-ish local yet runs ${Math.round(spanHours)}h into the evening — likely an AM/PM typo at the source`;
+        }
+        // A DAY OR MORE IS NOT AN AM/PM SLIP. "Starts 9PM … runs 78h into
+        // the next afternoon — likely an AM/PM typo" was said of a row
+        // dated Dec 29 – Jan 2 with the hours 21:00–03:00 (whereto.party,
+        // deck audit 2026-12-31): five nightly parties on its ticket page,
+        // carded as one 78-hour event ending at 3 AM. No 12-hour slip
+        // explains a span that long (applyOvernightSpanCorrection never
+        // touches it), and the same row shape is also how that feed writes
+        // a festival that really runs through — the row cannot say which.
+        // The flag says what is known: the clock it ends on, how many days
+        // later, and that it may be several nights.
+        if (localStartHour >= 18 && spanHours >= 24) {
+            const endLocal = new Date(endMs + (offsetMin * 60000));
+            const days = Math.round((Date.UTC(endLocal.getUTCFullYear(), endLocal.getUTCMonth(), endLocal.getUTCDate())
+                - Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())) / 86400000);
+            const pad = (value) => String(value).padStart(2, '0');
+            return `starts ${localStartHour - 12}PM local and runs ${Math.round(spanHours)}h, to ${pad(endLocal.getUTCHours())}:${pad(endLocal.getUTCMinutes())} ${days} day(s) later — more than one night: separate nights listed as one event, or a span of days; the source's dates do not say which`;
         }
         if (localStartHour >= 18 && spanHours > 12) {
             return `starts ${localStartHour - 12}PM local yet runs ${Math.round(spanHours)}h into the next afternoon — likely an AM/PM typo at the source`;
@@ -7567,8 +7643,13 @@ class SharedCore {
     // stamped _cityConflictWithheld with both and never written
     // (filterEventsForExecution). No fact → nothing changes; a default still
     // fills what nothing else states.
-    // The start is NOT moved: after a merge nobody can say which zone the
-    // clock was read in, so the instant stands and the line says so.
+    // The start is moved only when the record itself says its clock was a
+    // wall clock read in the zone being left (rereadWallClockInZone, the
+    // _wallClockZone stamp of that very instant): then the wall clock is
+    // what the page stated, and it is read again in the new zone. With no
+    // such stamp — an instant the source stated, a start a merge took from
+    // another record — nobody can say which zone the clock was read in, so
+    // the instant stands and the line says so.
     // Returns 'moved', 'conflict' or ''.
     settleCityFromPlaceFacts(event, options = {}) {
         if (!event || typeof event !== 'object') return '';
@@ -7596,7 +7677,13 @@ class SharedCore {
         let zoneNote = '';
         if (newZone && (!ownZone || ownZone === oldZone) && ownZone !== newZone) {
             event.timezone = newZone;
-            zoneNote = ownZone ? `; zone ${ownZone} → ${newZone}, the start is the instant it was read as` : `; zone ${newZone}`;
+            const reread = ownZone ? this.rereadWallClockInZone(event, ownZone, newZone) : null;
+            zoneNote = !ownZone ? `; zone ${newZone}`
+                : reread ? `; zone ${ownZone} → ${newZone}`
+                    : `; zone ${ownZone} → ${newZone}, the start is the instant it was read as`;
+            if (reread) {
+                console.log(`🕰️ WALL CLOCK: "${title}" — its start ${reread.wall} was a wall clock read in ${ownZone}, the zone of the city it was wrongly filed under; read again in ${newZone}: ${reread.from} → ${reread.to}${reread.end ? `, end ${reread.end}` : ''}`);
+            }
         }
         event._cityMovedFrom = filed;
         event.city = city;
@@ -7604,6 +7691,61 @@ class SharedCore {
         const stage = options && options.stage ? ` (${options.stage})` : '';
         console.log(`🧭 CITY: "${title}" was filed under ${filed} ${how}, but ${facts.map(fact => fact.evidence).join(' and ')} — the place decides: filed under ${city}${zoneNote}${stage}`);
         return 'moved';
+    }
+
+    // A WALL CLOCK BELONGS TO THE PLACE, NOT TO THE ZONE IT WAS FIRST READ
+    // IN. "Friday 26th March 2027 at 9:00 PM" at a Manchester venue named
+    // "New York New York" (outsavvy.com, deck audit 2026-12-31): the venue
+    // name filed the page under nyc, its 21:00 was anchored as New York
+    // time, and when the page pin moved the record to manchester the
+    // instant was kept — the card read Saturday 1:00 AM, four hours late
+    // and on the wrong day.
+    // Every reader that anchors a zone-less clock in a zone stamps
+    // _wallClockZone = { zone, start, end } with the instants it produced
+    // (stampWallClockZone). The stamp is used only while it still describes
+    // the record: same zone as the one being left, same start instant. A
+    // start a merge took from another record, or one the source stated as
+    // an instant, carries no matching stamp and is never moved.
+    // The end follows when it is the stamped end; an end from elsewhere
+    // keeps its distance from the start (the duration is what was stated).
+    // Returns { wall, from, to, end } or null.
+    rereadWallClockInZone(event, fromZone, toZone) {
+        if (!event || typeof event !== 'object' || !fromZone || !toZone || fromZone === toZone) return null;
+        if (event._timezoneUnresolved) return null;
+        const stamp = event._wallClockZone;
+        if (!stamp || typeof stamp !== 'object' || stamp.zone !== fromZone) return null;
+        const startMillis = this.toEpochMillis(event.startDate);
+        if (startMillis === null || stamp.start !== startMillis) return null;
+        const reread = (millis) => {
+            const wall = this.getZonedWallParts(millis, fromZone);
+            if (!wall) return null;
+            const asUtc = new Date(Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second));
+            const converted = this.convertWallClockDateToUtc(asUtc, toZone);
+            return converted && !isNaN(converted.getTime()) ? { millis: converted.getTime(), wall: asUtc.toISOString().slice(0, 16) } : null;
+        };
+        const start = reread(startMillis);
+        if (!start || start.millis === startMillis) return null;
+        const keepType = (original, millis) => this.isDateLike(original) ? new Date(millis) : new Date(millis).toISOString();
+        const endMillis = this.toEpochMillis(event.endDate);
+        let newEndMillis = null;
+        if (endMillis !== null) {
+            const end = stamp.end === endMillis ? reread(endMillis) : null;
+            newEndMillis = end ? end.millis : endMillis + (start.millis - startMillis);
+        }
+        const from = new Date(startMillis).toISOString();
+        event.startDate = keepType(event.startDate, start.millis);
+        if (newEndMillis !== null) event.endDate = keepType(event.endDate, newEndMillis);
+        event._wallClockZone = { zone: toZone, start: start.millis, end: newEndMillis };
+        return { wall: start.wall, from, to: new Date(start.millis).toISOString(), end: newEndMillis !== null ? new Date(newEndMillis).toISOString() : '' };
+    }
+
+    // The mark rereadWallClockInZone reads: this record's start (and end)
+    // are a zone-less wall clock that was anchored in `zone`.
+    static stampWallClockZone(event, zone) {
+        if (!event || typeof event !== 'object' || !zone) return;
+        const start = SharedCore.toEpochMillis(event.startDate);
+        if (start === null) return;
+        event._wallClockZone = { zone, start, end: SharedCore.toEpochMillis(event.endDate) };
     }
 
     settleCitiesFromPlaceFacts(events, options = {}) {
@@ -8694,6 +8836,106 @@ class SharedCore {
             return addressSource === 'curated' ? { location, verified: true } : null;
         }
         return null;
+    }
+
+    // See the address ladder in resolveConflictDeterministically. Returns
+    // { winner, reason, doorBar } or null. Every condition must hold:
+    //   - one side's address is its record's own statement (not stamped
+    //     curated), a numbered street, and the door of exactly ONE listed
+    //     bar Y of the event's city;
+    //   - the other side's address is stamped curated and is the listed
+    //     address of the bar X its record's name matches, X ≠ Y;
+    //   - X and Y share a name stem (one name key inside the other) and
+    //     the stating record names X or Y.
+    resolveSiblingDoorAddressConflict(valueA, valueB, context) {
+        const records = context && context.records && typeof context.records === 'object' ? context.records : null;
+        const cityBars = this.getCuratedCityBars(context && context.cityKey);
+        if (!records || !Array.isArray(cityBars)) return null;
+        const text = value => (typeof value === 'string' ? value.trim() : '');
+        const decide = (statedRecord, statedValue, filledRecord, filledValue) => {
+            if (!statedRecord || !filledRecord) return null;
+            if (text(statedRecord.address) !== text(statedValue) || text(filledRecord.address) !== text(filledValue)) return null;
+            if (text(statedRecord.addressSource) === 'curated' || text(filledRecord.addressSource) !== 'curated') return null;
+            if (!this.parseAddressForComparison(statedValue)) return null;
+            const named = this.findCuratedBarByName(cityBars, text(filledRecord.bar));
+            if (!named || !text(named.address) || !this.areSameStreetLine(filledValue, named.address)) return null;
+            const atDoor = this.findCuratedBarsAtDoor(cityBars, statedValue, '');
+            if (atDoor.length !== 1 || atDoor[0] === named) return null;
+            const doorBar = atDoor[0];
+            const namedKey = this.normalizeBarNameKey(named.name);
+            const doorKey = this.normalizeBarNameKey(doorBar.name);
+            if (!namedKey || !doorKey || !(doorKey.includes(namedKey) || namedKey.includes(doorKey))) return null;
+            const statedBar = this.findCuratedBarByName(cityBars, text(statedRecord.bar));
+            if (statedBar !== named && statedBar !== doorBar) return null;
+            return { doorBar, named };
+        };
+        const forA = decide(records.a, valueA, records.b, valueB);
+        const forB = forA ? null : decide(records.b, valueB, records.a, valueA);
+        const hit = forA || forB;
+        if (!hit) return null;
+        const stated = forA ? valueA : valueB;
+        console.log(`🚪 ONE NAME, TWO DOORS: "${(context && context.eventTitle) || 'event'}" — "${text(stated)}" is the door of listed bar "${hit.doorBar.name}"; the other address was filled from the list for the bare name "${hit.named.name}": the stated door stands`);
+        return {
+            winner: forA ? 'a' : 'b',
+            reason: `the street a record states is the door of listed bar "${hit.doorBar.name}" — "${hit.named.name}" was a name match only`,
+            doorBar: hit.doorBar
+        };
+    }
+
+    // Does `pageRecord` (a record read on the page a row points at) state the
+    // street of `row`'s venue while the row's own line is only the map's?
+    // The row's address is map-lent (addressSource geo-poi), both name a bar
+    // and the two names are one (normalizeBarNameKey), both sit in one city
+    // when both state one, and the page record's own address is a stated
+    // line with a number in it (never map-lent or inferred itself).
+    isVenueStreetForMapLentRow(pageRecord, row) {
+        if (!pageRecord || !row || typeof pageRecord !== 'object' || typeof row !== 'object') return false;
+        const text = value => (typeof value === 'string' ? value.trim() : '');
+        if (text(row.addressSource) !== 'geo-poi' || !text(row.address)) return false;
+        const street = text(pageRecord.address);
+        const stamp = text(pageRecord.addressSource);
+        if (!street || !/\d/.test(street) || stamp === 'geo-poi' || stamp === 'inferred') return false;
+        const rowBar = this.normalizeBarNameKey(text(row.bar));
+        const pageBar = this.normalizeBarNameKey(text(pageRecord.bar));
+        if (!rowBar || rowBar !== pageBar) return false;
+        if (SharedCore.isPlaceholderVenueText(row.bar)) return false;
+        const rowCity = text(row.city).toLowerCase();
+        const pageCity = text(pageRecord.city).toLowerCase();
+        if (rowCity && pageCity && rowCity !== 'unknown' && pageCity !== 'unknown' && rowCity !== pageCity) return false;
+        return true;
+    }
+
+    // See the address ladder in resolveConflictDeterministically: exactly
+    // one candidate is its record's map-lent line (addressSource geo-poi) and
+    // the other is a numbered line its own record states (any stamp but
+    // geo-poi/inferred; an unstamped calendar address counts as stated).
+    // Returns { winner, reason, placeRecord } or null.
+    resolveMapLentAddressConflict(valueA, valueB, context) {
+        const records = context && context.records && typeof context.records === 'object' ? context.records : null;
+        if (!records) return null;
+        const text = value => (typeof value === 'string' ? value.trim() : '');
+        const describe = (record, value) => {
+            const own = record && typeof record === 'object' && text(record.address) !== '' && text(record.address) === text(value);
+            const stamp = own ? text(record.addressSource) : '';
+            return {
+                mapLent: own && stamp === 'geo-poi',
+                stated: own && stamp !== 'geo-poi' && stamp !== 'inferred' && /\d/.test(text(value))
+            };
+        };
+        const a = describe(records.a, valueA);
+        const b = describe(records.b, valueB);
+        let winner = '';
+        if (a.mapLent && b.stated) winner = 'b';
+        else if (b.mapLent && a.stated) winner = 'a';
+        if (!winner) return null;
+        const kept = winner === 'a' ? valueA : valueB;
+        const lent = winner === 'a' ? valueB : valueA;
+        console.log(`🗺️ MAP LINE: "${(context && context.eventTitle) || 'event'}" — "${text(lent)}" is a street the map lent the record, "${text(kept)}" is the line a page states: the stated line stands`);
+        return {
+            winner,
+            reason: 'a street the page states beats a street the map lent (the map may add a pin, never rewrite the stated street)',
+            placeRecord: winner === 'a' ? records.a : records.b
+        };
     }
 
     // Evidence rung for GENUINELY DIFFERENT address candidates (the cases the
@@ -10885,6 +11127,28 @@ Rules:
                 if (parsedCurated) {
                     const matchesCuratedA = this.isSameStreetAddress(parsedA, parsedCurated);
                     const matchesCuratedB = this.isSameStreetAddress(parsedB, parsedCurated);
+                    // ONE DOOR, TWO ZIPS. The two candidates are the same
+                    // line word for word and differ in the postcode alone,
+                    // and the curated bar's own address carries one of the
+                    // two: the other is a mistyped postcode, not another
+                    // street. Run 20261231: a promoter's page and the curated
+                    // bar said "722 E Burnside, Portland, OR 97214"; the
+                    // ticket vendor's page said 97213, and because differing
+                    // postcodes make "two addresses", the pin rung crowned the
+                    // vendor's (only its record had been geocoded). Anything
+                    // else that differs (the town, the street) is left to the
+                    // rungs below, as before.
+                    if (parsedA && parsedB && matchesCuratedA !== matchesCuratedB
+                        && parsedA.zips.length > 0 && parsedB.zips.length > 0
+                        && parsedA.streetNumber === parsedB.streetNumber) {
+                        const lineWithoutZip = parsed => parsed.tokens.filter(token => !parsed.zips.includes(token)).join(' ');
+                        if (lineWithoutZip(parsedA) !== '' && lineWithoutZip(parsedA) === lineWithoutZip(parsedB)) {
+                            return {
+                                winner: matchesCuratedA ? 'a' : 'b',
+                                reason: `one door, two postcodes — the curated bar's own postcode stands (${curatedBar.name})`
+                            };
+                        }
+                    }
                     if (matchesCuratedA !== matchesCuratedB && !(matchesCuratedA ? parsedB : parsedA)) {
                         return {
                             winner: matchesCuratedA ? 'a' : 'b',
@@ -10946,6 +11210,39 @@ Rules:
                     if (onceB !== String(valueB) && onceA === String(valueA) && foldTwin(onceB) === foldTwin(valueA)) {
                         return { winner: 'a', reason: 'the same address with a line said twice on the other side — said once' };
                     }
+                }
+                // ONE NAME, TWO DOORS. A listed bar's name is also the stem
+                // of another listed bar of the same city (a second branch),
+                // one record states the numbered street of that other
+                // branch, and the other record's address was only filled
+                // from the list because its bare name matched the first.
+                // The stated street is a hard fact and the listed door it
+                // names is positive proof; the name match is neither (deck
+                // audit 2026-12-31: a feed row "Bareburger", "366 W 46th
+                // St" — listed as "Bareburger Hell's Kitchen" — lost to a
+                // second aggregator's bare "Bareburger", filled with the
+                // listed 2233 Broadway and its pin, as "only incoming has a
+                // verified pin").
+                {
+                    const door = this.resolveSiblingDoorAddressConflict(valueA, valueB, context);
+                    if (door) return door;
+                }
+                // A MAP LINE IS NOT THE PAGE'S STREET. One candidate is a
+                // street the map lent its record (addressSource geo-poi: the
+                // venue+city lookup found a place of that name and its road
+                // was adopted because the row stated none), the other is a
+                // line its own record's page states, with a number in it.
+                // The page's line stands: the map may add a pin, it never
+                // rewrites a street somebody wrote (deck audit 2026-12-31:
+                // an aggregator's rows said "Oslo", the lookup lent "Sven
+                // Bruns gate, Oslo", and the promoter's page — "Ophelia Bar,
+                // Holbergs gate 19" — lost the arbitration to it three
+                // times, once as "the official street name"). Either merge
+                // flow, either side; a stated line without a number (a town,
+                // a district) names no street and decides nothing here.
+                {
+                    const mapLine = this.resolveMapLentAddressConflict(valueA, valueB, context);
+                    if (mapLine) return mapLine;
                 }
                 // Rung 3 (evidence). Case-only twins are NOT a street
                 // mismatch — they fall through untouched so the case-only
@@ -12762,6 +13059,44 @@ Rules:
         return false;
     }
 
+    // ── A link that dates itself to another year sells another edition ──
+    // A ticket or booking address can state its own dates: a slug
+    // ("…-june-11-15-2026-tickets-…") or a search window in its query
+    // ("dateFrom=2025-12-01&dateTo=2026-01-31"). When every year it states
+    // is a year the event does not touch, the link is last year's listing
+    // (deck audit 2026-12-31: a New Year cruise of Dec 30, 2027 carried a
+    // booking search for Dec 2025–Jan 2026). Only full dates count — an
+    // ISO date, or a month name followed by its days and a year; a bare
+    // year in a slug is a name ("bear-week-2026"), not a date. The event's
+    // years are those of its start (and the day before, for a night that
+    // starts after midnight) and its end.
+    // Returns { stated: ['2026-01-31', …], eventYears: [2027, 2028] } or null.
+    getLinkOtherEditionYears(url, event) {
+        const raw = typeof url === 'string' ? url.trim() : '';
+        if (!/^https?:\/\//i.test(raw) || !event || typeof event !== 'object') return null;
+        const startMs = SharedCore.toEpochMillis(event.startDate);
+        if (!Number.isFinite(startMs)) return null;
+        const endMs = SharedCore.toEpochMillis(event.endDate);
+        const eventYears = new Set();
+        for (const ms of [startMs - 86400000, startMs, startMs + 86400000, Number.isFinite(endMs) ? endMs : startMs]) {
+            eventYears.add(new Date(ms).getUTCFullYear());
+        }
+        let address = raw.replace(/^https?:\/\/[^/?#]+/i, '');
+        try { address = decodeURIComponent(address); } catch (_) { /* keep the raw spelling */ }
+        address = address.toLowerCase();
+        const stated = [];
+        for (const match of address.matchAll(/(?<![0-9])(20[0-9]{2})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])/g)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        const months = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+        const slugDate = new RegExp(`(?<![a-z])(?:${months})[-_ ](?:[0-3]?[0-9](?:st|nd|rd|th)?[-_ ]){1,3}(20[0-9]{2})(?![0-9])`, 'g');
+        for (const match of address.matchAll(slugDate)) {
+            stated.push({ year: Number(match[1]), text: match[0] });
+        }
+        if (stated.length === 0 || stated.some(entry => eventYears.has(entry.year))) return null;
+        return { stated: [...new Set(stated.map(entry => entry.text))], eventYears: [...new Set([new Date(startMs).getUTCFullYear(), new Date(Number.isFinite(endMs) ? endMs : startMs).getUTCFullYear()])] };
+    }
+
     isKnownDeadLink(event, value) {
         const key = this.getHubLinkKey(value);
         if (!key) return false;
@@ -12860,6 +13195,14 @@ Rules:
             if (deadTicketUrl && this.isKnownDeadLink(event, deadTicketUrl)) {
                 delete event.ticketUrl;
                 console.log(`🔗 LINKS: dropped ticketUrl ${deadTicketUrl} for "${event.title || 'event'}" — the site answers "not found" for it`);
+            }
+            // A ticket link whose own address dates another edition
+            // (getLinkOtherEditionYears).
+            const editionTicketUrl = typeof event.ticketUrl === 'string' ? event.ticketUrl.trim() : '';
+            const otherEdition = editionTicketUrl ? this.getLinkOtherEditionYears(editionTicketUrl, event) : null;
+            if (otherEdition) {
+                delete event.ticketUrl;
+                console.log(`🔗📅 LINK YEAR: dropped ticketUrl ${editionTicketUrl} for "${event.title || 'event'}" — its own address states ${otherEdition.stated.join(', ')} and the event is in ${otherEdition.eventYears.join('/')}: another edition's ticket page`);
             }
             const deadWebsite = typeof event.website === 'string' ? event.website.trim() : '';
             if (deadWebsite && this.isKnownDeadLink(event, deadWebsite)) {
@@ -13240,6 +13583,10 @@ Rules:
         // by searching the map for the bar's name alone, and how many are
         // already over.
         const weakByKey = new Map();
+        // Where each candidate's address came from (rank of the event that
+        // gave it — see rankVenueCandidateAddress). A side map, like the
+        // POI one: the candidate itself is written verbatim to the queue.
+        const addressRankByKey = new Map();
         for (const event of Array.isArray(events) ? events : []) {
             if (!this.isNewVenueCandidateEvent(event)) continue;
             const bar = event.bar.trim();
@@ -13291,12 +13638,24 @@ Rules:
                 // verbatim into results/venue-queue files.
                 poiByKey.set(key, {
                     _geoPoiName: typeof event._geoPoiName === 'string' ? event._geoPoiName : '',
-                    _geoPoiBarMatch: event._geoPoiBarMatch
+                    _geoPoiBarMatch: event._geoPoiBarMatch,
+                    _geoPoiKind: typeof event._geoPoiKind === 'string' ? event._geoPoiKind.trim() : ''
                 });
             }
             candidate.name = this.pickBetterCasedVenueName(candidate.name, bar);
-            if (this.isMoreCompleteVenueAddress(address, candidate.address)) {
+            // A STREET A PAGE PRINTED OUTRANKS THE MAP'S. "Most complete"
+            // alone let the map's answer to a name-only search ("Sven Bruns
+            // gate, Oslo", two segments) beat the street the organiser's
+            // page printed ("Holbergs gate 19", one). The address's own
+            // provenance is compared first; completeness only breaks a tie.
+            const addressRank = SharedCore.rankVenueCandidateAddress(event);
+            const heldRank = addressRankByKey.has(key) ? addressRankByKey.get(key) : -1;
+            if (address && (addressRank > heldRank || (addressRank === heldRank && this.isMoreCompleteVenueAddress(address, candidate.address)))) {
+                if (candidate.address && addressRank > heldRank && candidate.address !== address) {
+                    console.log(`📄 NEW VENUE ADDRESS: "${candidate.name}" (${cityKey}) states "${address}" (${SharedCore.describeVenueCandidateAddressRank(addressRank)}) over "${candidate.address}" (${SharedCore.describeVenueCandidateAddressRank(heldRank)})`);
+                }
                 candidate.address = address;
+                addressRankByKey.set(key, addressRank);
             }
             if (!candidate.signals.includes(barSource)) candidate.signals.push(barSource);
             const weak = weakByKey.get(key) || { events: 0, selfFound: 0, over: 0 };
@@ -13322,6 +13681,7 @@ Rules:
         // the event cards use. pinSource is 'geocoded-exact' by construction
         // (isNewVenueCandidateEvent requires it) and the barSource shown is
         // the first observed signal.
+        const backingByKey = this.collectNewVenueCandidateBacking(events, byKey, nowMs);
         for (const candidate of byKey.values()) {
             const poi = poiByKey.get(candidate.key) || {};
             candidate.evidence = this.buildEventEvidenceLines({
@@ -13345,6 +13705,19 @@ Rules:
             // nights already over. So the card says what it rests on, the
             // log counts it, and nothing is withheld.
             const weak = weakByKey.get(candidate.key);
+            // WHAT THE CARD RESTS ON, SAID FIRST (report only — nothing is
+            // withheld and nothing the approval writes changes). The deck
+            // shows six evidence lines, so the facts an owner judges by
+            // lead and the panel's generic lines follow.
+            const baseLines = candidate.evidence;
+            const selfFoundAll = Boolean(weak && weak.events > 0 && weak.selfFound === weak.events);
+            const facts = this.buildNewVenueCandidateFactLines(candidate, backingByKey.get(candidate.key), {
+                poi, selfFoundAll, addressRank: addressRankByKey.has(candidate.key) ? addressRankByKey.get(candidate.key) : -1
+            });
+            candidate.evidence = [...facts.lead];
+            if (facts.lead.length + facts.trail.length > 0) {
+                console.log(`🧾 NEW VENUE FACTS (report only): "${candidate.name}" (${candidate.city}) — ${[...facts.lead, ...facts.trail].join(' | ')}`);
+            }
             if (weak && weak.events > 0 && weak.selfFound === weak.events) {
                 candidate.evidence.push('⚠️ place found by searching the map for the name alone — that match is the lookup itself, not a second witness');
                 console.log(`🪞 NEW VENUE (report only): "${candidate.name}" (${candidate.city}) rests on a name-only map lookup — the lookup that supplied the address is its only corroboration`);
@@ -13353,8 +13726,154 @@ Rules:
                 candidate.evidence.push('⚠️ named only by events that are already over');
                 console.log(`⌛ NEW VENUE (report only): "${candidate.name}" (${candidate.city}) is named only by events that are already over`);
             }
+            candidate.evidence.push(...facts.trail, ...baseLines);
         }
         return Array.from(byKey.values());
+    }
+
+    // Every night of the run that names a candidate's place — not only the
+    // ones that vouch for it. Counted per distinct night (title + start),
+    // under the candidate's key or under another spelling of the same name
+    // in the same city ("Club Cafe" for "Club Café", "Grand Resort & Spa"
+    // for "The Grand Resort and Spa").
+    collectNewVenueCandidateBacking(events, byKey, nowMs) {
+        const backing = new Map();
+        const looseToKey = new Map();
+        for (const candidate of byKey.values()) {
+            const loose = `${candidate.city}|${this.looseVenueNameKey(candidate.name)}`;
+            if (!looseToKey.has(loose)) looseToKey.set(loose, candidate.key);
+        }
+        for (const event of Array.isArray(events) ? events : []) {
+            if (!event || typeof event !== 'object') continue;
+            const bar = typeof event.bar === 'string' ? event.bar.trim() : '';
+            const cityKey = typeof event.city === 'string' ? event.city.trim().toLowerCase() : '';
+            if (!bar || !cityKey) continue;
+            const exactKey = `${cityKey}|${SharedCore.bareBarNameKey(bar, this.normalizeBarNameKey(bar))}`;
+            const key = byKey.has(exactKey) ? exactKey : looseToKey.get(`${cityKey}|${this.looseVenueNameKey(bar)}`);
+            if (!key) continue;
+            const candidate = byKey.get(key);
+            const entry = backing.get(key) || { nights: new Set(), upcoming: 0, over: 0, bearHow: new Map(), bearWords: new Set(), aggregatorOnly: true, spellings: new Map() };
+            backing.set(key, entry);
+            const startMs = this.toEpochMillis(event.startDate);
+            const night = `${String(event.title || '').trim().toLowerCase()}|${startMs === null ? '' : startMs}`;
+            if (entry.nights.has(night)) continue;
+            entry.nights.add(night);
+            const endMs = this.toEpochMillis(event.endDate);
+            const lastMs = endMs !== null ? endMs : startMs;
+            if (event._pastCreateWithheld || (lastMs !== null && lastMs < nowMs)) entry.over += 1; else entry.upcoming += 1;
+            const how = SharedCore.describeBearVerdictSource(event);
+            entry.bearHow.set(how, (entry.bearHow.get(how) || 0) + 1);
+            if (how === 'keyword' && Array.isArray(event._bearKeywords)) {
+                for (const word of event._bearKeywords) {
+                    if (typeof word === 'string' && word.trim()) entry.bearWords.add(word.trim().toLowerCase());
+                }
+            }
+            if (!this.isAggregatorRecord(event)) entry.aggregatorOnly = false;
+            // Another spelling, not another casing ("MASSIVE" is "Massive").
+            if (bar.toLowerCase() !== candidate.name.toLowerCase()) {
+                entry.spellings.set(bar, (entry.spellings.get(bar) || 0) + 1);
+            }
+        }
+        return backing;
+    }
+
+    // A venue name with its spelling set aside: accents folded, "the" and
+    // "and"/"&" dropped, punctuation and spacing gone.
+    looseVenueNameKey(name) {
+        return this.foldDiacritics(String(name || '')).toLowerCase()
+            .split(/[^a-z0-9]+/).filter(token => token && token !== 'the' && token !== 'and').join('');
+    }
+
+    // How one event came by its bear verdict, in a word or two.
+    static describeBearVerdictSource(event) {
+        if (!event || event.isBearEvent === false) return 'not judged bear';
+        const source = String(event.bearSource || '').trim();
+        if (!source) return 'none recorded';
+        if (source.toLowerCase().startsWith('tagged')) return 'tags only, no bear verdict';
+        return source.split(/[^A-Za-z-]/)[0] || source;
+    }
+
+    // The candidate's facts as short evidence lines. `lead` goes before the
+    // two weakness notes, `trail` after them. Pure.
+    buildNewVenueCandidateFactLines(candidate, backing, context = {}) {
+        const lead = [];
+        const trail = [];
+        if (backing && backing.nights.size > 0) {
+            const total = backing.nights.size;
+            const words = Array.from(backing.bearWords).slice(0, 3).map(word => `"${word}"`).join(', ');
+            const hows = Array.from(backing.bearHow.entries()).sort((a, b) => b[1] - a[1])
+                .map(([how, count]) => `${how === 'keyword' && words ? `keyword ${words}` : how}${backing.bearHow.size > 1 ? ` ×${count}` : ''}`);
+            lead.push(`📊 named by ${total} ${total === 1 ? 'night' : 'nights'} this run: ${backing.upcoming} upcoming, ${backing.over} over · bear verdict: ${hows.slice(0, 3).join('; ')}${backing.aggregatorOnly ? ' · aggregator rows only' : ''}`);
+        }
+        // WHERE THE ADDRESS CAME FROM. The Oslo cards showed the map's
+        // cross street ("Sven Bruns gate, Oslo") with nothing saying no
+        // page had printed it, and five cards showed a street with no
+        // number. Said on the card; the address itself is not changed.
+        const address = typeof candidate.address === 'string' ? candidate.address.trim() : '';
+        const rank = Number.isFinite(context.addressRank) ? context.addressRank : -1;
+        if (address && rank >= 0) {
+            const noNumber = !SharedCore.addressStatesStreetNumber(address);
+            if (rank >= 2) {
+                lead.push(`📄 address as a page printed it${noNumber ? ' — it names no street number' : ''}`);
+            } else if (rank === 1) {
+                lead.push(`⚠️ address not verified: the pin came from a name-only map search, not from this address${noNumber ? ' · no street number' : ''}`);
+            } else if (!context.selfFoundAll) {
+                lead.push(`⚠️ address is the map's own, from a name-only search — no page printed it${noNumber ? ' · no street number' : ''}`);
+            } else if (noNumber) {
+                // The name-only note below already says whose address it is.
+                lead.push('⚠️ the map\'s address has no street number');
+            }
+        }
+        const poi = context.poi || {};
+        const poiName = typeof poi._geoPoiName === 'string' ? poi._geoPoiName.trim() : '';
+        // WHAT THE MAP SAYS THE PLACE IS (_geoPoiKind, the normalizer's
+        // stamp). Whether a restaurant, a hotel or a hall belongs in the
+        // bars list is the owner's call: the card is labelled, never hidden.
+        const poiKind = typeof poi._geoPoiKind === 'string' ? poi._geoPoiKind.trim() : '';
+        if (poiKind && poiName && poi._geoPoiBarMatch === true) {
+            lead.push(`🏷️ the map files this place as: ${poiKind}`);
+        }
+        if (poiName && poi._geoPoiBarMatch === true) {
+            const tokens = (value) => this.foldDiacritics(String(value || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+            const own = tokens(candidate.name);
+            const map = tokens(poiName);
+            if (own.length > 0 && map.length > own.length && own.every(token => map.includes(token))) {
+                trail.push(`✏️ the map's name for this door is longer: "${poiName}" — "${candidate.name}" may be shorthand`);
+            }
+        }
+        if (backing && backing.spellings.size > 0) {
+            const others = Array.from(backing.spellings.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3)
+                .map(([name, count]) => `"${name}" (${count})`);
+            trail.push(`✏️ also written ${others.join(', ')} this run`);
+        }
+        return { lead, trail };
+    }
+
+    // Where a vouching event's address came from, as a rank: 2 a page
+    // printed it and the pin was placed from it; 1 an address is on the
+    // record but the pin came from a name-only map search; 0 the address is
+    // the map's own answer to that search; -1 no address.
+    static rankVenueCandidateAddress(event) {
+        const stamp = (value) => (typeof value === 'string' ? value.trim() : '');
+        if (!event || typeof event !== 'object' || !stamp(event.address)) return -1;
+        if (stamp(event.addressSource) === 'geo-poi') return 0;
+        if (event._geocodeQueryHadAddress === false) return 1;
+        return 2;
+    }
+
+    // Does an address state a street number? Postal codes (five or more
+    // digits, or four with a leading zero) are not one. Fails open: any
+    // other short number counts, so a card is never wrongly marked.
+    static addressStatesStreetNumber(address) {
+        const text = String(address || '').replace(/\b\d{5,}\b/g, ' ').replace(/\b0\d{3}\b/g, ' ');
+        return /(^|[\s,])\d{1,4}[a-z]?(?=$|[\s,\-–])/i.test(text);
+    }
+
+    static describeVenueCandidateAddressRank(rank) {
+        if (rank >= 2) return 'printed on a page';
+        if (rank === 1) return 'on a record pinned by a name-only map search';
+        if (rank === 0) return 'the map\'s own';
+        return 'none';
     }
 
     // Did the bar's place come from searching the map for the bar's NAME?
@@ -15178,6 +15697,17 @@ Rules:
                                 standingPageRecords += 1;
                             } else {
                                 droppedEvents.push(childEvent);
+                            }
+                            // Another night at the row's own venue still
+                            // says where that venue is (see
+                            // isVenueStreetForMapLentRow).
+                            if (Array.isArray(enrichContext.keptCollector)) {
+                                for (const parentEvent of enrichContext.parentEvents) {
+                                    if (parentEvent === keptByParent || standingParents.includes(parentEvent)) continue;
+                                    if (this.isVenueStreetForMapLentRow(childEvent, parentEvent)) {
+                                        enrichContext.keptCollector.push({ child: childEvent, parent: parentEvent, url, venueStreetOnly: true });
+                                    }
+                                }
                             }
                         }
                         if (droppedEvents.length > 0) {
@@ -21947,6 +22477,8 @@ Rules:
 
         const tally = { past: 0, covered: 0, alreadyRead: 0, leftToOwner: 0, noLink: 0 };
         const links = new Map();
+        // The sites each record's own links point into (see SAME SITE below).
+        const linkHostsByEvent = new Map();
         for (const event of list) {
             if (!event || typeof event !== 'object' || event._chimeraWithheld) continue;
             const startMs = SharedCore.toEpochMillis(event.startDate);
@@ -21970,6 +22502,8 @@ Rules:
                 if (this.findOtherParserOwningUrl(normalized, mainConfig, parserConfig)) { tally.leftToOwner += 1; accounted = true; continue; }
                 if (this.hasProcessedUrl(processedUrls, normalized)) { tally.alreadyRead += 1; accounted = true; continue; }
                 usable += 1;
+                if (!linkHostsByEvent.has(event)) linkHostsByEvent.set(event, new Set());
+                linkHostsByEvent.get(event).add(host);
                 if (!links.has(key)) links.set(key, { url: normalized, parents: [], lacksStreet: false, soonestMs: Infinity });
                 const entry = links.get(key);
                 entry.parents.push(event);
@@ -21992,9 +22526,27 @@ Rules:
 
         const keptCollector = [];
         const enrichOnlyByUrl = {};
+        // SAME SITE. A page that is read may also answer a record that
+        // points at ANOTHER page of the same site: the organizer's listing,
+        // reached through four records' links, states "Bear Cave, January
+        // 23, 10:00 pm - 2:00 am", and the aggregator's record for that
+        // night links the party's own post on that site, which the budget
+        // never reached (run 20261231: 59 of 171 links followed). The page
+        // record was thrown away as "a sibling" and the aggregator's 3 am
+        // end shipped. Such a record joins the page's parents — after the
+        // records that do point at it — and is answered only through the
+        // dedup's own same-event identity (the pointer rungs need a
+        // pointer it does not have); the fold below then treats it like
+        // any other record its own site answered.
+        const sameSiteRows = new Set();
         for (const entry of chosen) {
+            const entryHost = hostOf(entry.url);
+            const sameSite = entryHost
+                ? list.filter(event => !entry.parents.includes(event) && linkHostsByEvent.has(event) && linkHostsByEvent.get(event).has(entryHost))
+                : [];
+            for (const event of sameSite) sameSiteRows.add(event);
             enrichOnlyByUrl[this.getUrlDedupeKey(entry.url)] = {
-                parentEvents: entry.parents,
+                parentEvents: sameSite.length > 0 ? [...entry.parents, ...sameSite] : entry.parents,
                 parentTitle: entry.parents.length === 1 ? (entry.parents[0].title || 'event') : `${entry.parents.length} events`,
                 parentUrl: String(entry.parents[0]._sourcePageUrl || (Array.isArray(parserConfig.urls) ? parserConfig.urls[0] : '') || ''),
                 // An aggregator names the event's page in `website` as often
@@ -22004,6 +22556,9 @@ Rules:
                 standingPageNights: true,
                 keptCollector
             };
+        }
+        if (sameSiteRows.size > 0) {
+            console.log(`🧭🏠 CRAWL-OUT SAME SITE: ${sourceName} — ${sameSiteRows.size} record(s) point at another page of a site being read; the page that is read may answer them too (same-event identity only)`);
         }
         const pageRecords = [];
         const unreadPages = [];
@@ -22057,8 +22612,14 @@ Rules:
             return Number.isFinite(start) && Number.isFinite(end) && end - start > 36 * 60 * 60 * 1000;
         };
         const blank = (value) => value === null || value === undefined || value === '';
-        for (const { child: rawChild, parent, url, pageParties, standing } of keptCollector) {
+        // parent → { address, addressSource, location, pinSource, from, url }
+        const venueStreets = new Map();
+        for (const { child: rawChild, parent, url, pageParties, standing, venueStreetOnly } of keptCollector) {
             if (!list.includes(parent)) continue;
+            if (venueStreetOnly) {
+                if (!venueStreets.has(parent)) venueStreets.set(parent, { record: rawChild, url });
+                continue;
+            }
             const before = current.get(parent) || parent;
             // A row that spans several days is a programme's umbrella, and
             // a one-night record on a page of several parties is one item of
@@ -22094,6 +22655,16 @@ Rules:
             }
             for (const [field, value] of Object.entries(before)) {
                 if (field.startsWith('_')) merged[field] = value;
+            }
+            // A price a ticket vendor computed stays marked as one. The
+            // fold itself keeps a cover the row STATES over the page's
+            // structured-offers price (mergeParsedEvents, MERGE COVER);
+            // when the row states none, the computed price fills the blank
+            // and keeps its stamp — the loop above copied the row's stamps
+            // over it — so a stated price read later can still replace it.
+            if (child._coverFromJsonLdOffers && !blank(merged.cover)
+                && this.serializeArbitrationValue('cover', merged.cover) === this.serializeArbitrationValue('cover', child.cover)) {
+                merged._coverFromJsonLdOffers = true;
             }
             // What the record already says and its page does not say better:
             // a span of several days is never cut down to the one night (or
@@ -22181,10 +22752,35 @@ Rules:
                 const now = show(merged[field]);
                 if (was !== now) changes.push(field === 'description' ? 'description' : `${field} ${was} → ${now}`);
             }
-            console.log(`🧭 CRAWL-OUT: "${before.title || 'event'}" ← ${url}: ${changes.length > 0 ? changes.join('; ') : 'confirmed, nothing new'}`);
+            console.log(`🧭 CRAWL-OUT: "${before.title || 'event'}" ← ${url}${sameSiteRows.has(parent) ? ' (another page of the site its link points into)' : ''}: ${changes.length > 0 ? changes.join('; ') : 'confirmed, nothing new'}`);
             current.set(parent, merged);
         }
-        const result = list.map(event => current.get(event) || event);
+        // THE VENUE'S STREET, FROM ANOTHER NIGHT ON THE ROW'S OWN PAGE. A
+        // row whose street is still the map's (addressSource geo-poi) after
+        // its page was read — because the page lists other nights than the
+        // row's, or the fold kept the row's line — takes the numbered street
+        // that page states for the same-named venue. Deck audit 2026-12-31:
+        // "Bears go Bowling" (a series row, next night Jan 13) pointed at a
+        // page whose only bowling row read was Mar 10, "Oslo Bar & Bowling,
+        // Torggata 16, 0181 Oslo"; nothing was "its night", so the card kept
+        // the map's "Hammersborggata, Oslo". Only the street and its pin
+        // move; the night, the name and every other field are the row's.
+        const result = list.map(event => {
+            const record = current.get(event) || event;
+            const lent = venueStreets.get(event);
+            if (!lent || !this.isVenueStreetForMapLentRow(lent.record, record)) return record;
+            const withStreet = { ...record, address: String(lent.record.address).trim() };
+            if (typeof lent.record.addressSource === 'string' && lent.record.addressSource.trim()) withStreet.addressSource = lent.record.addressSource.trim();
+            else delete withStreet.addressSource;
+            if (this.isCoordinatePair(lent.record.location)) {
+                withStreet.location = lent.record.location;
+                if (typeof lent.record.pinSource === 'string' && lent.record.pinSource.trim()) withStreet.pinSource = lent.record.pinSource;
+                else delete withStreet.pinSource;
+            }
+            delete withStreet.gmaps;
+            console.log(`🗺️ VENUE STREET: "${record.title || 'event'}" — "${String(record.address).trim()}" was a street the map lent; ${lent.url} states "${withStreet.address}" for "${String(lent.record.bar).trim()}" on another night ("${lent.record.title || 'event'}"): the stated street stands`);
+            return withStreet;
+        });
         this.canonicalizeIdentityLinks(result);
         const followedParents = new Set(chosen.flatMap(entry => entry.parents));
         const unanswered = [...followedParents].filter(parent => !current.has(parent));
@@ -22341,6 +22937,12 @@ Rules:
         const links = [record.url, record.website, record.ticketUrl, fields.url, fields.website, fields.ticketUrl]
             .map(value => (typeof value === 'string' ? value.trim() : ''))
             .filter(value => /^https?:\/\//i.test(value));
+        // A link the record carried and lost because the site answers "not
+        // found" for it (stampKnownDeadLinks, `_deadLinkKeys`) is still
+        // where the copy pointed.
+        for (const key of Array.isArray(record._deadLinkKeys) ? record._deadLinkKeys : []) {
+            if (typeof key === 'string' && key.trim() && !links.some(link => this.getHubLinkKey(link) === key)) links.push(`https://${key.trim()}`);
+        }
         for (const link of links) {
             const domain = this.getRegistrableDomainFromUrl(link);
             const entries = domain ? coverage.get(domain) : null;
@@ -22359,11 +22961,23 @@ Rules:
                     // the site; `pageRead` says whether this run's read of
                     // the site reached that page.
                     namesPage: segments.length > entry.segments.length,
-                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey))
+                    pageRead: Boolean(pageKey && entry.pagesRead instanceof Set && entry.pagesRead.has(pageKey)),
+                    // The site itself answers "not found" for that page: an
+                    // origin statement held by the dead-end store, never the
+                    // shape presumption (a site that prints dead permalinks
+                    // by habit says nothing about this event).
+                    pageGone: this.isAggregatorPointerPageGone(link)
                 };
             }
         }
         return null;
+    }
+
+    isAggregatorPointerPageGone(link) {
+        const context = this.getDeadLinkKnowledge();
+        if (!context || !link) return false;
+        const { entry } = this.findDeadEndUrlEntry(context, link);
+        return this.isStatedGoneEntry(context, entry) && !this.getGoneShapePresumption(link);
     }
 
     // ── A saved event its source no longer lists ────────────────────────
@@ -22618,9 +23232,102 @@ Rules:
             analyzedIndex.get(key).push({
                 action: String(event._action || ''),
                 existingIdentifier: existing && existing.identifier ? String(existing.identifier) : '',
-                existingTitle: existing && existing.title ? String(existing.title) : ''
+                existingTitle: existing && existing.title ? String(existing.title) : '',
+                event
             });
         });
+        // SAME SLOT, ANOTHER NAME (noteSameSlot below): what was said, so
+        // one pair is said once.
+        const sameSlots = [];
+        const sameSlotSaid = new Set();
+        // SAME SLOT, ANOTHER NAME. A saved event the run matched nothing
+        // to, and a row of its own site the run proposes as NEW, at the
+        // same place on the same night with overlapping hours: the site
+        // may have renamed the night, and approving the new card leaves
+        // both on the calendar. BeefDip, run 20261231: "SPECIAL EVENT" in
+        // the slot of the saved "CARNAVAL NIGHT: MARDI GRAS", "BEARLAND
+        // FOAM POOL PARTY" over "MAD.BEAR FOAM POOL PARTY", "DINNER SHOW"
+        // over "DINNER UNDER THE STARS", "WELCOME T-DANCE" over "WELCOME
+        // PARTY"; the Boatslip's "DOG TAG TEA" over "HALLOWEEN UNIFORM
+        // TEA" — every fact on each card right, and nothing on it said
+        // the slot was taken. A name is no hard fact, so nothing is folded
+        // and nothing is picked: the new card says whose slot it sits in
+        // (`_sameSlotAsSaved`, first evidence line) and the owner decides.
+        // Place: the same key or door (sameDoor), or — only when the two
+        // start AND end at the identical instants — two bar names that
+        // open with the same two words ("Blue Chairs Rooftop" / "Blue
+        // Chairs Resort"). Hours: both state a clock; a whole-day record
+        // claims no slot.
+        const DAY_SPAN_MS = 20 * 60 * 60 * 1000;
+        const slotWindow = (startValue, endValue) => {
+            const startMs = SharedCore.toEpochMillis(startValue);
+            if (startMs === null) return null;
+            const endMs = SharedCore.toEpochMillis(endValue);
+            const stated = endMs !== null && endMs > startMs;
+            if (stated && endMs - startMs >= DAY_SPAN_MS) return null;
+            return { startMs, endMs: stated ? endMs : startMs + 60 * 60 * 1000, stated };
+        };
+        const sameSlotAs = (record, fields, siteRecord, row) => {
+            if (record.isAllDay === true || siteRecord.isAllDay === true) return null;
+            const savedWindow = slotWindow(record.startDate, record.endDate);
+            const siteWindow = slotWindow(siteRecord.startDate, siteRecord.endDate);
+            if (!savedWindow || !siteWindow) return null;
+            if (!(savedWindow.startMs < siteWindow.endMs && siteWindow.startMs < savedWindow.endMs)) return null;
+            const identical = savedWindow.stated && siteWindow.stated
+                && savedWindow.startMs === siteWindow.startMs && savedWindow.endMs === siteWindow.endMs;
+            let place = row.samePlace ? (row.sameDoorBy ? `one place by ${row.sameDoorBy}` : 'the same place') : '';
+            if (!place && identical) {
+                const savedWords = placeWords(fields.bar);
+                const siteWords = placeWords(siteRecord.bar);
+                if (savedWords.length >= 2 && siteWords.length >= 2 && savedWords[0] === siteWords[0] && savedWords[1] === siteWords[1]) {
+                    place = `places that both open "${savedWords.slice(0, 2).join(' ')}"`;
+                }
+            }
+            if (!place) return null;
+            return { place, hours: identical ? 'the identical start and end' : 'overlapping hours', siteEnd: iso(siteRecord.endDate) };
+        };
+        // The run's NEW proposals by start instant: a card's title can be
+        // a trim of the row's ("DINNER SHOW @ THE TRYST" → "DINNER SHOW"),
+        // so the row finds its card by the instant and a name one of which
+        // opens the other.
+        const newByStart = new Map();
+        analyzedEvents.forEach((event) => {
+            if (!event || typeof event !== 'object' || event._action !== 'new' || (event._existingEvent && typeof event._existingEvent === 'object')) return;
+            const startMs = SharedCore.toEpochMillis(event.startDate);
+            if (startMs === null) return;
+            if (!newByStart.has(startMs)) newByStart.set(startMs, []);
+            newByStart.get(startMs).push(event);
+        });
+        const opensWith = (a, b) => Boolean(a) && Boolean(b) && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
+        const noteSameSlot = (city, uid, identifier, record, fields, day, host, row, slot) => {
+            const rowFold = fold(row.title);
+            (newByStart.get(SharedCore.toEpochMillis(row.startDate)) || []).forEach((event) => {
+                if (!opensWith(fold(event.title), rowFold)) return;
+                const rowPlace = placeKeyOf(row.bar, '');
+                const eventPlace = placeKeyOf(event.bar, '');
+                if (rowPlace && eventPlace && rowPlace !== eventPlace) return;
+                const saidKey = `${uid}|${fold(row.title)}|${row.startDate}`;
+                if (sameSlotSaid.has(saidKey)) return;
+                sameSlotSaid.add(saidKey);
+                const entry = {
+                    city, uid, identifier, title: String(record.title || ''), startDate: iso(record.startDate), endDate: iso(record.endDate),
+                    bar: String(fields.bar || ''), host, listed: row.title, listedStart: row.startDate, place: slot.place, hours: slot.hours
+                };
+                sameSlots.push(entry);
+                // A refused fold already puts this saved record first on the card.
+                const alreadyShown = Array.isArray(event._refusedFolds) && event._refusedFolds.some((refusal) => refusal && (String(refusal.uid || '') === uid || SharedCore.savedEventUid(refusal.identifier) === uid));
+                if (!Array.isArray(event._sameSlotAsSaved)) event._sameSlotAsSaved = [];
+                // The same name is the same night read again; another name may be a rename.
+                const sameName = fold(entry.title) === fold(event.title);
+                const reading = sameName ? 'the same name, proposed again as new' : 'a possible rename';
+                event._sameSlotAsSaved.push({ uid, identifier, title: entry.title, startDate: entry.startDate, endDate: entry.endDate, bar: entry.bar, place: slot.place, hours: slot.hours, sameName });
+                if (!alreadyShown) {
+                    if (!Array.isArray(event._evidenceLines)) event._evidenceLines = [];
+                    event._evidenceLines.unshift(`⚠️ same slot as the saved "${entry.title}" (${entry.startDate || '?'} → ${entry.endDate || '?'}${entry.bar ? `, ${entry.bar}` : ''}) — ${slot.place}, ${slot.hours}, and the run matched nothing from ${host} to that saved event: ${reading}. Approved as new, both stay on the calendar`);
+                }
+                console.log(`🔁 SAME SLOT: "${event.title || row.title}" (${city}, ${day}, new) sits in the slot of the saved "${entry.title}"${entry.bar ? ` at ${entry.bar}` : ''} — ${slot.place}, ${slot.hours}, both from ${host}, and the run matched nothing to the saved one: ${reading}${alreadyShown ? ' (the refused fold is already on the card)' : ', said first on the card'}; nothing folded, nothing removed`);
+            });
+        };
         const sitesUsed = new Set();
         Object.keys(cities).forEach((city) => {
             const entry = cities[city];
@@ -22703,6 +23410,7 @@ Rules:
                 const savedPlace = placeKeyOf(fields.bar, fields.address);
                 const sameNight = [];
                 const sameTitle = [];
+                const slotRows = [];
                 [...(target.events || []), ...(target.dropped || []).map((dropped) => Object.assign({}, dropped, { _gone_dropped: true }))].forEach((siteRecord) => {
                     if (!siteRecord || typeof siteRecord !== 'object') return;
                     const siteDay = SharedCore.sourceLedgerLocalDay(siteRecord.startDate, siteRecord.timezone || timezone);
@@ -22727,7 +23435,12 @@ Rules:
                     };
                     if (siteDay === day) sameNight.push(row);
                     else if (alike && siteDay >= todayKey) sameTitle.push(row);
+                    if (siteDay === day && !row.dropped) {
+                        const slot = sameSlotAs(record, fields, siteRecord, row);
+                        if (slot) slotRows.push({ row, slot });
+                    }
                 });
+                slotRows.forEach(({ row, slot }) => noteSameSlot(city, uid, identifier, record, fields, day, facts.host, row, slot));
                 sameNight.sort((a, b) => (b.samePlace ? 1 : 0) - (a.samePlace ? 1 : 0) || b.titleOverlap - a.titleOverlap);
                 sameTitle.sort((a, b) => a.day.localeCompare(b.day));
                 // The site DOES list it that night at that place: it is not
@@ -22931,7 +23644,8 @@ Rules:
         });
         summary.sites = sitesUsed.size;
         candidates.sort((a, b) => b.misses - a.misses || String(a.startDate || '').localeCompare(String(b.startDate || '')));
-        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()] };
+        summary.sameSlots = sameSlots.length;
+        return { candidates, state, summary, identityMisses, held, keptByRun, matched: [...matched], refused: [...refusedByRun.values()], sameSlots };
     }
 
     // One key per page: scheme dropped, host lowercased without "www.", the
@@ -23770,7 +24484,15 @@ Rules:
             // reached (a listing's horizon ends before that night, a page
             // only the aggregator links): the read cannot say the night is
             // unlisted. The copy stands as found.
-            if (target.namesPage && !target.pageRead) {
+            //
+            // Unless the site answers "not found" for that very page
+            // (target.pageGone): then the page is not unread, it is taken
+            // down, and the site's own read is the statement (deck audit
+            // 2026-12-31: The Bear Calendar's "The Belly Party" Jan 9 and
+            // the Jan 3 start of a monthly tea pointed at promoter pages
+            // answering 404 while the promoter's list, read in the same
+            // run, carried neither night — both were proposed as found).
+            if (target.namesPage && !target.pageRead && !target.pageGone) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, a page ${target.source} did not read this run — the copy stands as found`);
                 summary.pageUnread++;
                 continue;
@@ -23808,7 +24530,10 @@ Rules:
                 return `"${candidate.title || 'event'}"${candidate.bar ? ` at ${candidate.bar}` : ''}${when}`;
             };
             const allClose = sameNight.every(candidate => { const gap = hoursApart(candidate); return gap !== null && Math.abs(gap) < 3; });
-            const reason = sameNight.length > 0
+            const gonePage = target.namesPage && !target.pageRead && target.pageGone;
+            const reason = gonePage
+                ? `${aggregator} points at ${target.link}, a page ${target.site} now answers "not found" for; ${target.source} read the site this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'}` : 'no event that night'}`
+                : sameNight.length > 0
                 ? `${aggregator} points at ${target.site}, where ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} — the two did not fold as one event`
                 : `${aggregator} points at ${target.site}, which ${target.source} read this run (${target.events.length} event${target.events.length === 1 ? '' : 's'}) and lists no event that night`;
             event._aggregatorUnbackedWithheld = {
@@ -23839,9 +24564,12 @@ Rules:
                     bar: String(nearest.bar || ''),
                     url: String(nearest.url || nearest.website || '')
                 } : null,
+                ...(gonePage ? { pageGone: true } : {}),
                 reason
             };
-            if (sameNight.length > 0) {
+            if (gonePage) {
+                console.log(`🧭🪦 AGGREGATOR GONE PAGE: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.link}, which ${target.site} now answers "not found" for — ${target.source} read the site this run (${target.events.length} events) and lists ${sameNight.length > 0 ? `${sameNight.map(describe).join(' and ')} that day` : 'nothing that night'}${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. The page was taken down, not left unread. Withheld to the deck.`);
+            } else if (sameNight.length > 0) {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} lists ${sameNight.map(describe).join(' and ')} ${allClose ? 'that same night' : 'that day'} and the fold left this copy standing; one event or two? Withheld to the deck.`);
             } else {
                 console.log(`🧭 AGGREGATOR: "${event.title || 'event'}" (${aggregator}, ${day}) points at ${target.site} — ${target.source} read it this run (${target.events.length} events) and lists nothing that night${nearest ? `; nearest there: "${nearest.title || 'event'}" ${nearestDay}` : ''}. Withheld to the deck.`);
@@ -24074,6 +24802,8 @@ Rules:
         // Set when one-sided priority decides between two different
         // numbered streets (see TWO STREETS below).
         let placeContradiction = null;
+        let statedStreetRecord = null;
+        let statedDoorBar = null;
         // Conflicts where the priority arrays are non-decisive — deferred to AI.
         // Each carries the deterministic fallback so a failed arbitration reproduces
         // today's behavior exactly.
@@ -24113,6 +24843,10 @@ Rules:
             }
             const chosenValue = resolved.winner === 'a' ? existingValue : newValue;
             mergedEvent[fieldName] = chosenValue;
+            // The pin of a stated street follows the street (see the block
+            // after arbitration).
+            if (fieldName === 'address' && resolved.placeRecord) statedStreetRecord = resolved.placeRecord;
+            if (fieldName === 'address' && resolved.doorBar) statedDoorBar = resolved.doorBar;
             console.log(`🔒 MERGE: "${mergeEventTitle}" field=${fieldName} resolved deterministically — ${resolved.reason}`);
             mergeDecisions.push({
                 field: fieldName,
@@ -24328,6 +25062,60 @@ Rules:
             // 20261109-053706: the item page's "Muscle Mommy Pageant — \u200e"
             // replaced the collection's "Muscle Mommy Pageant" because only
             // the item page's source was in the priority list).
+            // A TEXT CUT IN THE MIDDLE OF A WORD IS A CUT COPY. One side's
+            // description is the opening of the other's and stops inside a
+            // word the other goes on to finish ("…somebody's jockstrap in
+            // your co" / "…in your coat pocket. Don't go home now"): a
+            // ticket vendor's meta description, clipped at its own length
+            // limit. The whole text stands, whatever the source priority —
+            // which had picked the clipped copy with no log line (deck
+            // audit 2026-12-31).
+            if (fieldName === 'description' && typeof existingValue === 'string' && typeof newValue === 'string') {
+                const whole = this.pickUncutDescription(existingValue, newValue);
+                if (whole) {
+                    const chosenValue = whole === 'a' ? existingValue : newValue;
+                    const cutValue = whole === 'a' ? newValue : existingValue;
+                    mergedEvent[fieldName] = chosenValue;
+                    console.log(`🔒✂️ MERGE DESCRIPTION: "${mergeEventTitle}" field=description kept the whole text (${chosenValue.length} chars) — the other copy (${cutValue.length} chars) is its opening, cut inside a word ("…${cutValue.trim().slice(-24)}")`);
+                    mergeDecisions.push({
+                        field: fieldName,
+                        existingValue: existingValue,
+                        newValue: newValue,
+                        chosenValue: chosenValue,
+                        reason: 'the other description is this one cut off inside a word',
+                        source: 'deterministic'
+                    });
+                    return;
+                }
+            }
+
+            // A PRICE A TICKET VENDOR COMPUTED YIELDS TO A PRICE SOMEONE
+            // STATED. One side's cover came from structured offers (stamped
+            // _coverFromJsonLdOffers: a tier's total, fees in, whatever tier
+            // the vendor lists) and the other side states a cover of its
+            // own: the stated one stands, with no arbitration — the model
+            // picked an "Express Entry" tier's $20 over the event's own $25
+            // because "the lower cover charge is more consistent" (deck
+            // audit 2026-12-31). Same rule as the calendar merge's.
+            if (fieldName === 'cover' && !isEmpty(existingValue) && !isEmpty(newValue)
+                && Boolean(existingEvent._coverFromJsonLdOffers) !== Boolean(newEvent._coverFromJsonLdOffers)
+                && this.serializeArbitrationValue('cover', existingValue) !== this.serializeArbitrationValue('cover', newValue)) {
+                const statedIsExisting = Boolean(newEvent._coverFromJsonLdOffers);
+                const chosenValue = statedIsExisting ? existingValue : newValue;
+                const computed = statedIsExisting ? newValue : existingValue;
+                mergedEvent[fieldName] = chosenValue;
+                console.log(`🔒💶 MERGE COVER: "${mergeEventTitle}" field=cover kept the stated "${this.serializeArbitrationValue('cover', chosenValue)}" — "${this.serializeArbitrationValue('cover', computed)}" is a ticket vendor's computed tier price (structured offers), not a price the event states`);
+                mergeDecisions.push({
+                    field: fieldName,
+                    existingValue: existingValue,
+                    newValue: newValue,
+                    chosenValue: chosenValue,
+                    reason: 'a stated cover stands over a ticket vendor\'s computed tier price',
+                    source: 'deterministic'
+                });
+                return;
+            }
+
             if (fieldName === 'title') {
                 const unmarked = SharedCore.pickTitleWithoutInvisibleMarks(existingValue, newValue);
                 if (unmarked) {
@@ -24572,6 +25360,23 @@ Rules:
                         console.warn(`📍 TWO STREETS: "${mergeEventTitle}" — the ${priorityIsExisting ? existingSource : newSource} record states "${priorityValue}", the ${placeContradiction.otherSource} record states "${otherValue}"${placeContradiction.otherBar ? ` (${placeContradiction.otherBar})` : ''}; source priority keeps the first, and the card says so`);
                     }
                 }
+                // A map-lent line on the priority side is no statement of
+                // the priority source (see resolveMapLentAddressConflict).
+                {
+                    const mapLine = this.resolveMapLentAddressConflict(existingValue, newValue, mergeContext);
+                    if (mapLine && (mapLine.winner === 'a') !== priorityIsExisting) {
+                        mergedEvent[fieldName] = otherValue;
+                        statedStreetRecord = mapLine.placeRecord;
+                        mergeDecisions.push({
+                            field: fieldName,
+                            existingValue: existingValue,
+                            newValue: newValue,
+                            chosenValue: otherValue,
+                            reason: `deterministic: ${mapLine.reason}`
+                        });
+                        return;
+                    }
+                }
                 if (!this.parseAddressForComparison(priorityValue) && this.parseAddressForComparison(otherValue)) {
                     const resolved = this.resolveConflictDeterministically(fieldName, existingValue, newValue, mergeContext);
                     if (resolved && (resolved.winner === 'a') !== priorityIsExisting) {
@@ -24726,11 +25531,68 @@ Rules:
             }
         }
 
+        // …and in every other case it follows the address that won, as
+        // barSource and imageSource do below and above: the `{ ...newEvent }`
+        // base carries newEvent's stamp whichever side's address was kept,
+        // so a map-lent line kept from the other record was labelled "page"
+        // and a stated line "geo-poi" (run 20261231: the crawl-out's
+        // town-and-street join trusted that label and wrote "Town Hall
+        // Hotel, 326 King St, Newtown, King Street, Sydney, New South
+        // Wales"). Only when the final address is exactly one side's.
+        if (!addressProvenanceRecord && typeof mergedEvent.address === 'string' && mergedEvent.address.trim() !== '') {
+            const isNew = this.mergeValuesEqualForTracking(mergedEvent.address, newEvent.address);
+            const isExisting = this.mergeValuesEqualForTracking(mergedEvent.address, existingEvent.address);
+            if (isNew !== isExisting) {
+                const owner = isNew ? newEvent : existingEvent;
+                if (typeof owner.addressSource === 'string' && owner.addressSource.trim()) {
+                    mergedEvent.addressSource = owner.addressSource.trim();
+                } else {
+                    delete mergedEvent.addressSource;
+                }
+            }
+        }
+
+        // A stated street that stood over a map-lent one brings its own
+        // record's pin when that record has one: the other pin is the pin of
+        // the map entry whose street was just set aside. A stated street with
+        // no pin of its own keeps the map's pin — the map may add a pin.
+        if (statedStreetRecord && this.mergeValuesEqualForTracking(mergedEvent.address, statedStreetRecord.address)
+            && this.isCoordinatePair(statedStreetRecord.location)
+            && mergedEvent.location !== statedStreetRecord.location) {
+            mergedEvent.location = statedStreetRecord.location;
+            if (typeof statedStreetRecord.pinSource === 'string' && statedStreetRecord.pinSource.trim()) {
+                mergedEvent.pinSource = statedStreetRecord.pinSource;
+            } else {
+                delete mergedEvent.pinSource;
+            }
+        }
+
         // barSource follows the finalized bar exactly like imageSource above:
         // the corroboration stamp must always describe the WINNING bar value —
         // a final bar neither side stamped carries no barSource (fail open).
         delete mergedEvent.barSource;
         this.setProvenanceSource(mergedEvent, 'bar', 'barSource', newEvent, existingEvent);
+
+        // The stated door named a listed bar (ONE NAME, TWO DOORS): the
+        // whole place is that bar's listed entry — name, address and pin
+        // together, never the stem's name over the branch's street.
+        if (statedDoorBar) {
+            mergedEvent.bar = statedDoorBar.name;
+            mergedEvent.barSource = 'curated';
+            mergedEvent.address = statedDoorBar.address;
+            mergedEvent.addressSource = 'curated';
+            if (this.isCoordinatePair(statedDoorBar.coordinates)) {
+                mergedEvent.location = statedDoorBar.coordinates.trim();
+                mergedEvent.pinSource = 'curated';
+            }
+            if (typeof statedDoorBar.googleMaps === 'string' && statedDoorBar.googleMaps.trim()) mergedEvent.gmaps = statedDoorBar.googleMaps.trim();
+            else delete mergedEvent.gmaps;
+            const fields = { ...(mergedEvent._curatedVenueFields && typeof mergedEvent._curatedVenueFields === 'object' ? mergedEvent._curatedVenueFields : {}) };
+            for (const field of ['address', 'location', 'gmaps']) {
+                if (fields[field] !== undefined) fields[field] = statedDoorBar.name;
+            }
+            mergedEvent._curatedVenueFields = fields;
+        }
 
         // _citySource is city provenance and needs the SAME treatment, which it
         // never got: the `{ ...newEvent }` base spread copies newEvent's stamp,
@@ -24802,6 +25664,21 @@ Rules:
                 } else {
                     delete mergedEvent._timezoneUnresolved;
                 }
+            }
+        }
+        // The same for _wallClockZone (rereadWallClockInZone): the stamp
+        // describes one start instant, so the merged record carries the
+        // stamp of whichever record its final start is — or none.
+        {
+            const finalStart = SharedCore.toEpochMillis(mergedEvent.startDate);
+            const describesFinalStart = (record) => record && record._wallClockZone && typeof record._wallClockZone === 'object'
+                && record._wallClockZone.start === finalStart;
+            if (finalStart !== null && describesFinalStart(newEvent)) {
+                mergedEvent._wallClockZone = { ...newEvent._wallClockZone };
+            } else if (finalStart !== null && describesFinalStart(existingEvent)) {
+                mergedEvent._wallClockZone = { ...existingEvent._wallClockZone };
+            } else {
+                delete mergedEvent._wallClockZone;
             }
         }
 
@@ -24915,6 +25792,17 @@ Rules:
             }
         }
 
+        // The card-line clock stamp follows the start it describes: the
+        // base spread carries newEvent's, which says nothing once the
+        // start came from the other record (getCardDateLineStatedClock
+        // believes a stamp only while the record carries its clock).
+        {
+            const stamps = [newEvent._cardDateLineClock, existingEvent._cardDateLineClock].filter(Boolean);
+            const fitting = stamps.find(stamp => this.getCardDateLineStatedClock('startDate', { ...mergedEvent, _cardDateLineClock: stamp }));
+            if (fitting) mergedEvent._cardDateLineClock = fitting;
+            else delete mergedEvent._cardDateLineClock;
+        }
+
         // NOTES FOLLOW THE MERGED FIELDS. notes is a serialization of the
         // record, written by the normalizers before dedup — so the base
         // record's copy survived every fold and shipped facts the merge had
@@ -24925,6 +25813,8 @@ Rules:
         // from the merged object, the same way the calendar merge does in its
         // step 5. Only when a side actually carried notes — a record with
         // none stays without.
+        this.dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent);
+
         if (typeof this.formatEventNotes === 'function'
             && ((typeof existingEvent.notes === 'string' && existingEvent.notes)
                 || (typeof newEvent.notes === 'string' && newEvent.notes))) {
@@ -24945,6 +25835,46 @@ Rules:
     // rendered text, 0 = unknown (records from parsers that report no
     // extraction summary — they rank equal, so every rule keyed on this one
     // fails open).
+    // A RULE BELONGS TO THE NAME THAT STATED IT. A feed row that states a
+    // rule ("every Thursday") is fanned into dated copies, each stamped
+    // with the row's own name (_seriesRowExpansion). When one of those
+    // copies folds into another record of the same night that states no
+    // rule and the fold keeps THAT record's name — a name sharing no word
+    // with the row's — the result is one named night, and the rule the
+    // other name stated does not ride along: a series card under it would
+    // repeat a one-night name every week. Deck audit 2026-12-31: one
+    // aggregator's "New Years Eve at Bareburger HK" (a single dated row)
+    // folded with another's weekly "Bears 4 Bareburger" copy for Dec 31
+    // and was offered as a WEEKLY Thursday series titled "New Years Eve".
+    // The night stays; it is a dated event, like every special edition
+    // (foldSpecialEdition). The rule's other nights keep their own copies.
+    dropRuleFromOneNightName(mergedEvent, existingEvent, newEvent) {
+        if (!mergedEvent || typeof mergedEvent !== 'object') return false;
+        const stampOf = (record) => (record && typeof record._seriesRowExpansion === 'string' ? record._seriesRowExpansion : '');
+        const statesRule = (record) => Boolean(record) && ['recurrenceRule', 'recurrence', 'cadence'].some(field => typeof record[field] === 'string' && record[field].trim());
+        const sides = [existingEvent, newEvent];
+        const copies = sides.filter(record => stampOf(record));
+        if (copies.length !== 1) return false;
+        const copy = copies[0];
+        const night = sides.find(record => record !== copy);
+        if (!night || typeof night !== 'object' || statesRule(night)) return false;
+        const stamp = stampOf(copy);
+        const rowTitle = stamp.split('#').slice(2).join('#').trim() || String(copy.title || '').trim();
+        const keptTitle = String(mergedEvent.title || '').trim();
+        if (!rowTitle || !keptTitle || keptTitle !== String(night.title || '').trim()) return false;
+        if (SharedCore.titlesReadTheSame(keptTitle, rowTitle)) return false;
+        const venueKeys = [this.normalizeBarNameKey(mergedEvent.bar), this.normalizeBarNameKey(copy.bar), this.normalizeBarNameKey(night.bar)].filter(Boolean);
+        const rowTokens = this.getCrossSourceTitleTokens(rowTitle, venueKeys);
+        const keptTokens = new Set(this.getCrossSourceTitleTokens(keptTitle, venueKeys));
+        if (rowTokens.length === 0 || keptTokens.size === 0 || rowTokens.some(token => keptTokens.has(token))) return false;
+        const rule = String(mergedEvent.recurrenceRule || mergedEvent.recurrence || copy.recurrenceRule || copy.recurrence || stamp.split('@')[0] || '').trim();
+        if (!['recurrenceRule', 'recurrence', '_seriesRowExpansion', '_cadenceGroup'].some(field => mergedEvent[field])) return false;
+        for (const field of ['recurrenceRule', 'recurrence', 'recurring', '_seriesRowExpansion', '_cadenceGroup', '_jsonApiRrule']) delete mergedEvent[field];
+        mergedEvent._specialEditionOf = { title: rowTitle, cadence: rule, tookClock: false };
+        console.log(`🎗️ ONE-NIGHT NAME: "${keptTitle}" folded with a rule copy of "${rowTitle}"${rule ? ` (${rule})` : ''} and kept its own name, which shares no word with the row that stated the rule — one dated night, the rule stays with "${rowTitle}"`);
+        return true;
+    }
+
     getRecordExtractionRank(record) {
         const source = record && typeof record._extractionSource === 'string'
             ? record._extractionSource.trim().toLowerCase()
@@ -24974,7 +25904,13 @@ Rules:
     sourceStatedClockStands(fieldName, scraperObject, calendarObject, newEvent) {
         if (fieldName !== 'startDate' && fieldName !== 'endDate') return null;
         if (!scraperObject || !calendarObject) return null;
-        if (this.getRecordExtractionRank(scraperObject) !== 2) return null;
+        // …or the page's own words: a model-read record (rank 1) whose
+        // clock is the one its card's date line prints (see
+        // getCardDateLineStatedClock). Every guard below applies to it too.
+        const cardLine = this.getRecordExtractionRank(scraperObject) === 1
+            ? this.getCardDateLineStatedClock(fieldName, scraperObject)
+            : null;
+        if (this.getRecordExtractionRank(scraperObject) !== 2 && !cardLine) return null;
         if (this.isAggregatorRecord(scraperObject) || this.isAggregatorRecord(newEvent)) return null;
         if (scraperObject._timezoneUnresolved || scraperObject._endDateDefaulted === true || (newEvent && newEvent._endDateDefaulted === true)) return null;
         // The house closing hour is not a stated end (markHouseClosingEnds).
@@ -24997,7 +25933,7 @@ Rules:
         // A saved day span on another clock (getDisplacedDaySpan) states
         // days and no time at all: the stated clock that starts inside it
         // is the event's, and both ends of the saved span go with it.
-        const savedDaySpan = this.getDisplacedDaySpan(calendarView);
+        const savedDaySpan = cardLine ? null : this.getDisplacedDaySpan(calendarView);
         if (savedDaySpan) {
             if (scrapedStartMs < savedDaySpan.startMs || scrapedStartMs > savedDaySpan.endMs) return null;
             return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; the saved record is whole days on another clock (${savedDaySpan.startDay}${savedDaySpan.endDay !== savedDaySpan.startDay ? ` to ${savedDaySpan.endDay}` : ''}) and states no time`;
@@ -25005,7 +25941,35 @@ Rules:
         const scrapedLocal = this.getMergeLocalStartParts(scraperObject);
         const calendarLocal = this.getMergeLocalStartParts(calendarView);
         if (!scrapedLocal || !calendarLocal || scrapedLocal.localDay !== calendarLocal.localDay) return null;
+        if (cardLine) {
+            return `the page's own date line ("${cardLine}") states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
+        }
         return `the source's own data (${pathway}) states this ${fieldName === 'endDate' ? 'end' : 'start'}; a stated clock stands over the saved one`;
+    }
+
+    // The card line that states this record's clock, or null. The reader
+    // stamps `_cardDateLineClock` when a listing card's own date line names
+    // the record's day and prints its start ("Tuesday, January 26 • Noon –
+    // 7 PM"); the stamp is believed only while the record still carries
+    // that very clock (a merge may have taken the start or the end from
+    // another record since), and for an end only when the line states a
+    // range.
+    getCardDateLineStatedClock(fieldName, record) {
+        const stamp = record && record._cardDateLineClock;
+        if (!stamp || typeof stamp !== 'object' || typeof stamp.line !== 'string' || !stamp.line.trim()) return null;
+        if (!Number.isFinite(stamp.startMinutes)) return null;
+        const startLocal = this.getMergeLocalStartParts(record);
+        if (!startLocal || startLocal.minutesOfDay !== stamp.startMinutes) return null;
+        if (fieldName === 'endDate') {
+            if (!Number.isFinite(stamp.endMinutes)) return null;
+            const zone = record._timezoneUnresolved ? 'UTC' : this.getEventZone(record);
+            const wall = zone ? this.getZonedWallParts(record.endDate, zone) : null;
+            if (!wall || ((wall.hour * 60) + wall.minute) !== stamp.endMinutes) return null;
+            const startMs = this.toEpochMillis(record.startDate);
+            const endMs = this.toEpochMillis(record.endDate);
+            if (startMs === null || endMs === null || endMs <= startMs || (endMs - startMs) > 12 * 60 * 60 * 1000) return null;
+        }
+        return stamp.line.trim();
     }
 
     // Create complete merged event object that represents exactly what will be saved
@@ -27277,6 +28241,9 @@ Rules:
         event.endDate = reanchor(event.endDate);
         event.timezone = timezone;
         delete event._timezoneUnresolved;
+        // The clock was zone-less and this zone was the city's: say so, for
+        // the day the city turns out to be another one (rereadWallClockInZone).
+        SharedCore.stampWallClockZone(event, timezone);
 
         // Same realm hazard as reanchor above: this formatter printed
         // `Date.prototype.toString()` output ("Fri Aug 14 2026 17:00:00
@@ -30440,6 +31407,7 @@ Rules:
             '_calendarLinkHistory',
             '_slotYield',
             '_refusedFolds',
+            '_sameSlotAsSaved',
             '_slotTakeover',
             '_slotWins',
             'overrideUid',
@@ -37302,9 +38270,38 @@ Rules:
             || isPrefix(a.segments, b.segments) || isPrefix(b.segments, a.segments);
         const siblings = (a, b) => a.segments.length >= 2 && a.segments.length === b.segments.length
             && a.segments.slice(0, -1).every((segment, index) => segment === b.segments[index]);
+        // ONE NAME, RE-PUNCTUATED, IS ONE STEM. A site that re-slugs a
+        // page keeps the name's letters and moves its separators: SF Eagle,
+        // run 20261231, saved "…/events/blufsfhard-10002689" and now lists
+        // the same Friday at "…/events/blufsf-hard-5" — "blufsfhard" and
+        // "blufsf-hard" read as two parties, every rung that matched the
+        // pair (stored key, same minute, same door) was refused, and the
+        // night was proposed again as new beside its saved self. Stems are
+        // compared by their letters and digits; a platform id on BOTH
+        // sides still decides first, and two different names stay two.
+        // …and so is a slug beside itself with the platform's id appended
+        // ("…/events/beer-bust-3-34-2" and "…/events/beer-bust-3-34-2-
+        // 10025317", same run): the id was added to the name, the name did
+        // not change.
+        const stemLetters = (stem) => String(stem || '').replace(/[^a-z0-9]+/g, '');
+        const leafOf = (destination) => destination.segments[destination.segments.length - 1] || '';
+        const leafSansId = (destination) => (destination.id ? leafOf(destination).replace(/[-_]?\d{5,}$/, '') : leafOf(destination));
+        const sameStemLetters = (a, b) => a.stem !== b.stem && (
+            (stemLetters(a.stem).length >= 4 && stemLetters(a.stem) === stemLetters(b.stem))
+            || (Boolean(a.id) !== Boolean(b.id) && stemLetters(leafSansId(a)).length >= 4 && leafSansId(a) === leafSansId(b)));
         const contradict = (a, b) => {
             if (a.id && b.id) return a.id !== b.id;
-            return siblings(a, b) && vendorHosts.has(a.host) && a.stem !== b.stem;
+            if (!siblings(a, b) || !vendorHosts.has(a.host) || a.stem === b.stem) return false;
+            if (sameStemLetters(a, b)) {
+                if (!this._stemSpellingLogged) this._stemSpellingLogged = new Set();
+                const logKey = [a.key, b.key].sort().join('|');
+                if (!this._stemSpellingLogged.has(logKey)) {
+                    this._stemSpellingLogged.add(logKey);
+                    console.log(`🔤 SAME SLUG NAME: ${a.key} and ${b.key} spell one name ("${stemLetters(a.stem)}") with different separators or an appended id — one page re-slugged, not two destinations`);
+                }
+                return false;
+            }
+            return true;
         };
         for (const host of new Set(destinationsA.map(destination => destination.host))) {
             const onHostA = destinationsA.filter(destination => destination.host === host);

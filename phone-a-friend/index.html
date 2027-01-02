@@ -60,6 +60,16 @@ a { color:var(--accent); }
 .pill { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--muted); cursor:pointer; }
 .pill.on { border-color:var(--accent); color:var(--ink); font-weight:600; }
 .pill b { color:var(--ink); }
+/* The filter tabs are ONE row that scrolls sideways. Wrapped, a dozen tabs
+   took four rows and pushed the Approve row below the fold at iPhone Safari
+   height (664px). A fade marks an edge that has more tabs behind it
+   (fitFilters in the page script sets cut-l / cut-r). */
+#filters { flex:1 1 100%; min-width:0; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding:8px 0; margin:-8px 0; }
+#filters::-webkit-scrollbar { display:none; }
+#filters .pill { flex:0 0 auto; white-space:nowrap; }
+#filters.cut-r { -webkit-mask-image:linear-gradient(to left, transparent 0, #000 36px); mask-image:linear-gradient(to left, transparent 0, #000 36px); }
+#filters.cut-l { -webkit-mask-image:linear-gradient(to right, transparent 0, #000 36px); mask-image:linear-gradient(to right, transparent 0, #000 36px); }
+#filters.cut-l.cut-r { -webkit-mask-image:linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); mask-image:linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); }
 /* The stack's height is what the screen has left once the header, the
    buttons and the hint line are on it (fitStage in the page script sets
    --stage-h). A fixed 68vh put the Approve / Not yet row below the fold on
@@ -104,6 +114,7 @@ body { overscroll-behavior-y:none; }
 .chg .arrow { margin:0 6px; color:var(--muted); }
 .chg .now { color:var(--ok); font-weight:600; }
 .chg .now a { color:var(--ok); }
+.chg .now .chg-default { display:block; color:var(--muted); font-weight:400; font-size:12px; }
 .chg .none { color:var(--muted); font-style:italic; font-weight:400; }
 .chg-n { grid-column:2; font-size:12px; color:var(--muted); }
 .chg-n.warn { color:var(--no); font-weight:600; }
@@ -171,9 +182,11 @@ body { overscroll-behavior-y:none; }
 .card-body.twin { background:linear-gradient(180deg, rgba(214,122,0,.10), rgba(214,122,0,.03) 120px, transparent 200px); }
 .card:has(> .card-body.twin) { box-shadow:0 0 0 2px rgba(214,122,0,.55), var(--shadow); }
 .twin-band { margin:-14px -16px 10px; padding:7px 16px; background:#d67a00; color:#fff; font-size:12px; font-weight:700; letter-spacing:.03em; }
-.twin-pair { display:grid; grid-template-columns:1fr; gap:10px; margin:10px 0; }
-@media (min-width:700px) { .twin-pair { grid-template-columns:1fr 1fr; } }
-.twin-side { border-radius:10px; padding:10px 12px; border:1px solid rgba(214,122,0,.35); }
+.twin-pair { display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; margin:10px 0; }
+@media (min-width:700px) { .twin-pair { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); } }
+/* A grid column of plain 1fr is as wide as its longest unbreakable line: a
+   long link chip pushed the whole side off the card's right edge. */
+.twin-side { border-radius:10px; padding:10px 12px; border:1px solid rgba(214,122,0,.35); min-width:0; overflow-wrap:anywhere; }
 .twin-side h3 { margin:2px 0 6px; font-size:15px; }
 .twin-side.twin-extra { background:rgba(179,38,30,.08); border-color:rgba(179,38,30,.45); }
 .twin-side.twin-keep { background:rgba(31,111,67,.08); border-color:rgba(31,111,67,.45); }
@@ -195,6 +208,11 @@ body { overscroll-behavior-y:none; }
 .verdicts .is-not-bear b { color:var(--no); }
 .sheet.gone .sheet-modes .mode-notbear, .sheet.gone .sheet-modes .mode-never, .sheet.gone .sheet-fix-note { display:none; }
 .curated { color:var(--ok); font-weight:700; }
+.place-check { font-size:13px; line-height:1.35; margin:1px 0 4px 22px; }
+.pc-line.pc-ok { color:var(--ok); }
+.pc-line.pc-note { color:var(--muted); }
+.pc-line.pc-check { color:var(--accent-soft); }
+.pc-line.pc-warn { color:var(--no); font-weight:600; }
 .bear-row { margin:8px 0; padding:6px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); font-size:13px; }
 .bear-notice { margin-top:5px; padding-top:5px; border-top:1px dashed var(--line); }
 .shape-row { margin:6px 0; font-size:13px; line-height:1.4; }
@@ -268,7 +286,19 @@ body { overscroll-behavior-y:none; }
 .series .nights a.chip { text-decoration:none; color:inherit; }
 .night-compare { margin-top:6px; font-size:12px; }
 .night-compare summary { cursor:pointer; color:var(--muted); }
-.night-table { overflow-x:auto; margin-top:4px; }
+/* The table is wider than a phone and scrolls sideways. Two cues say so:
+   a line of words above it (hidden once the screen is wide enough to show
+   every column), and an edge that glows while columns are cut off behind
+   it — the glow is a background that stays put, the cover over it scrolls
+   away with the table (no script). */
+.night-hint { color:var(--muted); font-size:11px; margin-top:4px; }
+@media (min-width:700px) { .night-hint { display:none; } }
+.night-table { overflow-x:auto; margin-top:4px;
+  background:
+    linear-gradient(to right, var(--bg) 40%, rgba(11,13,19,0)) left center / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 40%, rgba(11,13,19,0)) right center / 28px 100% no-repeat local,
+    linear-gradient(to right, rgba(255,162,74,.55), rgba(255,162,74,0)) left center / 12px 100% no-repeat scroll,
+    linear-gradient(to left, rgba(255,162,74,.55), rgba(255,162,74,0)) right center / 12px 100% no-repeat scroll; }
 .night-table table { border-collapse:collapse; width:100%; }
 .night-table th, .night-table td { text-align:left; vertical-align:top; padding:3px 8px 3px 0; border-top:1px solid var(--line); white-space:nowrap; }
 .night-table th { color:var(--muted); font-weight:500; border-top:none; }
@@ -277,10 +307,24 @@ body { overscroll-behavior-y:none; }
 .series-split { font:inherit; font-size:12px; background:none; border:1px solid var(--line); border-radius:8px; color:var(--ink); padding:2px 8px; cursor:pointer; }
 .prior { margin:0 0 8px; padding:6px 10px; border:1px dashed var(--no); border-radius:10px; font-size:13px; }
 .bear-stored { font-weight:600; }
+.bear-tags, .bear-stored { display:block; margin-top:4px; }
+.tag-chip { display:inline-block; margin:1px 4px 1px 0; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; background:rgba(102,126,234,.2); color:#c9d1ff; white-space:nowrap; }
+.tag-chip.keeps { background:rgba(255,123,47,.2); color:var(--accent-soft); }
+.tag-note { display:block; color:var(--muted); font-size:12px; }
+.tag-chip .by { margin-left:5px; font-weight:500; letter-spacing:0; text-transform:none; opacity:.75; }
 h2 { font-size:20px; line-height:1.2; margin:0 0 8px; text-wrap:balance; }
 .line { margin:3px 0; }
 .muted { color:var(--muted); }
 .label { margin-top:12px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+/* A finger needs 40px. The tabs (25px), the link chips (28px) and the route
+   links (18px) keep their size: an invisible box centred on each one takes
+   the tap. Chip rows are 34px apart, so their boxes meet only in the gap
+   between rows. Route links are words on wrapped lines: the lines sit 29px
+   apart (8px more than plain text), which is the least that keeps one
+   line's box off the words of the line above it. */
+.pill, a.chip, .route a { position:relative; }
+.pill::after, a.chip::after, .route a::after { content:''; position:absolute; left:0; right:0; top:50%; height:40px; min-width:40px; transform:translateY(-50%); }
+.line.route { line-height:29px; }
 .chips { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
 .chip { font-size:13px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); text-decoration:none; color:var(--ink); background:var(--bg); }
 .chip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
@@ -697,7 +741,7 @@ window.__startDeck = function () {
       var values = night && night.values ? night.values : {};
       return '<tr><td>' + escapeHtml(nightLabel(c)) + '</td>' + fields.map(function (f) { return '<td>' + nightCell(f.key, values[f.key]) + '</td>'; }).join('') + '</tr>';
     }).join('');
-    return '<details class="night-compare"><summary>compare the ' + item.cards.length + ' nights</summary><div class="night-table"><table>' + head + rows + '</table></div></details>';
+    return '<details class="night-compare"><summary>compare the ' + item.cards.length + ' nights</summary><div class="night-hint">↔ swipe the table sideways for every column</div><div class="night-table"><table>' + head + rows + '</table></div></details>';
   }
   // The rhythm of the nights ON THIS CARD (the server's own function, so
   // the card and the fix queue say the same thing): "every Wednesday".
@@ -850,10 +894,29 @@ window.__startDeck = function () {
     tabs.forEach(function (pair) {
       html += '<span class="pill' + (filter === pair[0] ? ' on' : '') + '" data-f="' + pair[0] + '">' + pair[1] + ' <b>' + (c[pair[0]] || 0) + '</b></span>';
     });
-    document.getElementById('filters').innerHTML = html;
+    var row = document.getElementById('filters');
+    row.innerHTML = html;
     Array.prototype.forEach.call(document.querySelectorAll('#filters .pill'), function (el) {
       el.onclick = function () { filter = el.getAttribute('data-f'); render(); };
     });
+    // The tab in use is always on screen: the row scrolls sideways (never
+    // the page) just far enough to show it whole, past the fade.
+    var on = row.querySelector('.pill.on');
+    if (on) {
+      var edge = 40;
+      var left = on.offsetLeft - row.offsetLeft;
+      if (left - edge < row.scrollLeft) row.scrollLeft = Math.max(0, left - edge);
+      else if (left + on.offsetWidth + edge > row.scrollLeft + row.clientWidth) row.scrollLeft = left + on.offsetWidth + edge - row.clientWidth;
+    }
+    if (!row.getAttribute('data-fade')) { row.setAttribute('data-fade', '1'); row.addEventListener('scroll', fitFilters, { passive: true }); }
+    fitFilters();
+  }
+  // Which edges of the tab row hide more tabs: those edges fade.
+  function fitFilters() {
+    var row = document.getElementById('filters');
+    if (!row) return;
+    row.classList.toggle('cut-l', row.scrollLeft > 2);
+    row.classList.toggle('cut-r', row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
   }
   // The stack is KEYED: a card already on the stage keeps its element and
   // only its class changes (behind2 → behind → top), so the promotion is one
@@ -1179,6 +1242,7 @@ window.__startDeck = function () {
     fitStage();
   }
   window.addEventListener('resize', refitIfNewScreen);
+  window.addEventListener('resize', fitFilters);
   window.addEventListener('orientationchange', function () { fitted = { w: 0, h: 0 }; fitStage(); });
   function render() { renderCities(); renderFilters(); renderViews(); renderStage(); renderList(); renderSources(); renderLowRisk(); renderBulk(); renderExecute(); renderOutbox(); renderSeriesSave(); renderWaiting(); renderFriends(); renderDecided(); fitStage(); }
 

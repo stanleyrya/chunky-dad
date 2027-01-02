@@ -1154,6 +1154,52 @@ test('buildEventFromJsonLdNode resolves city and timezone from the address', () 
   assert.equal(bare[0].city, undefined);
 });
 
+// Deck audit 2026-12-31, outsavvy.com/event/38083: a Manchester venue named
+// "New York New York". The joined address named two configured cities and nyc
+// won; the 21:00 was then anchored in New York and carded Saturday 1:00 AM.
+test('w7 time: JSON-LD addressLocality decides the city, and a re-anchored wall clock is stamped with its zone', () => {
+  const parser = createParser();
+  const cityConfig = {
+    nyc: { timezone: 'America/New_York', patterns: ['new york', 'nyc'] },
+    manchester: { timezone: 'Europe/London', patterns: ['manchester'] }
+  };
+  const node = (startDate, endDate, address) => ({
+    '@type': 'DanceEvent',
+    name: 'Two Tons of Fun (The BIGGEST Chub/Chaser Pop Night... Now in Manchester!)',
+    startDate, endDate,
+    url: 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr',
+    location: { '@type': 'Place', name: 'New York New York', address }
+  });
+  const postal = { '@type': 'PostalAddress', streetAddress: 'New York New York, 94-98 Bloom Street', addressLocality: 'Manchester', addressRegion: 'England', postalCode: 'M1 3LY' };
+  const logs = [];
+  const realLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  let event; let stringAddress; let noLocality;
+  try {
+    event = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', postal), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // The same page with the address as one string: nothing says which name is the town, so the old read stands
+    // and the clock it anchors says which zone it was read in.
+    stringAddress = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00+00:00', '2027-03-27T03:00:00+00:00', 'New York New York, 94-98 Bloom Street, Manchester, England M1 3LY'), 'https://www.outsavvy.com/event/38083/two-tons-of-fun-mcr', cityConfig);
+    // A locality that names no configured city leaves the whole string to answer.
+    noLocality = parser.buildEventFromJsonLdNode(node('2027-03-26T21:00:00-04:00', null, { '@type': 'PostalAddress', streetAddress: '554 W 28th St, New York', addressLocality: 'Chelsea' }), 'https://x.example/e/1', cityConfig);
+  } finally {
+    console.log = realLog;
+  }
+  assert.equal(event.city, 'manchester');
+  assert.equal(event.timezone, 'Europe/London');
+  assert.equal(event.startDate.toISOString(), '2027-03-26T21:00:00.000Z', 'Friday 9:00 PM, as the page says');
+  assert.equal(event.endDate.toISOString(), '2027-03-27T03:00:00.000Z');
+  assert.equal(event._wallClockZone, undefined, 'the stated offset agreed with the zone: the instant is the page\'s own');
+  assert.ok(logs.some(line => line.startsWith('🧭 LOCALITY:') && line.includes('names manchester')));
+
+  assert.equal(stringAddress.city, 'nyc');
+  assert.equal(stringAddress.startDate.toISOString(), '2027-03-27T01:00:00.000Z');
+  assert.deepEqual(stringAddress._wallClockZone, { zone: 'America/New_York', start: Date.parse('2027-03-27T01:00:00.000Z'), end: Date.parse('2027-03-27T07:00:00.000Z') });
+
+  assert.equal(noLocality.city, 'nyc');
+  assert.equal(noLocality._wallClockZone, undefined);
+});
+
 test('buildEventFromJsonLdNode never uses an address-shaped venue name as the bar', () => {
   const parser = createParser();
   const buildNode = (venueName, streetAddress = '10-90 Wyckoff Avenue, Queens, NY 11385') => ({
@@ -9037,6 +9083,43 @@ test('normalizeAiEvent combines an extracted startTime with the derived occurren
   assert.equal(event._recurringNoStartTime, undefined, 'a stated start time keeps the ICS export');
 });
 
+test('entities: named punctuation, symbols and Latin-1 letters are decoded; markup characters and unknown names are left as they are', () => {
+  const parser = createParser();
+  assert.equal(parser.decodeEntitiesFully('The SoFo Tap &middot; Andersonville'), 'The SoFo Tap · Andersonville');
+  assert.equal(parser.decodeEntitiesFully('Fridays &bull; 9PM &ndash; 2AM at Caf&eacute; &amp;copy; &Eacute;'), 'Fridays • 9PM – 2AM at Café © É');
+  assert.equal(parser.decodeBasicEntities('R&amp;B &unknownx; &lt;b&gt;'), 'R&amp;B &unknownx; <b>');
+  assert.equal(parser.decodeEntitiesFully('AT&T; Q&A;'), 'AT&T; Q&A;', 'a bare ampersand before a word that is no entity name stays');
+});
+
+test('ticket page: a rule read off a page that titles itself "<name> Tickets" is dropped; the dated night stays', () => {
+  // Deck audit 2026-12-31: atlantaeagle.com/event/first-friday-express-lane/
+  // lands on "First Friday Tickets – Atlanta Eagle", a skip-the-line ticket
+  // page, and was offered as a monthly series "First Friday".
+  global.EventSchema = EventSchema;
+  const parser = createParser();
+  parser.now = () => new Date(2026, 11, 29, 15, 0, 0);
+  const cityConfig = { atlanta: { timezone: 'America/New_York', patterns: ['atlanta'] } };
+  const page = (titleTag) => ({ url: 'https://venue.example/event/first-friday-express-lane/', html: `<html><head><title>${titleTag}</title></head><body><h1>First Friday Tickets</h1><p>This month, we\u2019re offering our usual EXPRESS ENTRY.</p></body></html>` });
+  const ai = () => ({ title: 'First Friday', rrule: 'FREQ=MONTHLY;BYDAY=1FR', startDate: '2027-01-01', startTime: '21:00', city: 'atlanta' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let ticket; let plain;
+  try {
+    ticket = parser.normalizeAiEvent(ai(), {}, page('First Friday Tickets &#8211; Atlanta Eagle'), cityConfig, null);
+    plain = parser.normalizeAiEvent(ai(), {}, page('First Friday &#8211; Atlanta Eagle'), cityConfig, null);
+  } finally { console.log = original; }
+  assert.ok(ticket, 'the dated night survives');
+  assert.ok(!ticket.recurrenceRule, 'no rule');
+  assert.ok(!ticket._recurring, 'not a series');
+  assert.equal(ticket.startDate.toISOString(), '2027-01-02T02:00:00.000Z');
+  assert.ok(logs.some(line => line.startsWith('🎟️ TICKET PAGE: dropped rule FREQ=MONTHLY;BYDAY=1FR for "First Friday"')), logs.filter(l => l.includes('TICKET')).join('\n'));
+  assert.equal(plain.recurrenceRule, 'FREQ=MONTHLY;BYDAY=1FR', 'the event\'s own page keeps its rule');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('Get Tickets | First Friday')), false);
+  assert.equal(parser.pageTitlesItselfTicketsFor('Bear Night', page('Bear Night Tickets, Sat, Jan 9 | Platform')), false, 'a platform\'s dated title is not the bare product name');
+  assert.equal(parser.pageTitlesItselfTicketsFor('First Friday', page('First Friday Tickets | Venue')), true);
+});
+
 test('normalizeAiEvent still discards dateless events with unsupported or missing rrules', () => {
   global.EventSchema = EventSchema;
   const parser = createParser();
@@ -12043,6 +12126,42 @@ test('evidenceHasConcreteDateSignal separates schedule words from real dates', (
   assert.equal(parser.evidenceHasConcreteDateSignal(''), false);
 });
 
+// Deck audit 2026-12-31, norwaybears.com/en/events/: the first answer's end
+// date was the start's own day quoted from the time range; dropped, the retry
+// answered the next row's day and the meeting ran 26.5 hours.
+test('w7 time: an end date on the start\'s own day, dropped only for a dateless quote, is kept and not asked again', () => {
+  const parser = createParser();
+  const source = 'March 5\n6:30 pm - 9:00 pm\nNorway Bears annual meeting\nLocation: Ophelia Bar, Holbergs gate 19, Oslo (map)\nMore info..\nMarch 6\nMarch 6 - March 6';
+  const run = (answer, evidence) => {
+    const logs = [];
+    const realLog = console.log; const realWarn = console.warn;
+    console.log = (...args) => { logs.push(args.join(' ')); }; console.warn = () => {};
+    try {
+      const result = parser.validateAiEventEvidence({ ...answer, __fieldEvidence: evidence }, { html: source }, {}, null,
+        { evidenceContext: parser.buildAiEvidenceContextFromText(source), validationContext: { imageEvidenceUrls: new Set() } });
+      return { ...result, logs };
+    } finally { console.log = realLog; console.warn = realWarn; }
+  };
+  // The real first answer.
+  const first = run({ startDate: '2026-03-05', startTime: '18:30', endDate: '2026-03-05', endTime: '21:00' },
+    { startDate: 'March 5', startTime: '6:30 pm - 9:00 pm', endDate: '6:30 pm - 9:00 pm', endTime: '6:30 pm - 9:00 pm' });
+  assert.equal(first.event.startDate, '2026-03-05');
+  assert.equal(first.event.endDate, '2026-03-05', 'the end is on the start\'s day: nothing left to re-ask');
+  assert.equal(first.report.dropped.some(entry => entry.field === 'enddate'), false);
+  assert.equal(first.logs.filter(line => line.startsWith('📅 SAME-DAY END:')).length, 1);
+  // Another day on a dateless quote is still dropped.
+  const nextDay = run({ startDate: '2026-03-05', endDate: '2026-03-06' }, { startDate: 'March 5', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(nextDay.event.endDate, undefined);
+  assert.ok(nextDay.report.dropped.some(entry => entry.key === 'endDate' && entry.reason === 'dateless-cited-evidence'));
+  // A start that did not pass keeps nothing alive.
+  const noStart = run({ startDate: '2026-03-05', endDate: '2026-03-05' }, { startDate: 'Every Thursday', endDate: '6:30 pm - 9:00 pm' });
+  assert.equal(noStart.event.startDate, undefined);
+  assert.equal(noStart.event.endDate, undefined);
+  // A same-day end dropped for another reason (the page never states the day) stays dropped.
+  const unstated = run({ startDate: '2026-04-09', endDate: '2026-04-09' }, { startDate: 'April 9', endDate: 'April 9' });
+  assert.equal(unstated.event.endDate, undefined);
+});
+
 test('a date value with schedule-only evidence is dropped even when the value appears in the corpus', () => {
   const parser = createParser();
   const source = 'BLOWPOP Every Thursday at Massive free party 2026-01-01';
@@ -14397,6 +14516,45 @@ test('a page that places its cards in prose: exactly one curated bar named outsi
   } finally { console.log = originalLog; }
 });
 
+// Deck audit 2026-12-31: "Every Sunday at Lumberyard from 2p-7p" also filed
+// the page's Friday and Saturday cards ("BEAR PRIDE | BEACHSIDE BEER BUST")
+// at the bar. The sentence speaks of Sundays.
+test('a page that places its cards in prose: a sentence that names the bar for a weekly day places only the cards on that day', () => {
+  const parser = createParser();
+  parser.core = new SharedCore({ seattle: { timezone: 'America/Los_Angeles', patterns: ['seattle'] } }, { eventSchema: EventSchema });
+  parser.core.bars = { seattle: [{ name: 'The Lumber Yard Bar', city: 'seattle' }] };
+  const page = (hero) => ({ url: 'https://social.example/', html: `<html><body><section><h1>The Weekly Bear Social</h1><h2>${hero}</h2></section><article><h2>Weekly Bear Social</h2><h4>15 AUG 2027 @ 2p-7p</h4></article><article><h2>BEAR PRIDE | BEACHSIDE BEER BUST</h2><h4>21 AUG 2027 @ 2p-9p</h4></article></body></html>` });
+  const card = (title, day, extra) => ({ title, description: 'Come join the bears.', startDate: new Date(Date.UTC(2027, 7, day, 14, 0)), endDate: new Date(Date.UTC(2027, 7, day, 19, 0)), _timezoneUnresolved: true, ...extra });
+  const originalLog = console.log; const lines = []; console.log = (line) => lines.push(String(line));
+  try {
+    const sunday = card('Weekly Bear Social', 15);
+    const friday = card('BEAR PRIDE | MEET AND GREET', 20);
+    const saturday = card('BEAR PRIDE | BEACHSIDE BEER BUST', 21);
+    assert.equal(parser.placeEventsAtPageStatedVenue([sunday, friday, saturday], page('Every Sunday at Lumberyard from 2p-7p'), {}), 1);
+    assert.equal(sunday.bar, 'The Lumber Yard Bar');
+    assert.equal(friday.bar, undefined, 'a Friday card is not what "every Sunday" speaks of');
+    assert.equal(saturday.bar, undefined);
+    assert.equal(saturday.city, undefined, 'nothing of the bar is lent to it');
+    assert.equal(lines.filter((line) => line.includes('🏠📅 PAGE VENUE DAY')).length, 1);
+    assert.match(lines.find((line) => line.includes('🏠📅 PAGE VENUE DAY')), /every Sunday only — 2 card\(s\)/);
+    // "Sundays at …" is the same statement; a resolved clock is read in the bar's zone
+    // (Sunday 01:00 UTC is Saturday evening in Seattle).
+    const lateSaturday = { title: 'Late', startDate: new Date(Date.UTC(2027, 7, 22, 1, 0)), timezone: 'America/Los_Angeles' };
+    const again = card('Weekly Bear Social', 22);
+    assert.equal(parser.placeEventsAtPageStatedVenue([again, lateSaturday], page('Sundays at Lumberyard'), {}), 1);
+    assert.equal(lateSaturday.bar, undefined);
+    // No weekly day in the sentence: every card is placed, as before.
+    const anyDay = card('BEAR PRIDE | BEACHSIDE BEER BUST', 21);
+    lines.length = 0;
+    assert.equal(parser.placeEventsAtPageStatedVenue([anyDay], page('All our socials are at Lumberyard'), {}), 1);
+    assert.equal(anyDay.bar, 'The Lumber Yard Bar');
+    assert.equal(lines.filter((line) => line.includes('PAGE VENUE DAY')).length, 0);
+    // A date that happens to fall on a Sunday is not a cadence.
+    const dated = card('BEAR PRIDE | MEET AND GREET', 20);
+    assert.equal(parser.placeEventsAtPageStatedVenue([dated], page('Sunday 15 August at Lumberyard'), {}), 1);
+  } finally { console.log = originalLog; }
+});
+
 test('page flight data: a listing that says "more" is read through the door its own bundle names, to the end; a robots-closed door means first page only', async () => {
   const parser = createParser();
   const row = (n) => ({ id: 'e' + n, slug: 'party-' + n, name: 'Party ' + n, start_date: '2026-11-' + String(10 + n).padStart(2, '0'), start_time: '21:00:00', end_time: '03:00:00', city: { name: 'Sydney' }, place: { name: 'ARQ' }, images: [] });
@@ -14539,6 +14697,35 @@ test('a listing with no time adopts the single clock its own poster states — f
   assert.equal(other.startDate.toISOString(), '2026-09-12T00:00:00.000Z', 'a poster for another date decides nothing');
   assert.equal(two.startDate.toISOString(), '2026-09-13T00:00:00.000Z', 'two different clocks decide nothing');
   assert.equal(timed.startDate.toISOString(), '2026-09-14T21:00:00.000Z', 'a timed event is untouched');
+});
+
+// Deck audit 2026-12-31, The Bear Calendar's "CUM 2 DADDY": an all-day row
+// (midnight → 23:59:59) whose poster says "9PM - CLOSE" was carded 9:00 PM –
+// 11:59 PM: the row's edge left behind as an end nobody stated.
+test('w7 time: a clock adopted on an all-day row drops the day-edge end; a later day\'s edge and a stated end stay', () => {
+  const parser = createParser();
+  const day = (d, h = 0, m = 0, sec = 0) => new Date(Date.UTC(2027, 3, d, h, m, sec));
+  parser.recordOcrImageTextEvidence('https://v.example/daddy.jpg', { text: 'CUM 2 DADDY\nDADDY ISSUES\nAPRIL 19TH\nSEATTLE EAGLE // 9PM - CLOSE' });
+  parser.recordOcrImageTextEvidence('https://v.example/range.jpg', { text: 'TEA DANCE APRIL 19TH 4pm - 8pm' });
+  const allDay = { title: 'CUM 2 DADDY', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const weekend = { title: 'CUM 2 DADDY WEEKEND', startDate: day(19), endDate: day(21, 23, 59, 59), image: 'https://v.example/daddy.jpg', _timezoneUnresolved: true };
+  const ranged = { title: 'TEA DANCE', startDate: day(19), endDate: day(19, 23, 59, 59), image: 'https://v.example/range.jpg', _timezoneUnresolved: true };
+  const titled = { title: 'Bear Night 10PM', startDate: day(19), endDate: day(19, 23, 59, 59), _timezoneUnresolved: true };
+  const logs = [];
+  const originalLog = console.log; console.log = (...args) => { logs.push(args.join(' ')); };
+  try {
+    parser.adoptFlyerClockForPlaceholderTimes([allDay, weekend, ranged]);
+    parser.adoptTitleStatedClockForPlaceholderTimes([titled]);
+  } finally { console.log = originalLog; }
+  assert.equal(allDay.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(allDay.endDate, null, 'no end stated is no end');
+  assert.ok(logs.some(line => line.startsWith('🕒 FLYER CLOCK: "CUM 2 DADDY"') && line.includes('no end kept')));
+  assert.equal(weekend.startDate.toISOString(), '2027-04-19T21:00:00.000Z');
+  assert.equal(weekend.endDate.toISOString(), '2027-04-21T23:59:59.000Z', 'a span of days keeps its last day');
+  assert.equal(ranged.endDate.toISOString(), '2027-04-19T20:00:00.000Z', 'the poster\'s own end');
+  assert.equal(titled.startDate.toISOString(), '2027-04-19T22:00:00.000Z');
+  assert.equal(titled.endDate, null);
+  assert.ok(logs.some(line => line.startsWith('🕒 DAY EDGE:')));
 });
 
 test('MEC grid reader: the page\'s own month plus the replayed feeds, de-duplicated per page+day; only on a MEC page', () => {
@@ -17513,6 +17700,37 @@ test('getCachedOcrTextForImage: verdict store first, then disk cache, on-demand 
   assert.equal(ocrCalls[0].hasAdapter, true);
 });
 
+test('getFlyerEvidenceForImage: a cut or resized address is answered by the reading of the whole picture, when that picture has been read', async () => {
+  // Deck audit 2026-12-31: the landscape cut of a portrait poster read
+  // "ANTIGUA BEAR WEEK"; both whole readings said "ANTHOLOGY: Doja Cat".
+  const parser = createParser();
+  const whole = 'https://dice-media.imgix.net/attachments/2026-12-18/3ce9aa52.jpg';
+  const cut = `${whole}?rect=0%2C510%2C2550%2C1530`;
+  parser.recordOcrImageVerdict(whole, { imageClassification: 'event-flyer', text: 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM' });
+  parser.recordOcrImageVerdict(cut, { imageClassification: 'event-flyer', text: 'ANTIGUA BEAR WEEK\nBEATS: DJ DREAM' });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let fromCut; let fromResize;
+  try {
+    fromCut = await parser.getFlyerEvidenceForImage(cut);
+    fromResize = await parser.getFlyerEvidenceForImage(`${cut}&w=1300&h=630&auto=compress`);
+  } finally { console.log = original; }
+  assert.equal(fromCut.text, 'ANTHOLOGY: Doja Cat\nROQUE PRESENTS\n\nBEATS: DJ DREAM');
+  assert.equal(fromResize.text, fromCut.text);
+  assert.equal(logs.filter(line => line.startsWith('🖼️🧩 WHOLE PICTURE: flyer text for')).length, 2, logs.join('\n'));
+  // The whole picture was never read: the rendition's own reading stands, and nothing is downloaded for the bare address.
+  const calls = [];
+  parser.getOcrTextForImage = async (url) => { calls.push(url); return null; };
+  parser.recordOcrImageVerdict('https://cdn.example/a.jpg?format=1500w', { imageClassification: 'event-flyer', text: 'BEAR NIGHT' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/a.jpg?format=1500w', {})).text, 'BEAR NIGHT');
+  assert.deepEqual(calls, []);
+  // A query that picks the picture (no file name before it) is not a rendition.
+  parser.recordOcrImageVerdict('https://cdn.example/image.php?id=7', { imageClassification: 'event-flyer', text: 'SEVEN' });
+  parser.recordOcrImageVerdict('https://cdn.example/image.php', { imageClassification: 'event-flyer', text: 'NONE' });
+  assert.equal((await parser.getFlyerEvidenceForImage('https://cdn.example/image.php?id=7')).text, 'SEVEN');
+});
+
 test('getFlyerEvidenceForImage: the poster text with what the picture was called, and never a download from Instagram or Facebook', async () => {
   const parser = createParser();
   parser.recordOcrImageVerdict('https://cdn.example/flyer.jpg', {
@@ -20161,6 +20379,52 @@ test('a description block repeated across a feed’s rows is chrome', () => {
   const sameParty = ['WE', 'FR', 'SU'].map(() => ({ title: 'The Bear Party', description: 'A party for all bears. See bearpartynyc.com', _descriptionChunks: ['A party for all bears.', 'See bearpartynyc.com'] }));
   assert.equal(parser.stripRepeatedFeedDescriptionChunks(sameParty), 0);
   assert.equal(sameParty[2].description, 'A party for all bears. See bearpartynyc.com');
+});
+
+test('a description block repeated under a party and its own edition is the party\'s paragraph, not chrome', () => {
+  // Deck audit 2026-12-31, Lodge NY's calendar: "Bear Party + Bear Milk"
+  // repeats The Bear Party's paragraph; the Friday and Sunday rows lost it
+  // as "repeated across the feed's rows" and borrowed the Wednesday row's.
+  const parser = createParser();
+  const own = 'The Bear Party is a sex party for all bears, daddies, cubs, chubs, chasers and friends. See bearpartynyc.com for details.';
+  const row = (title, text) => ({ title, description: text, _descriptionChunks: [text] });
+  const feed = () => [
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A sex party for bears, daddies, cubs, chubs, chasers and friends. Sign up at bearpartynyc.com.'),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('The Bear Party 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', own),
+    row('Bear Party + Bear Milk 232 W 37th St, 2nd Fl between 7th and 8th Avenues', own),
+    row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', 'A party for the working crowd.'),
+    row('Chub Chaser Party 232 W 37th St, 2nd Fl b/w 7th and 8th Avenues', 'For chubs and chasers only.')
+  ];
+  const rows = feed();
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  let stripped;
+  try { stripped = parser.stripRepeatedFeedDescriptionChunks(rows); } finally { console.log = original; }
+  assert.equal(stripped, 0);
+  assert.equal(rows[1].description, own);
+  assert.equal(rows[3].description, own);
+  assert.equal(logs.filter(line => line.startsWith('🧽👪 OWN PARAGRAPH:') && line.includes('"bear"')).length, 1, logs.join('\n'));
+
+  // One title punctuated two ways is one party.
+  const lunch = 'A midday party for the working crowd.';
+  const punct = [row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th & 8th Avenues', lunch), row('Workman\'s Lunch 232 W 37th St, 2nd Fl. b/w 7th and 8th Avenues', lunch), row('Workman\'s Lunch Long Island', 'For guys on Long Island.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(punct), 0);
+  assert.equal(punct[0].description, lunch);
+
+  // Furniture under unrelated titles is still chrome, even when two of them share a word.
+  const menu = 'Subscribe to our calendar';
+  const chrome = feed().map(entry => ({ ...entry, description: `${entry.description} ${menu}`, _descriptionChunks: [entry.description, menu] }));
+  parser.stripRepeatedFeedDescriptionChunks(chrome);
+  assert.ok(chrome.every(entry => !entry.description.includes(menu)));
+  assert.equal(chrome[1].description, own, 'and the party keeps its own paragraph beside it');
+  // Under every title of the feed there is no other title to tell it from: chrome, as before.
+  const two = [row('Sugar Bear Party', menu), row('Sugar Bear Brunch', menu)];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(two), 2);
+  // Two parties that share a block while a third does not, with no word of their own in common: chrome.
+  const unrelated = [row('Leather Night', menu), row('Trivia Tuesday', menu), row('Cub Camp', 'Tents.')];
+  assert.equal(parser.stripRepeatedFeedDescriptionChunks(unrelated), 2);
 });
 
 // ---------------------------------------------------------------------------
@@ -28153,4 +28417,91 @@ test('single-event page: the text of cards that link other pages of the site sta
     festival('bw-pool', 'Pool Party', '24 Jan 2027, 12:00 – 18:00'),
     festival('bw-closing', 'Closing Party', '31 Jan 2027, 22:00 – 04:00')
   ], 'Bear Week 2027'), "a festival's own programme rows");
+});
+
+// Deck audit 2026-12-31, "Bear Summer Berlin": an aggregator's venue field
+// said "Multiple venues throughout Berlin" and the card's map link searched
+// for that phrase.
+test('bar plausibility: a count of places ("Multiple venues throughout Berlin") is not a venue; a bar with such a word in its name is', () => {
+  const parser = createParser();
+  const originalLog = console.log; const lines = []; console.log = (line) => lines.push(String(line));
+  try {
+    for (const bar of ['Multiple venues throughout Berlin', 'Various locations', 'several bars in the Castro', 'Different Venues']) {
+      const event = parser.applyBarPlausibilityGate({ title: 'Bear Summer', bar, address: 'Berlin' });
+      assert.equal(event.bar, undefined, bar);
+      assert.equal(event.address, 'Berlin', 'the town the row states stays');
+    }
+    for (const bar of ['Several Sins', 'The Various', 'Club Multiple', 'Venues Bar']) {
+      assert.equal(parser.applyBarPlausibilityGate({ title: 'Bear Night', bar }).bar, bar, bar);
+    }
+    assert.equal(lines.filter((line) => line.includes('several places — a count of venues is not a venue')).length, 4);
+  } finally { console.log = originalLog; }
+  assert.equal(SharedCore.isPlaceholderVenueText('Multiple venues throughout Berlin'), true);
+  assert.equal(SharedCore.isPlaceholderVenueText('Several Sins'), false);
+});
+
+// Run 20261231: a bar's listing card printed "January 2, 2027 9:00 pm –
+// January 3, 2027 3:00 am" over a poster reading "$8 COVER AT 8PM"; the model
+// quoted the price line as the start and the card shipped at 8 PM.
+test('a card\'s own date line states the clock; a clock read off its poster does not replace it', () => {
+  const parser = createParser();
+  const cardLines = ['Jan', 'Events', 'Rob Moore WOOF', 'January 2, 2027 9:00 pm – January 3, 2027 3:00 am', 'Atlanta Eagle', 'View More →'];
+  const logs = [];
+  const original = console.log;
+  console.log = (line) => logs.push(String(line));
+  try {
+    const event = {
+      title: 'WOOF',
+      startDate: new Date('2027-01-03T01:00:00.000Z'),
+      endDate: new Date('2027-01-03T08:00:00.000Z'),
+      timezone: 'America/New_York'
+    };
+    assert.equal(parser.applyCardDateLineClockOverPoster(event, cardLines), true);
+    assert.equal(event.startDate.toISOString(), '2027-01-03T02:00:00.000Z', 'the card\'s 9:00 pm');
+    assert.equal(event.endDate.toISOString(), '2027-01-03T08:00:00.000Z', 'the end the card states is kept');
+    assert.ok(logs.some(line => line.startsWith('🕒 CARD CLOCK: "WOOF"') && line.includes('states 21:00; the record read 20:00')), logs.join('\n'));
+
+    // The card's line states a range: the end follows it.
+    const ranged = { title: 'Sunday Remix', startDate: new Date('2026-12-20T18:00:00.000Z'), endDate: new Date('2026-12-20T21:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(ranged, ['Sunday Remix', 'December 20, 2026 4:00 pm – 8:00 pm']), true);
+    assert.equal(ranged.startDate.toISOString(), '2026-12-20T21:00:00.000Z');
+    assert.equal(ranged.endDate.toISOString(), '2026-12-21T01:00:00.000Z');
+
+    // An end that no longer follows the start is dropped, never invented.
+    const inverted = { title: 'Late', startDate: new Date('2027-01-02T23:00:00.000Z'), endDate: new Date('2027-01-03T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(inverted, ['Late', 'January 2, 2027 9:00 pm']), true);
+    assert.equal(inverted.startDate.toISOString(), '2027-01-03T02:00:00.000Z');
+    assert.equal(inverted.endDate, undefined);
+
+    // The record already agrees with the card: nothing to do.
+    const agreeing = { title: 'WOOF', startDate: new Date('2027-01-03T02:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(agreeing, cardLines), false);
+    // The card's own lines print the record's clock too ("show at 10 PM"): the model's choice stands.
+    const both = { title: 'WOOF', startDate: new Date('2027-01-03T03:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(both, [...cardLines, 'Show at 10 PM']), false);
+    assert.equal(both.startDate.toISOString(), '2027-01-03T03:00:00.000Z');
+    // The card's date line names another day than the record's: not this rule's question.
+    const otherDay = { title: 'WOOF', startDate: new Date('2027-01-10T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(otherDay, cardLines), false);
+    // A clock inside a sentence is not a date line.
+    const prose = { title: 'WOOF', startDate: new Date('2027-01-03T01:00:00.000Z'), timezone: 'America/New_York' };
+    assert.equal(parser.applyCardDateLineClockOverPoster(prose, ['WOOF', 'Join us January 2 for a night of music, doors 9pm']), false);
+    // A date line whose range runs past twelve hours is the site's slip ("12AM–7PM" for noon).
+    const slip = { title: 'HYDRATE', startDate: new Date('2027-01-31T12:00:00.000Z'), _timezoneUnresolved: true };
+    assert.equal(parser.applyCardDateLineClockOverPoster(slip, ['HYDRATE', 'Sun Jan 31 • 12AM–7PM • Hotel Delfin']), false);
+    assert.equal(slip.startDate.toISOString(), '2027-01-31T12:00:00.000Z');
+    // The line that states the record's clock rides along for the calendar merge; a clock the line does not state leaves no stamp.
+    const stated = { title: 'SPLASH', startDate: new Date('2027-01-26T12:00:00.000Z'), endDate: new Date('2027-01-26T19:00:00.000Z'), _timezoneUnresolved: true };
+    assert.equal(parser.stampCardDateLineClock(stated, ['SPLASH! POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM']), true);
+    assert.deepEqual(stated._cardDateLineClock, { startMinutes: 720, endMinutes: 1140, line: 'Tuesday, January 26 • Noon – 7 PM' });
+    const unstated = { title: 'SPLASH', startDate: new Date('2027-01-26T11:00:00.000Z'), _timezoneUnresolved: true, _cardDateLineClock: { startMinutes: 1 } };
+    assert.equal(parser.stampCardDateLineClock(unstated, ['SPLASH! POOL PARTY', 'Tuesday, January 26 • Noon – 7 PM', 'Brunch from 11 AM']), false);
+    assert.equal(unstated._cardDateLineClock, undefined);
+    assert.equal(parser.stampCardDateLineClock({ title: 'x', startDate: new Date('2027-01-27T12:00:00.000Z'), _timezoneUnresolved: true }, ['Tuesday, January 26 • Noon – 7 PM']), false, 'another day');
+    // No resolved zone: no local clock to compare.
+    const noZone = { title: 'WOOF', startDate: new Date('2027-01-03T01:00:00.000Z') };
+    assert.equal(parser.applyCardDateLineClockOverPoster(noZone, cardLines), false);
+  } finally {
+    console.log = original;
+  }
 });
